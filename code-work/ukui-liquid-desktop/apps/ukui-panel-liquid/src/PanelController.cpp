@@ -177,6 +177,7 @@ PanelController::PanelController(QObject *parent):QObject(parent) {
         for(auto i=damage.cbegin();i!=damage.cend();++i)
             if(i.key()->isVisible()) i.key()->update(i.value());
     });
+    m_notifications=new PanelNotificationHistory(this);
     qApp->installEventFilter(this);
     // Global effects (settings overview) changed in any process: re-apply.
     LquiEffects::onChanged(this,[this]{
@@ -189,9 +190,10 @@ PanelController::PanelController(QObject *parent):QObject(parent) {
     // The taskbar is the session's single casting watcher (see CastingWatch.h).
     new LquiEffects::CastingWatch(this);
     qApp->setProperty("liquidSystemControlsEnabled",s.value("controls/compact",true).toBool());
+    qApp->setProperty("liquidDockTemperature",s.value("controls/showTemperature",true).toBool());
+    qApp->setProperty("liquidDockBandwidth",s.value("controls/showBandwidth",true).toBool());
     new PanelSystemControls(this);
     qApp->setProperty("liquidNotificationHistory",s.value("controls/notificationHistory",true).toBool());
-    new PanelNotificationHistory(this);
     new PanelBehavior(this);
     new PanelAiStation(this);
     new PanelLauncherBridge(this);
@@ -238,7 +240,8 @@ void PanelController::attach(QWidget *w) {
     w->setProperty("liquidDockReducedMotion",effectiveReducedMotion());
     w->setProperty("liquidDockHoverMagnification",m_dockMagnification&&!effectiveReducedMotion()&&LquiEffects::decorativeFrames());
     new PanelLayoutCompat(w,configFile(),w);
-    new PanelDockCompat(w);
+    auto *dock=new PanelDockCompat(w);
+    connect(m_notifications,&PanelNotificationHistory::notificationReceived,dock,&PanelDockCompat::notificationReceived);
     m_cache.insert(w,{});
     m_preparations.insert(w,new PanelMaterialJob(this));
     m_originalMasks.insert(w,w->mask());
@@ -484,6 +487,17 @@ void PanelController::settingsDialog(QWidget *owner) {
     heading(layoutForm,"系统控制区");
     auto *systemControls=new QCheckBox("紧凑系统控制区（网络、声音、电源和日历）",layoutForm->parentWidget());systemControls->setObjectName("liquidSystemControlsEnabled");systemControls->setChecked(qApp->property("liquidSystemControlsEnabled").toBool());layoutForm->addRow(systemControls);
     connect(systemControls,&QCheckBox::toggled,dialog,[this](bool on){qApp->setProperty("liquidSystemControlsEnabled",on);QSettings s(configFile(),QSettings::IniFormat);s.setValue("controls/compact",on);s.sync();});
+    auto metricToggle=[=](const QString &label,const char *property,const QString &key){
+        auto *check=new QCheckBox(label,layoutForm->parentWidget());
+        check->setObjectName(property);check->setChecked(qApp->property(property).toBool());
+        layoutForm->addRow(check);
+        connect(check,&QCheckBox::toggled,dialog,[this,property,key](bool show){
+            QSettings settings(configFile(),QSettings::IniFormat);
+            settings.setValue(key,show);settings.sync();qApp->setProperty(property,show);
+        });
+    };
+    metricToggle("Dock 显示温度","liquidDockTemperature","controls/showTemperature");
+    metricToggle("Dock 显示上下行网速","liquidDockBandwidth","controls/showBandwidth");
     auto *history=new QCheckBox("保留最近通知（最多 200 条）",layoutForm->parentWidget());history->setObjectName("liquidNotificationHistory");history->setChecked(qApp->property("liquidNotificationHistory").toBool());history->setToolTip("用于控制中心的通知历史；关闭后不再记录新通知，已有记录可在控制中心清空。");layoutForm->addRow(history);
     connect(history,&QCheckBox::toggled,dialog,[this](bool on){qApp->setProperty("liquidNotificationHistory",on);QSettings s(configFile(),QSettings::IniFormat);s.setValue("controls/notificationHistory",on);s.sync();});
     heading(layoutForm,"应用图标");
@@ -551,6 +565,11 @@ bool PanelController::eventFilter(QObject *obj,QEvent *e) {
                 ? static_cast<QMouseEvent *>(e)->globalPos() : QCursor::pos();
             updatePointer(panel,panel->mapFromGlobal(global));
         }
+    }
+    if(e->type()==QEvent::DynamicPropertyChange&&static_cast<QDynamicPropertyChangeEvent*>(e)->propertyName()=="urgent") {
+        // The OEM repaints only the (possibly hidden) task button; the visible
+        // Dock group button that shows the attention marker must repaint too.
+        for(auto *parent=w;parent;parent=parent->parentWidget())if(parent->property("liquidDockIconSize").toInt()>0)parent->update();
     }
     if (!w->property("liquidPanelAttached").toBool())return false;
     if(e->type()==QEvent::DynamicPropertyChange&&static_cast<QDynamicPropertyChangeEvent*>(e)->propertyName()=="liquidDockResizing") {

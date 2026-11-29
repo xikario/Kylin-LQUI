@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+find_package(Qt5 REQUIRED COMPONENTS Core DBus)
+add_library(lqui-resource-metrics STATIC SharedSystemCache.cpp ResourceHub.cpp ResourceHub.h ../../apps/ukui-panel-liquid/src/StationMetrics.cpp)
+set_target_properties(lqui-resource-metrics PROPERTIES AUTOMOC ON POSITION_INDEPENDENT_CODE ON)
+target_include_directories(lqui-resource-metrics PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../../apps/ukui-panel-liquid/src)
+target_link_libraries(lqui-resource-metrics PUBLIC Qt5::Core Qt5::DBus)

@@ -1,3 +1,4 @@
+#include <QDateTime>
 #include "ChatView.h"
 #include "UiColors.h"
 #include "Markdown.h"
@@ -91,12 +92,20 @@ public:
         setPalette(colors.palette(palette()));viewport()->setPalette(colors.palette(viewport()->palette()));
         setStyleSheet(QString("QTextBrowser{color:%1;background:transparent;border:0;padding:0;selection-background-color:#397d73;selection-color:white;}").arg(ink));
     }
-    void render(const QString &raw,const QString &html){setProperty("raw",raw);setHtml("<div style=\"color:"+ink+"\">"+html+"</div>");schedule();}
+    int naturalWidth(){
+        if(cachedWidth<0){
+            QTextDocument measure;measure.setDefaultFont(font());measure.setHtml(toHtml());measure.setDocumentMargin(0);
+            cachedWidth=int(measure.idealWidth())+4;
+        }
+        return cachedWidth;
+    }
+    void render(const QString &raw,const QString &html){cachedWidth=-1;setProperty("raw",raw);setHtml("<div style=\"color:"+ink+"\">"+html+"</div>");schedule();}
 protected:
     void resizeEvent(QResizeEvent *event)override{QTextBrowser::resizeEvent(event);schedule();}
-    void changeEvent(QEvent *event)override{QTextBrowser::changeEvent(event);if(event->type()==QEvent::FontChange){document()->setDefaultFont(font());schedule();}}
+    void changeEvent(QEvent *event)override{QTextBrowser::changeEvent(event);if(event->type()==QEvent::FontChange){cachedWidth=-1;document()->setDefaultFont(font());schedule();}}
     QVariant loadResource(int,const QUrl &)override{return {};}
 private:
+    int cachedWidth=-1;
     QString ink="#edf5fc";
     bool pending=false;
     void schedule(){if(pending)return;pending=true;QTimer::singleShot(0,this,[this]{
@@ -156,7 +165,10 @@ QWidget *ChatView::buildRow(const ChatMessage &m) {
     auto *row=new QWidget(content);row->setProperty("role",m.role);
     auto *line=new QHBoxLayout(row);line->setContentsMargins(0,0,0,0);
     if(m.role=="note") {
-        auto *note=new QLabel(Markdown::escape(m.text),row);note->setObjectName("messageText");note->setWordWrap(true);note->setAlignment(Qt::AlignCenter);
+        QString message=m.text;
+        if(m.time>0&&message.startsWith(QStringLiteral("没有完成：")))
+            message.prepend(QDateTime::fromMSecsSinceEpoch(m.time).toString("MM-dd HH:mm · "));
+        auto *note=new QLabel(Markdown::escape(message),row);note->setObjectName("messageText");note->setWordWrap(true);note->setAlignment(Qt::AlignCenter);
         note->setProperty("note",true);line->addWidget(note);return row;
     }
     const bool user=m.role=="user";
@@ -186,8 +198,7 @@ void ChatView::fitUserBubbles() {
     for(auto *bubble:content->findChildren<QFrame*>("userBubble")) {
         int ideal=0;
         if(auto *label=bubble->findChild<QTextBrowser*>("messageText")) {
-            QTextDocument doc;doc.setDefaultFont(label->font());doc.setHtml(label->toHtml());doc.setDocumentMargin(0);
-            ideal=int(doc.idealWidth())+4;
+            ideal=static_cast<MessageText*>(label)->naturalWidth();
         }
         int strip=0;
         for(auto *thumb:bubble->findChildren<QLabel*>())if(thumb->objectName()!="messageText")strip+=thumb->sizeHint().width()+6;
@@ -196,7 +207,7 @@ void ChatView::fitUserBubbles() {
     }
 }
 void ChatView::reset(const QVector<ChatMessage> &messages) {
-    history=messages;
+    lastTimer.stop();lastDirty=false;history=messages;
     for(int i=rows->count()-1;i>=0;--i){auto *w=rows->itemAt(i)->widget();if(w&&w!=earlier&&w!=typingRow&&w!=emptyState)delete w;}
     shownFrom=qMax(0,history.size()-kPageSize);
     const int base=rows->indexOf(emptyState)+1;
@@ -211,17 +222,29 @@ void ChatView::showEarlier() {
     QTimer::singleShot(0,this,[bar,fromBottom]{bar->setValue(bar->maximum()-fromBottom);});
 }
 void ChatView::append(const ChatMessage &message) {
-    if(lastTimer.isActive()){lastTimer.stop();flushLast();}
+    lastTimer.stop();if(lastDirty)flushLast();
     history<<message;
     rows->insertWidget(rows->indexOf(typingRow),buildRow(message));refreshEmpty();fitUserBubbles();
 }
 void ChatView::updateLast(const ChatMessage &message) {
-    if(history.isEmpty())return;history.last()=message;pendingLast=message;
-    if(!lastTimer.isActive())lastTimer.start();
+    if(history.isEmpty())return;history.last()=message;lastDirty=true;
+    if(isVisible()&&!lastTimer.isActive())lastTimer.start();
 }
 void ChatView::setTyping(bool on) {
-    typingRow->setVisible(on);if(on){dots->setText(QString(QChar(0x00B7)));dotTimer.start();}else dotTimer.stop();
-    if(!on&&lastTimer.isActive()){lastTimer.stop();flushLast();}
+    typingRow->setVisible(on);
+    if(on && isVisible()){
+        dots->setText(QString(QChar(0x00B7)));
+        if(!dotTimer.isActive())dotTimer.start();
+    }else dotTimer.stop();
+    if(!on && isVisible() && lastDirty){lastTimer.stop();flushLast();}
+}
+void ChatView::hideEvent(QHideEvent *event){
+    dotTimer.stop();lastTimer.stop();QScrollArea::hideEvent(event);
+}
+void ChatView::showEvent(QShowEvent *event){
+    QScrollArea::showEvent(event);
+    if(lastDirty)flushLast();
+    if(!typingRow->isHidden())dotTimer.start();
 }
 bool ChatView::typing() const{return typingRow->isVisible();}
 int ChatView::rowCount() const{return int(history.size());}
@@ -229,6 +252,8 @@ void ChatView::followBottom() {
     follow=true;QTimer::singleShot(0,this,[this]{verticalScrollBar()->setValue(verticalScrollBar()->maximum());});
 }
 void ChatView::flushLast() {
+    if(!lastDirty || history.isEmpty())return;
+    lastDirty=false;const auto &pendingLast=history.last();
     const int index=rows->indexOf(typingRow)-1;auto *row=index>=0?rows->itemAt(index)->widget():nullptr;
     auto *label=row?row->findChild<QTextBrowser*>("messageText"):nullptr;if(!label)return;
     static_cast<MessageText*>(label)->render(pendingLast.text,Markdown::toHtml(pendingLast.text,lightSurface));

@@ -43,11 +43,11 @@ public:
     void processCapture(const QImage &image,const QString &action);
     void clearConversation();
     bool startNewConversation();
-    void prepareResident();
     QWidget *settingsBridgeRoot();
 public slots:
     Q_SCRIPTABLE void PetChatAt(const QString &character,int x,int y,int width,int height);
     Q_SCRIPTABLE void Show();
+    Q_SCRIPTABLE void ShowAt(int x,int y,int width,int height);
     Q_SCRIPTABLE void Hide();
     Q_SCRIPTABLE void Toggle();
     Q_SCRIPTABLE void ToggleAt(int x,int y,int width,int height);
@@ -59,6 +59,7 @@ public slots:
     Q_SCRIPTABLE bool ImportDropActionAt(const QString &manifest,const QString &action,int x,int y,int width,int height);
     Q_SCRIPTABLE void Reload();
     Q_SCRIPTABLE QString State() const;
+    Q_SCRIPTABLE QString PreviewGeometry(int width,int height,int anchorX,int anchorY,int anchorWidth,int anchorHeight) const;
     Q_SCRIPTABLE void Quit();
 protected:
     void paintEvent(QPaintEvent *) override;
@@ -76,7 +77,8 @@ private:
     void buildInterface();
     void connectClient();
     void sendMessage(const QString &,const QStringList &,bool clearComposer,const QString &character={});
-    void reveal(bool activate);
+    void reveal(bool activate,const QRect &anchor={});
+    QRect openingAnchor(const QRect &supplied) const;
     void animate(bool show);
     void place(qreal value);
     void positionEdge();
@@ -112,15 +114,13 @@ private:
     QVBoxLayout *notices=nullptr;
     QPointer<QWidget> compactNotice;
     QTimer hideTimer;
-    // Keeps the hidden drawer's glass matched to the orb, so opening never
-    // has to build it synchronously (290-420 ms on the FTG340).
-    QTimer warmTimer;int warmAttempts=0;bool warmedOnce=false,gpuWarmed=false;
     QVariantAnimation motion;
     QPointer<QDialog> preferences;
     QImage material,previousMaterial,lastCapture;
     QVariantAnimation fadeAnimation;qreal fade=1;
     QByteArray lastSignature;QSize materialSize;quint64 openSerial=0;
     std::unique_ptr<NextKdeGlassView> launcherMaterial;
+    QRect placementFor(const QSize &requested,const QRect &anchor) const;
     QRect panelAnchor;
     bool panelHosted=false,lightSurface=false;
     int answerIndex=-1,builds=0;

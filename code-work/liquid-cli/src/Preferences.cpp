@@ -6,6 +6,7 @@
 #include <QRegularExpression>
 #include "Drawer.h"
 #include "DshCredentials.h"
+#include "CommandCodeEndpoint.h"
 #include "AcpClient.h"
 #include "PetEntry.h"
 #include "CodexOptions.h"
@@ -62,7 +63,7 @@ void Drawer::Preferences() {
     dialog->setFont(font());
     dialog->setObjectName("cliPreferences");
     dialog->setProperty("lquiDiscardOnLeave",true);
-    dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->setWindowTitle("AI小站设置");dialog->setWindowIcon(QIcon(":/icons/app.svg"));
+    dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->setWindowTitle("AI小站设置");dialog->setWindowIcon(qApp->windowIcon());
     const auto available=screen->availableGeometry();dialog->resize(qMin(540,available.width()-30),qMin(720,available.height()-40));
     const auto colors=UiColors::forSurface(lightSurface);dialog->setPalette(colors.palette(dialog->palette()));
     dialog->setStyleSheet(QString(
@@ -120,28 +121,22 @@ void Drawer::Preferences() {
         idleMotion->setEnabled(pet);
         QSettings saved(PetEntry::path(),QSettings::IniFormat);
         saved.setValue("entry/mode",entryMode->currentData());saved.setValue("entry/character",character->currentData());saved.sync();
-        if(!chatCharacter.isEmpty())setChatCharacter(pet?character->currentData().toString():QString());
+        if(opened||!chatCharacter.isEmpty())setChatCharacter(PetEntry::activeCharacter(saved));
     };
     connect(entryMode,QOverload<int>::of(&QComboBox::activated),dialog,saveEntry);
     connect(character,QOverload<int>::of(&QComboBox::activated),dialog,saveEntry);
     auto draft=std::make_shared<Settings>(settings);
-    auto *backendChoice=choice("AI 后台","settingBackend",{{"Codex","codex"},{"DeepSeek Harness","deepseek"},{"Command Code 命令行","commandcode-cli"},{"Command Code API","commandcode"}},settings.backend);
+    auto *backendChoice=choice("AI 后台","settingBackend",{{"Codex","codex"},{"DeepSeek Harness","deepseek"},{"Command Code","commandcode-cli"}},settings.backend);
     // What the selected backend can do, and whether its program is installed.
     auto *capability=new QLabel(fields);capability->setObjectName("backendCapability");capability->setWordWrap(true);capability->setTextFormat(Qt::PlainText);
     form->addRow(QString(),capability);
-    // Command Code is reached over HTTP with the user's own key; it is kept only in
-    // the local 0600 settings file.
-    auto *keyRow=new QWidget(fields);auto *keyLayout=new QHBoxLayout(keyRow);keyLayout->setContentsMargins(0,0,0,0);keyLayout->setSpacing(6);
-    auto *apiKey=new QLineEdit(settings.commandCodeApiKey,keyRow);apiKey->setObjectName("settingCommandCodeKey");apiKey->setEchoMode(QLineEdit::Password);
-    apiKey->setPlaceholderText("粘贴 Command Code API Key");apiKey->setAccessibleName("Command Code API Key");apiKey->setClearButtonEnabled(true);
-    auto *revealKey=new QPushButton("显示",keyRow);revealKey->setObjectName("revealCommandCodeKey");revealKey->setCheckable(true);
-    keyLayout->addWidget(apiKey,1);keyLayout->addWidget(revealKey);form->addRow("API Key",keyRow);
-    connect(revealKey,&QPushButton::toggled,keyRow,[apiKey,revealKey](bool on){apiKey->setEchoMode(on?QLineEdit::Normal:QLineEdit::Password);revealKey->setText(on?"隐藏":"显示");});
     auto *harnessRow=new QWidget(fields);auto *harnessButtons=new QHBoxLayout(harnessRow);harnessButtons->setContentsMargins(0,0,0,0);
     auto *dshCredentials=new QPushButton("配置阿里云 API Key…",harnessRow);dshCredentials->setObjectName("configureDshAliKey");
     auto *officialCredentials=new QPushButton("配置 DeepSeek 官方 API…",harnessRow);officialCredentials->setObjectName("configureDshOfficialKey");
     harnessButtons->addWidget(dshCredentials);harnessButtons->addWidget(officialCredentials);harnessButtons->addStretch();
     form->addRow("模型服务",harnessRow);
+    auto *cmdEndpoint=new QPushButton("配置 API 地址与模型…",fields);
+    cmdEndpoint->setObjectName("configureCommandCodeEndpoint");form->addRow("模型服务",cmdEndpoint);
     auto *replyDefault=choice("默认问答模式","settingDefaultReplyMode",{{"普通思考","normal"},{"快问快答","quick"}},settings.defaultReplyMode);
     replyDefault->setAccessibleName("默认问答模式");
     auto *replyHelp=new QLabel("默认模式下次启动生效。普通思考与快问快答分别保存模型配置和聊天上下文。",fields);
@@ -258,7 +253,7 @@ void Drawer::Preferences() {
         }
         return id;
     };
-    const auto followText=[=]{return draft->backend=="codex"?QString("跟随 Codex 配置"):draft->backend=="commandcode"?QString("默认模型"):QString("跟随会话配置");};
+    const auto followText=[=]{return draft->backend=="codex"?QString("跟随 Codex 配置"):QString("跟随会话配置");};
     auto updateEfforts=[=](const QString &wanted){
         QString selected=model->currentData().toString();const bool follow=selected.isEmpty();if(follow)selected=catalog->model;
         QJsonObject entry;
@@ -275,7 +270,7 @@ void Drawer::Preferences() {
         draft->command=command->text();draft->directory=directory->text();draft->model=model->currentData().toString();
         draft->reasoningEffort=effort->property("efforts").toStringList().value(effort->value());
         draft->sessionMode=sessionMode->currentData().toString();draft->permissions=permissions->currentData().toString();
-        draft->normalFast=normalFast->isChecked();draft->commandCodeApiKey=apiKey->text().trimmed();
+        draft->normalFast=normalFast->isChecked();
     };
     const auto updateModelStatus=[=]{
         if(!catalog->ready)return;
@@ -306,7 +301,7 @@ void Drawer::Preferences() {
     };
     connect(model,QOverload<int>::of(&QComboBox::activated),dialog,[=]{
         updateEfforts(draft->reasoningEffort);saveModel();
-        if(draft->backend!="codex"&&draft->backend!="commandcode")refresh->click(); // Model-dependent ACP options.
+        if(draft->backend!="codex")refresh->click(); // Model-dependent ACP options.
     });
     connect(sessionMode,QOverload<int>::of(&QComboBox::activated),dialog,[=]{saveModel();});
     connect(normalFast,&QCheckBox::toggled,dialog,[=]{saveModel();});
@@ -332,12 +327,9 @@ void Drawer::Preferences() {
         quickStatus->setVisible(codex);quickModel->setEnabled(false);quickEffort->setEnabled(false);quickFast->setEnabled(false);
         if(auto *caption=qobject_cast<QLabel*>(form->labelForField(modelRow)))caption->setText(codex?"普通思考模型":"模型版本");
         if(auto *caption=qobject_cast<QLabel*>(form->labelForField(effort->parentWidget())))caption->setText(codex?"普通思考强度":"思考强度");
-        const bool provider=draft->backend=="commandcode";
-        sessionMode->setVisible(!codex&&!provider);form->labelForField(sessionMode)->setVisible(!codex&&!provider);
+        sessionMode->setVisible(!codex);form->labelForField(sessionMode)->setVisible(!codex);
+        cmdEndpoint->setVisible(draft->backend=="commandcode-cli");form->labelForField(cmdEndpoint)->setVisible(draft->backend=="commandcode-cli");
         harnessRow->setVisible(draft->backend=="deepseek");form->labelForField(harnessRow)->setVisible(draft->backend=="deepseek");
-        keyRow->setVisible(provider);form->labelForField(keyRow)->setVisible(provider);
-        for(auto *w:QList<QWidget*>{command,directory}){w->setVisible(!provider);form->labelForField(w)->setVisible(!provider);}
-        if(provider){const QSignalBlocker block(apiKey);apiKey->setText(draft->commandCodeApiKey);}
         {const QSignalBlocker block(sessionMode);sessionMode->clear();sessionMode->addItem("跟随会话配置",QString());if(!draft->sessionMode.isEmpty())sessionMode->addItem(draft->sessionMode,draft->sessionMode);sessionMode->setCurrentIndex(qMax(0,sessionMode->findData(draft->sessionMode)));}
         updateEfforts(draft->reasoningEffort);
         updateQuickOptions(draft->quickReasoningEffort);
@@ -374,21 +366,9 @@ void Drawer::Preferences() {
         connect(current,&AgentClient::modelsFailed,dialog,[=](const QString &error){if(*probe!=current)return;modelStatus->setText("读取失败："+error.left(220));refresh->setEnabled(true);model->setEnabled(true);});
         current->discoverModels();
     });
-    // A changed key is saved at once (only to the local settings file) and the
-    // model list is read again with it.
-    connect(apiKey,&QLineEdit::editingFinished,dialog,[=]{
-        const auto value=apiKey->text().trimmed();if(value==draft->commandCodeApiKey&&value==settings.commandCodeApiKey)return;
-        draft->commandCodeApiKey=value;auto next=settings;next.commandCodeApiKey=value;
-        QString error;if(!next.save(&error)){modelStatus->setText("API Key 保存失败："+error);return;}
-        applySettings(next);if(draft->backend=="commandcode")refresh->click();
-    });
     auto loginCheck=std::make_shared<int>(0);
     const auto updateCapability=[=]{
         const QString id=draft->backend;
-        if(id=="commandcode") {
-            capability->setText("无需安装，用 API Key 直接连接 Command Code。只能对话（可带图片），不能读写本机文件或运行命令，“执行权限”不适用。需要操作本机请改选“Command Code 命令行”。");
-            return;
-        }
         // First word of the command line, as the desktop session would resolve it.
         QString program=command->text().trimmed();
         if(program.startsWith('"')||program.startsWith('\''))program=program.mid(1).section(program.at(0),0,0);else program=program.section(QRegularExpression("\\s+"),0,0);
@@ -418,28 +398,32 @@ void Drawer::Preferences() {
     connect(backendChoice,QOverload<int>::of(&QComboBox::activated),dialog,[=]{
         collectSelection();draft->selectBackend(backendChoice->currentData().toString());resetBackend();updateCapability();refresh->click();
     });
+    auto saveProviderModel=[=](const QString &id,const QString &selected){
+        if(selected.isEmpty())return false;
+        auto next=settings;
+        if(next.backend==id)next.model=selected;
+        else {
+            auto profile=next.backendProfiles.value(id).toObject();
+            profile["model"]=selected;next.backendProfiles[id]=profile;
+        }
+        QString error;if(!next.save(&error))return false;
+        applySettings(next);draft->model=selected;
+        if(settings.backend==id)
+            if(auto *acp=qobject_cast<AcpClient*>(backend))acp->providerSettingsChanged();
+        if(auto *lookup=probe->data()){lookup->disconnect(dialog);lookup->stop();lookup->deleteLater();*probe=nullptr;}
+        refresh->setEnabled(true);
+        if(model->findData(selected)<0)model->addItem(modelLabel(selected),selected);
+        model->setCurrentIndex(model->findData(selected));refresh->click();
+        return true;
+    };
     auto configureHarness=[=](DshService service){
-        showDshCredentials(dialog,service,[=](const QString &selected){
-            if(selected.isEmpty())return false;
-            Settings next=settings;
-            if(next.backend=="deepseek")next.model=selected;
-            else {
-                auto profile=next.backendProfiles.value("deepseek").toObject();
-                profile["model"]=selected;next.backendProfiles["deepseek"]=profile;
-            }
-            QString error;if(!next.save(&error))return false;
-            applySettings(next);draft->model=selected;
-            if(settings.backend=="deepseek")
-                if(auto *acp=qobject_cast<AcpClient*>(backend))acp->providerSettingsChanged();
-            if(auto *lookup=probe->data()){lookup->disconnect(dialog);lookup->stop();lookup->deleteLater();*probe=nullptr;}
-            refresh->setEnabled(true);
-            if(model->findData(selected)<0)model->addItem(modelLabel(selected),selected);
-            model->setCurrentIndex(model->findData(selected));refresh->click();
-            return true;
-        });
+        showDshCredentials(dialog,service,[=](const QString &selected){return saveProviderModel("deepseek",selected);});
     };
     connect(dshCredentials,&QPushButton::clicked,dialog,[=]{configureHarness(DshService::Aliyun);});
     connect(officialCredentials,&QPushButton::clicked,dialog,[=]{configureHarness(DshService::Official);});
+    connect(cmdEndpoint,&QPushButton::clicked,dialog,[=]{
+        showCommandCodeEndpoint(dialog,draft->model,[=](const QString &chosen){return saveProviderModel("commandcode-cli",chosen);});
+    });
     resetBackend();updateCapability();
     auto *restoreDefaults=new QPushButton("恢复外观与日常设置默认值",dialog);restoreDefaults->setObjectName("restoreAppearanceDefaults");layout->addWidget(restoreDefaults,0,Qt::AlignLeft);
     connect(restoreDefaults,&QPushButton::clicked,dialog,[=]{
@@ -463,15 +447,31 @@ void Drawer::Preferences() {
         clearConversation();note->setText("已清空。下一条消息会开始新的对话。");
     });
     auto *buttons=new QDialogButtonBox(QDialogButtonBox::Apply|QDialogButtonBox::Close,dialog);buttons->button(QDialogButtonBox::Apply)->setText("应用");buttons->button(QDialogButtonBox::Close)->setText("关闭");layout->addWidget(buttons);
+    auto *applyBackend=buttons->button(QDialogButtonBox::Apply);
+    applyBackend->setObjectName("applyBackendSettings");
+    applyBackend->setText("应用连接设置");
+    dialog->setProperty("settingsCommit","applyBackendSettings");
+    const auto updatePending=[=]{
+        const bool pending=backendChoice->currentData().toString()!=settings.backend ||
+            command->text()!=settings.command || directory->text()!=settings.directory ||
+            permissions->currentData().toString()!=settings.permissions;
+        dialog->setProperty("settingsDirty",pending);
+        dialog->setProperty("settingsIssue",QString());
+    };
+    connect(backendChoice,QOverload<int>::of(&QComboBox::currentIndexChanged),dialog,updatePending);
+    connect(permissions,QOverload<int>::of(&QComboBox::currentIndexChanged),dialog,updatePending);
+    connect(command,&QLineEdit::textChanged,dialog,updatePending);
+    connect(directory,&QLineEdit::textChanged,dialog,updatePending);
+    const auto applyError=[=](const QString &text){note->setText(text);dialog->setProperty("settingsIssue",text);};
     connect(buttons->button(QDialogButtonBox::Apply),&QPushButton::clicked,dialog,[=]{
-        if(!QDir(directory->text()).exists()||command->text().trimmed().isEmpty()){note->setText("请填写存在的目录和有效的 CLI 命令。");return;}
-        if(draft->backend!=settings.backend&&backend->busy()){note->setText("请先停止当前回复再切换后台。");return;}
+        if(!QDir(directory->text()).exists()||command->text().trimmed().isEmpty()){applyError("请填写存在的目录和有效的 CLI 命令。");return;}
+        if(draft->backend!=settings.backend&&backend->busy()){applyError("请先停止当前回复再切换后台。");return;}
         collectSelection();auto next=*draft;next.width=width->value();next.height=height->value();next.residentOnLogin=resident->isChecked();next.hideDelay=delay->value();next.fontSize=font->value();
         next.translationLanguage=translation->text();next.directory=directory->text();next.command=command->text();next.permissions=permissions->currentData().toString();next.contextLimitK=limit->value();next.idleStopMinutes=idle->value();next.defaultReplyMode=replyDefault->currentData().toString();next.normalize();
-        if(backend->busy()&&(next.backend!=settings.backend||next.command!=settings.command||next.directory!=settings.directory||next.permissions!=settings.permissions)){note->setText("请先停止当前回复，再更改后台、命令、目录或权限。");return;}
-        QString error;if(!ResidentStartup::save(resident->isChecked(),&error)){note->setText("启动项保存失败："+error);return;}if(!next.save(&error)){note->setText("保存失败："+error);return;}
+        if(backend->busy()&&(next.backend!=settings.backend||next.command!=settings.command||next.directory!=settings.directory||next.permissions!=settings.permissions)){applyError("请先停止当前回复，再更改后台、命令、目录或权限。");return;}
+        QString error;if(!ResidentStartup::save(resident->isChecked(),&error)){applyError("启动项保存失败："+error);return;}if(!next.save(&error)){applyError("保存失败："+error);return;}
         previewTimer->stop();saveTimer->stop();*immediateDirty=false;*savedResident=resident->isChecked();*appliedTranslation=next.translationLanguage;
-        applySettings(next);updateModelStatus();note->setText("已应用并保存。");
+        applySettings(next);updateModelStatus();updatePending();note->setText("连接设置已应用。");
     });
     connect(buttons->button(QDialogButtonBox::Close),&QPushButton::clicked,dialog,&QDialog::close);
     for(auto *surface:QList<QWidget*>{fields,scroll->viewport()}) {
@@ -482,7 +482,6 @@ void Drawer::Preferences() {
         {"settingTranslationLanguage","截图翻译使用的目标语言。点击翻译后立即处理截图，不会发送已有草稿。"},
         {"settingResident","只保持界面常驻并预热背景；不会提前连接模型。模型后台休眠不关闭窗口进程。"},
         {"settingBackend","选择 CLI 后台；每个后台分别保留聊天和草稿，点击应用后切换。"},
-        {"settingCommandCodeKey","Command Code 的 API Key，只保存在本机设置文件（仅本人可读）。填好后按回车或离开输入框，会自动读取可用模型。"},
         {"settingDefaultReplyMode","选择下次启动时使用快问快答还是普通思考；即时保存，不打断当前对话。两种模式分别保存模型配置和上下文。"},
         {"settingQuickModel","模型和可用强度来自当前 Codex，修改从该模式的下一条消息生效。"},
         {"settingQuickEffort","此模式独立保存思考强度，可选档位随模型变化。"},
@@ -512,11 +511,12 @@ void Drawer::Preferences() {
     describe(refresh,"刷新模型","读取 CLI 模型和可用强度；ACP 会创建临时会话，不发送消息。");
     describe(clear,"开始新对话","清空聊天记录和附图；操作前会再次确认。");
     describe(restoreDefaults,"恢复默认","恢复 AI 小站外观与日常选项的程序默认值，并立即保存。保留账号配置、后台、命令、工作目录、权限、模型选择和全部聊天记录。");
-    describe(buttons->button(QDialogButtonBox::Apply),"应用","保存并应用窗口、外观和会话设置。");
+    describe(applyBackend,"应用连接设置","应用所选后台、CLI 命令、工作目录与执行权限。窗口宽高和字号即时保存。");
     describe(buttons->button(QDialogButtonBox::Close),"关闭","关闭设置，保留已应用的选项。");
     for(const auto &item:QList<QPair<QString,QString>>{{"liquidDialogClose","关闭设置"},{"liquidDialogMinimize","最小化设置"},{"liquidDialogTitle","拖动标题栏可移动设置窗。"}})
         if(auto *widget=dialog->findChild<QWidget*>(item.first))describe(widget,"",item.second);
     new SettingsHelp(dialog);
+    updatePending();
     dialog->setGeometry(preferencesGeometry(dialog->size()));applyStationWindowIdentity(dialog);if(!LquiSettings::buildingForm()){dialog->show();dialog->raise();dialog->activateWindow();}QTimer::singleShot(0,refresh,&QPushButton::click);
 }
 

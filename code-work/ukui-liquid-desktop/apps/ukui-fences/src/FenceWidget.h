@@ -23,6 +23,8 @@ class QDragLeaveEvent;
 class QKeyEvent;
 class QWheelEvent;
 class QTimer;
+class QScrollBar;
+class QMenu;
 class QPropertyAnimation;
 
 class FenceWidget : public QWidget
@@ -74,6 +76,17 @@ public:
     QWidget *createTitleFontSettingsPage(QWidget *parent);
     bool hasLocalFont() const { return m_hasLocalFont; }
 
+    // 视图模式
+    enum class ViewMode { Grid, List, Columns };
+    enum class SortMode { Manual, Name, Type, ModifiedTime };
+    SortMode sortMode() const { return m_sortMode; }
+    Qt::SortOrder sortOrder() const { return m_sortOrder; }
+    bool foldersFirst() const { return m_foldersFirst; }
+    void setSortMode(SortMode mode);
+    void setSortOptions(SortMode mode, Qt::SortOrder order, bool foldersFirst);
+    ViewMode viewMode() const { return m_viewMode; }
+    void setViewMode(ViewMode mode);
+
     // 图标管理
     void addItem(const DesktopItem &item);
     void removeItem(const QString &filePath);
@@ -87,6 +100,8 @@ public:
 
 signals:
     void geometryChanged();
+    void viewModeChanged();
+    void sortOptionsChanged();
     void titleChanged(const QString &newTitle);
     void titleIconChanged();
     void fenceColorChanged(const QColor &color);
@@ -121,11 +136,7 @@ protected:
 
 private:
     void prepareGlassCache();
-    enum class SortMode {
-        Name,
-        Type,
-        ModifiedTime
-    };
+
 
     // 8方向缩放边缘
     enum Edge {
@@ -152,7 +163,14 @@ private:
     void showRenameDialog();
     void drawHandles(QPainter &p);   // 编辑模式角点手柄
     void drawSnapGuides(QPainter &p); // 吸附对齐辅助线
-    void sortItems(SortMode mode);
+    void applySort();
+    void addArrangementMenus(QMenu &menu);
+    struct ColumnLayout {
+        int left, availableWidth, cellWidth, rows, scrollRange;
+    };
+    ColumnLayout columnLayout() const;
+    QScrollBar *m_columnScroll = nullptr;
+    int m_columnPanStart = -1;
     void clampScrollOffset();
     int contentTop() const;
     int contentViewportHeight() const;
@@ -254,6 +272,10 @@ private:
 
     QList<DesktopIcon *> m_icons;
     QSet<DesktopIcon *>  m_selectedIcons;
+    ViewMode m_viewMode = ViewMode::Grid;
+    SortMode m_sortMode = SortMode::Manual;
+    Qt::SortOrder m_sortOrder = Qt::AscendingOrder;
+    bool m_foldersFirst = false;
 
     static constexpr int TITLE_H  = 34;
     static constexpr int EDGE_W   = 12;   // 扩大到12，更易命中
@@ -265,6 +287,9 @@ private:
     static constexpr int ICON_H   = 104;
     static constexpr int ICON_GAP = 4;
     static constexpr int HANDLE_R = 5;    // 角点手柄半径
+    static constexpr int LIST_ROW_H = 26; // 列表视图行高基准
+    static constexpr int LIST_ROW_GAP = 2;
+    int listRowHeight() const;
     static constexpr int SNAP_THRESHOLD = 10; // 吸附阈值（像素）
 
     // 吸附辅助线（拖动/缩放时显示）

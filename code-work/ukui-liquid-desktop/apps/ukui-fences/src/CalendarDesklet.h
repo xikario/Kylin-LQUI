@@ -30,6 +30,8 @@ protected:
 private:
     void reload();
     void refreshIfNeeded();
+    bool exposed() const;
+    void syncVisibility();
     void showYearMenu();
     void showMonthMenu();
     void updateDateButtons();

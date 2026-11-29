@@ -68,7 +68,7 @@ class LayoutProbe : public QObject {
             {"visible",w->isVisible()},{"offscreen",w->testAttribute(Qt::WA_DontShowOnScreen)},{"minimum",w->minimumWidth()},
             {"iconNull",qobject_cast<QAbstractButton*>(w)?qobject_cast<QAbstractButton*>(w)->icon().isNull():true},
             {"iconWidth",qobject_cast<QAbstractButton*>(w)?qobject_cast<QAbstractButton*>(w)->iconSize().width():0},
-            {"dockGroupActive",w->property("liquidDockGroupActive").toBool()},{"dockWindows",w->property("liquidDockWindows").toInt()},{"collapsed",w->property("liquidDockCollapsed").toBool()},{"dockScale",w->property("liquidDockScale").toDouble()},{"dockIconSize",w->property("liquidDockIconSize").toInt()},
+            {"trayAttention",w->property("liquidDockTrayAttention").toBool()},{"dockGroupActive",w->property("liquidDockGroupActive").toBool()},{"dockWindows",w->property("liquidDockWindows").toInt()},{"collapsed",w->property("liquidDockCollapsed").toBool()},{"dockScale",w->property("liquidDockScale").toDouble()},{"dockIconSize",w->property("liquidDockIconSize").toInt()},
             {"accessibleName",w->accessibleName()},{"tooltip",w->toolTip()},{"labelText",qobject_cast<QLabel*>(w)?qobject_cast<QLabel*>(w)->text():QString()},{"iconName",qobject_cast<QAbstractButton*>(w)?qobject_cast<QAbstractButton*>(w)->icon().name():QString()},{"title",w->windowTitle()},{"style",w->style()->objectName()},
             {"enabled",w->isEnabled()},
             {"layoutMinimum",w->layout()?w->layout()->minimumSize().width():-1},
@@ -153,6 +153,22 @@ class LayoutProbe : public QObject {
             if(auto *a=menu.findChild<QAction *>("liquidPanelEnabledAction")) {
                 if(a->isChecked()!=request.value("value").toBool())a->trigger();
             }else ok=false;menu.hide();
+        } else if(action=="taskUrgencyStyle") {
+            auto *w=find(request.value("name").toString());
+            ok=w && w->inherits("UKUITaskButton");
+            if(ok)w->parentWidget()->setStyleSheet("QToolButton[urgent=\"true\"] { background-color: rgba(255, 145, 0, 136); border: none; border-radius: 5px; }");
+        } else if(action=="taskUrgency") {
+            auto *w=find(request.value("name").toString());
+            ok=false;
+            Dl_info info{};
+            if(w && w->inherits("UKUITaskButton") && dladdr(w->metaObject(),&info) && info.dli_fname) {
+                if(void *module=dlopen(info.dli_fname,RTLD_LAZY|RTLD_NOLOAD)) {
+                    using SetUrgency=void (*)(QWidget *,bool);
+                    auto set=reinterpret_cast<SetUrgency>(dlsym(module,"_ZN14UKUITaskButton14setUrgencyHintEb"));
+                    if(set){set(w,request.value("value").toBool());ok=true;}
+                    dlclose(module);
+                }
+            }
         } else if(action=="activateApplication") {
             const int index=request.value("index").toInt();ok=index>=0&&index<testWindows.size();
             if(ok){testWindows[index]->raise();testWindows[index]->activateWindow();}

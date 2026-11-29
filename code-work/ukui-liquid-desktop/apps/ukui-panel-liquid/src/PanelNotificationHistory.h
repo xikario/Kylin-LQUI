@@ -9,6 +9,8 @@ class PanelNotificationHistory final:public QObject {
 public:
     explicit PanelNotificationHistory(QObject *parent=nullptr);
     ~PanelNotificationHistory() override;
+signals:
+    void notificationReceived(const QString &application);
 public slots:
     Q_SCRIPTABLE QString List() const;
     Q_SCRIPTABLE bool Clear();

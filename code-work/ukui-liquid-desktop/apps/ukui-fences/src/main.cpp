@@ -117,6 +117,12 @@ void setupTrayIcon(DesktopCanvas &canvas, const QIcon &icon)
 
 int main(int argc, char *argv[])
 {
+    // A process launched by the session manager itself may inherit DESKTOP_SESSION
+    // before UKUI exports its Qt integration variables to child applications.
+    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORMTHEME") &&
+        qgetenv("DESKTOP_SESSION").toLower() == "ukui" &&
+        (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") || qgetenv("QT_QPA_PLATFORM") == "xcb"))
+        qputenv("QT_QPA_PLATFORMTHEME", "ukui");
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
     QApplication::setAttribute(Qt::AA_DontShowIconsInMenus);

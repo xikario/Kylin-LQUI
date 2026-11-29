@@ -64,6 +64,11 @@ add_executable(ukui-fences
     src/DeskletModels.cpp
     src/ActivityRecorder.cpp
     src/ActivityDetailsDialog.cpp
+    src/OptionalDesktopSettings.cpp
+    ../ukui-metrics-topbar/src/StripFace.cpp
+    src/ForecastCity.cpp
+    src/WeatherClock.cpp
+    src/LunarCalendar.cpp
     src/ProcessMetrics.cpp
     src/FenceWidget.cpp
     src/FenceIconPicker.cpp
@@ -79,6 +84,7 @@ add_executable(ukui-fences
     src/MenuStyle.h
     resources.qrc
     ../../shared/desktop-launch/DesktopLaunchCompat.cpp
+    ../../shared/desktop-launch/TaskbarShortcut.cpp
 )
 
 target_compile_definitions(ukui-fences PRIVATE
@@ -152,7 +158,12 @@ if(BUILD_TESTING)
         set_tests_properties(fence_glass_gpu PROPERTIES SKIP_RETURN_CODE 77)
         add_test(NAME desktop_persistence COMMAND ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 1440x900x24"
             ${DBUS_RUN_SESSION_EXECUTABLE} -- $<TARGET_FILE:fence-glass-test> --persistence-only)
-        set_tests_properties(desktop_persistence PROPERTIES TIMEOUT 30 ENVIRONMENT "UKUI_FENCES_GLASS_NO_GL=1" LABELS "integration;files")
+        add_test(NAME desktop_optional_components COMMAND ${XVFB_RUN_EXECUTABLE} -a
+            ${DBUS_RUN_SESSION_EXECUTABLE} -- $<TARGET_FILE:fence-glass-test> --optional-desktop-only)
+        set_tests_properties(desktop_optional_components PROPERTIES TIMEOUT 30 LABELS "integration;desklets")
+        add_test(NAME desktop_fence_view COMMAND ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 1440x900x24"
+            ${DBUS_RUN_SESSION_EXECUTABLE} -- $<TARGET_FILE:fence-glass-test> --fence-view-only)
+        set_tests_properties(desktop_persistence desktop_fence_view PROPERTIES TIMEOUT 30 ENVIRONMENT "UKUI_FENCES_GLASS_NO_GL=1" LABELS "integration;files")
         foreach(DRAG_SCALE 1 1.5)
             add_test(NAME desktop_icon_placement_${DRAG_SCALE}
                 COMMAND ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 2160x1350x24"
@@ -423,3 +434,17 @@ get_property(LQUI_EXISTING_TESTS DIRECTORY PROPERTY TESTS)
 foreach(LQUI_TEST IN LISTS LQUI_EXISTING_TESTS)
   set_property(TEST ${LQUI_TEST} APPEND PROPERTY ENVIRONMENT "LQUI_SETTINGS_LEGACY=1")
 endforeach()
+
+if(NOT TARGET lqui-resource-metrics)
+    add_subdirectory(../../shared/resource-metrics resource-metrics)
+endif()
+if(TARGET ukui-fences)
+    target_link_libraries(ukui-fences PRIVATE lqui-resource-metrics)
+endif()
+if(TARGET fence-glass-test)
+    target_link_libraries(fence-glass-test PRIVATE lqui-resource-metrics)
+endif()
+
+if(NOT TARGET liquid-topbar)
+    add_subdirectory(../ukui-metrics-topbar resource-bar)
+endif()

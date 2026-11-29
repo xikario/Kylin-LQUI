@@ -1,2 +1,5 @@
 # Keep the upstream license byte-exact for the pinned checksum, including its spaces.
 code-work/fcitx-liquid-panel/assets/fonts/OFL-NotoEmoji.txt -text whitespace=-blank-at-eol
+
+# Empty fourth fields in the forecast city table are significant.
+code-work/ukui-liquid-desktop/apps/ukui-fences/assets/forecast-cities.tsv whitespace=-blank-at-eol

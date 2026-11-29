@@ -1,4 +1,5 @@
 #include "Drawer.h"
+#include "StationIcons.h"
 #include "PetEntry.h"
 #include <QDBusConnection>
 #include "DockPopupMotion.h"
@@ -45,6 +46,7 @@
 #include <QDBusServiceWatcher>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
+#include <QDBusReply>
 #include <QJsonArray>
 #include <QSignalBlocker>
 #include <QStyleOptionButton>
@@ -75,9 +77,8 @@ constexpr int kEdgeWidth=36,kEdgeHeight=36;
 constexpr int kDismissStepTokens=32000;
 QString configRoot(){return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);}
 QScreen *currentScreen(const QWidget *w){return w->windowHandle()&&w->windowHandle()->screen()?w->windowHandle()->screen():QGuiApplication::primaryScreen();}
-QIcon icon(const QString &name){return QIcon(":/icons/"+name+".svg");}
-QPushButton *toolButton(const QString &iconName,const QString &tip,QWidget *parent) {
-    auto *b=new QPushButton(parent);b->setIcon(icon(iconName));b->setToolTip(tip);b->setFixedSize(32,32);
+QPushButton *toolButton(const QString &tip,QWidget *parent) {
+    auto *b=new QPushButton(parent);b->setToolTip(tip);b->setFixedSize(32,32);
     b->setCursor(Qt::PointingHandCursor);b->setFocusPolicy(Qt::TabFocus);return b;
 }
 QString wallpaperPath() {
@@ -111,7 +112,7 @@ QImage drawerWallpaper(const QRect &area,const QRect &screen,qreal dpr){return w
 class Edge:public QWidget {
 public:
     explicit Edge(Drawer *drawer):QWidget(nullptr,Qt::Tool|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint),owner(drawer) {
-        setObjectName("cliEdge");setWindowTitle("AI小站");setWindowIcon(icon("app"));
+        setObjectName("cliEdge");setWindowTitle("AI小站");setWindowIcon(qApp->windowIcon());
         setAttribute(Qt::WA_TranslucentBackground);setAttribute(Qt::WA_ShowWithoutActivating);
         setCursor(Qt::PointingHandCursor);setToolTip("AI小站 · 右键设置");
         pulse.setParent(this);pulse.setObjectName("edgeBusyPulse");pulse.setInterval(520);QObject::connect(&pulse,&QTimer::timeout,this,[this]{dim=!dim;update();});
@@ -130,7 +131,7 @@ protected:
     }
     void paintEvent(QPaintEvent *)override {
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
-        p.drawPixmap(rect(),icon("app").pixmap(size()*devicePixelRatioF()));
+        windowIcon().paint(&p,rect());
         const int cx=width()/2,cy=height()/2;
         if(owner->backend->busy()||owner->unread) {
             p.setPen(Qt::NoPen);p.setBrush(QColor(150,240,196,owner->backend->busy()&&dim?90:240));
@@ -143,9 +144,9 @@ private: Drawer *owner;QTimer pulse;bool dim=false;
 Drawer::Drawer(Settings config,QString conversationFolder):QWidget(nullptr,Qt::Tool|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint),
     settings(std::move(config)),history(std::move(conversationFolder)) {
     Q_INIT_RESOURCE(resources);
-    qApp->setWindowIcon(icon("app"));
+    qApp->setWindowIcon(stationIcon(QStringLiteral("app")));
     LiquidPopup::install(*qApp);
-    setObjectName("liquidCliDrawer");setWindowTitle("AI小站");setWindowIcon(icon("app"));
+    setObjectName("liquidCliDrawer");setWindowTitle("AI小站");setWindowIcon(qApp->windowIcon());
     setAttribute(Qt::WA_TranslucentBackground);setAttribute(Qt::WA_ShowWithoutActivating);
     setFont(QFont("Noto Sans CJK SC",10));
     quickReply=settings.backend=="codex"&&settings.defaultReplyMode=="quick";
@@ -162,12 +163,16 @@ Drawer::Drawer(Settings config,QString conversationFolder):QWidget(nullptr,Qt::T
     });
     connect(&motion,&QVariantAnimation::valueChanged,this,[this](const QVariant &v){place(v.toReal());});
     connect(&motion,&QVariantAnimation::finished,this,[this]{
-        if(!opened){QWidget::hide();setWindowOpacity(1);}
+        if(!opened){QWidget::hide();setWindowOpacity(1);fadeAnimation.stop();previousMaterial={};fade=1;}
         else place(1);
     });
     edge=new Edge(this);positionEdge();
     auto *panelWatcher=new QDBusServiceWatcher("org.ukui.AiStationPanel",QDBusConnection::sessionBus(),QDBusServiceWatcher::WatchForOwnerChange,this);
-    connect(panelWatcher,&QDBusServiceWatcher::serviceOwnerChanged,this,[this]{syncPanelEntry();if(panelHosted&&!opened)QTimer::singleShot(150,this,&Drawer::prepareResident);});
+    connect(panelWatcher,&QDBusServiceWatcher::serviceOwnerChanged,this,[this](const QString &,const QString &,const QString &owner){
+        panelHosted=!owner.isEmpty();syncPanelEntry();
+    });
+    auto *interface=QDBusConnection::sessionBus().interface();
+    panelHosted=interface&&interface->isServiceRegistered("org.ukui.AiStationPanel").value();
     syncPanelEntry();
     for(auto *screen:QGuiApplication::screens())
         connect(screen,&QScreen::availableGeometryChanged,this,[this]{positionEdge();if(opened){motion.stop();place(1);rebuildGlass();}});
@@ -201,9 +206,9 @@ void Drawer::buildInterface() {
         now->setEnabled(!history.messages().isEmpty()&&!backend->compacting()&&backend->supportsCompaction());
         menu.exec(contextButton->mapToGlobal(QPoint(0,contextButton->height())));
     });
-    pin=toolButton("pin","固定展开",this);pin->setObjectName("pinDrawer");pin->setCheckable(true);
-    auto *gear=toolButton("settings","设置",this);gear->setObjectName("preferences");
-    auto *collapse=toolButton("collapse","收起（Esc）",this);collapse->setObjectName("collapseDrawer");
+    pin=toolButton("固定展开",this);pin->setObjectName("pinDrawer");pin->setCheckable(true);
+    auto *gear=toolButton("设置",this);gear->setObjectName("preferences");
+    auto *collapse=toolButton("收起（Esc）",this);collapse->setObjectName("collapseDrawer");
     petTools=new QPushButton(this);petTools->setObjectName("petTools");
     petTools->setToolTip("对话工具");petTools->setAccessibleName("对话工具");petTools->setFixedSize(32,32);
     petTools->setCursor(Qt::PointingHandCursor);petTools->hide();
@@ -262,7 +267,7 @@ void Drawer::connectClient() {
         }
         if(!error.isEmpty()||(answerIndex<0&&state!="completed")) {
             ChatMessage note{"note",error.isEmpty()?QStringLiteral("已停止，没有收到回复"):"没有完成："+error,{},{},0};
-            history.append(note);view->setTyping(false);view->append(note);
+            history.append(note);view->setTyping(false);view->append(history.messages().last());
         }
         if(!turnCharacter.isEmpty()) {
             reactPet(state=="completed"?"reply":"error",answerIndex>=0?history.messages().at(answerIndex).text:QString());
@@ -294,7 +299,7 @@ void Drawer::setChatCharacter(const QString &id) {
     const QString title=name.isEmpty()?QStringLiteral("AI小站"):name;
     findChild<QLabel*>("drawerTitle")->setText(title);
     setWindowTitle(name.isEmpty()?title:QStringLiteral("和%1聊天").arg(name));
-    setWindowIcon(name.isEmpty()?icon("app"):QIcon(PetEntry::icon(id)));
+    if(name.isEmpty())setWindowIcon(qApp->windowIcon());
     const bool pet=!name.isEmpty();
     identityLayout->setDirection(pet?QBoxLayout::TopToBottom:QBoxLayout::LeftToRight);
     identityLayout->setSpacing(pet?1:6);
@@ -306,7 +311,14 @@ void Drawer::setChatCharacter(const QString &id) {
         QPainter brush(&portrait);brush.setRenderHint(QPainter::Antialiasing);brush.setRenderHint(QPainter::SmoothPixmapTransform);
         const auto colors=UiColors::chat(true,id);const QRectF face=QRectF(QPointF(),size).adjusted(1,1,-1,-1);
         QPainterPath circle;circle.addEllipse(face);brush.setClipPath(circle);brush.fillPath(circle,QColor(colors.userBubble));
-        const QPixmap art(PetEntry::icon(id));brush.drawPixmap(face,art,QRectF(art.rect()));
+        QImageReader reader(PetEntry::icon(id));
+        const QSize original=reader.size();
+        const int limit=qMax(256,qRound(128*dpr));
+        if(original.width()>limit||original.height()>limit)
+            reader.setScaledSize(original.scaled(limit,limit,Qt::KeepAspectRatio));
+        const QImage art=reader.read();
+        setWindowIcon(stationIcon(art));
+        brush.drawImage(face,art,QRectF(art.rect()));
         brush.setClipping(false);brush.setBrush(Qt::NoBrush);brush.setPen(QPen(QColor(colors.border),1));brush.drawEllipse(face);
         brush.end();petPortrait->setPixmap(portrait);
     }
@@ -321,11 +333,7 @@ void Drawer::PetChatAt(const QString &id,int x,int y,int width,int height) {
 }
 void Drawer::revealChatAt(const QString &character,const QRect &anchor) {
     setChatCharacter(PetEntry::label(character).isEmpty()?QString():character);
-    if(anchor.isValid()&&anchor.width()<4096&&anchor.height()<4096&&QGuiApplication::screenAt(anchor.center())&&anchor!=panelAnchor){
-        panelAnchor=anchor;
-        if(opened){motion.stop();place(1);rebuildGlass();}
-    }
-    reveal(true);
+    reveal(true,anchor);
 }
 void Drawer::reactPet(const QString &phase,const QString &text) {
     auto call=QDBusMessage::createMethodCall("org.ukui.AiPet","/Pet","org.ukui.AiPet","React");
@@ -448,27 +456,39 @@ bool Drawer::startNewConversation() {
 
 QWidget *Drawer::edgeWidget() const{return edge;}
 QRect Drawer::targetGeometry() const {
-    const auto *screen=panelAnchor.isValid()?QGuiApplication::screenAt(panelAnchor.center()):currentScreen(this);
+    return placementFor(QSize(settings.width,settings.height),panelAnchor);
+}
+
+QString Drawer::PreviewGeometry(int width,int height,int x,int y,int aw,int ah) const {
+    const QRect orb(x,y,aw,ah);
+    const bool usable=orb.isValid() && aw<4096 && ah<4096 && QGuiApplication::screenAt(orb.center());
+    // An open chat can have been called from a pet on another monitor.
+    const QRect anchor=!opened && usable ? orb : panelAnchor;
+    const QRect target=placementFor(QSize(qBound(360,width,1000),qBound(420,height,1400)),anchor);
+    return QString::fromUtf8(QJsonDocument(QJsonObject{{"x",target.x()},{"y",target.y()},
+        {"width",target.width()},{"height",target.height()}}).toJson(QJsonDocument::Compact));
+}
+
+QRect Drawer::placementFor(const QSize &requested,const QRect &anchor) const {
+    const auto *screen=anchor.isValid()?QGuiApplication::screenAt(anchor.center()):currentScreen(this);
     if(!screen)screen=QGuiApplication::primaryScreen();
     const QRect available=screen?screen->availableGeometry():QRect(0,0,1280,800);
     int height=available.height()-28;
-    const bool below=panelAnchor.isValid()&&panelAnchor.center().y()<available.center().y();
-    if(panelAnchor.isValid())height=qMin(height,below?available.bottom()-panelAnchor.bottom()-16:panelAnchor.top()-available.top()-16);
-    const QSize size(qMin(settings.width,qMax(280,available.width()-20)),qMin(settings.height,qMax(240,height)));
-    if(panelAnchor.isValid()) {
-        const int x=qBound(available.left()+8,panelAnchor.right()-size.width()+1,available.right()-size.width()-7);
-        const int y=qBound(available.top()+8,below?panelAnchor.bottom()+PopupStyle::Gap:panelAnchor.top()-size.height()-PopupStyle::Gap,available.bottom()-size.height()-7);
+    const bool below=anchor.isValid()&&anchor.center().y()<available.center().y();
+    if(anchor.isValid())height=qMin(height,below?available.bottom()-anchor.bottom()-16:anchor.top()-available.top()-16);
+    const QSize size(qMin(requested.width(),qMax(280,available.width()-20)),qMin(requested.height(),qMax(240,height)));
+    if(anchor.isValid()) {
+        const int x=qBound(available.left()+8,anchor.right()-size.width()+1,available.right()-size.width()-7);
+        const int y=qBound(available.top()+8,below?anchor.bottom()+PopupStyle::Gap:anchor.top()-size.height()-PopupStyle::Gap,available.bottom()-size.height()-7);
         return QRect(QPoint(x,y),size);
     }
     return QRect(QPoint(available.right()-size.width()-9,available.center().y()-size.height()/2),size);
 }
 void Drawer::syncPanelEntry() {
-    auto *bus=QDBusConnection::sessionBus().interface();
-    panelHosted=bus&&bus->isServiceRegistered("org.ukui.AiStationPanel").value();
     edge->setVisible(!panelHosted&&!capturing);
 }
 void Drawer::positionEdge() {
-    const auto target=targetGeometry();const auto *screen=currentScreen(this);const QRect area=screen?screen->availableGeometry():QRect(0,0,1280,800);
+    const auto *screen=currentScreen(this);const QRect area=screen?screen->availableGeometry():QRect(0,0,1280,800);
     edge->setGeometry(area.right()-kEdgeWidth-8,area.bottom()-kEdgeHeight-8,kEdgeWidth,kEdgeHeight);
 }
 // Called before the drawer is shown, so the screen grab holds what lies behind it.
@@ -514,7 +534,7 @@ void Drawer::adoptGlass(const QByteArray &signature) {
     if(!launcherMaterial||launcherMaterial->image().isNull())return;
     previousMaterial=material;material=launcherMaterial->image();lastSignature=signature;
     const int duration=DockPopupMotion::scaled(kCrossfadeMs);
-    if(duration<=0||previousMaterial.isNull()){previousMaterial=QImage();fade=1;update();return;}
+    if(!opened||duration<=0||previousMaterial.isNull()){previousMaterial=QImage();fade=1;update();return;}
     fadeAnimation.stop();fadeAnimation.setDuration(duration);fadeAnimation.setStartValue(0.);fadeAnimation.setEndValue(1.);fade=0;fadeAnimation.start();update();
 }
 void Drawer::refreshColors() {
@@ -544,18 +564,16 @@ void Drawer::refreshColors() {
         "QPlainTextEdit{color:%1;background:%5;}")
         .arg(c.text,c.muted,c.userBubble,c.border,c.field));
     if(pet) {
-        QPixmap dots(QSize(18,18)*devicePixelRatioF());dots.setDevicePixelRatio(devicePixelRatioF());dots.fill(Qt::transparent);
+        QImage dots(QSize(18,18)*devicePixelRatioF(),QImage::Format_ARGB32_Premultiplied);dots.setDevicePixelRatio(devicePixelRatioF());dots.fill(Qt::transparent);
         QPainter painter(&dots);painter.setRenderHint(QPainter::Antialiasing);painter.setBrush(QColor(c.muted));painter.setPen(Qt::NoPen);
         for(const int x:{4,9,14})painter.drawEllipse(QPointF(x,9),1.55,1.55);
-        painter.end();petTools->setIcon(QIcon(dots));
+        painter.end();petTools->setIcon(stationIcon(dots));
     }
     view->setColors(pet||lightSurface,chatCharacter);input->setColors(pet||lightSurface,chatCharacter);
     // SVG strokes must follow the same foreground as the labels.
     for(const auto &pair:QList<QPair<QString,QString>>{{"pinDrawer","pin"},{"preferences","settings"},{"collapseDrawer","collapse"}}) {
         auto *button=findChild<QPushButton*>(pair.first);if(!button)continue;
-        QPixmap pixmap=icon(pair.second).pixmap(QSize(20,20)*devicePixelRatioF());
-        QPainter painter(&pixmap);painter.setCompositionMode(QPainter::CompositionMode_SourceIn);painter.fillRect(pixmap.rect(),QColor(c.text));painter.end();
-        button->setIcon(QIcon(pixmap));
+        button->setIcon(stationIcon(pair.second,QColor(c.text)));
     }
 }
 void Drawer::paintEvent(QPaintEvent *) {
@@ -576,50 +594,64 @@ void Drawer::paintEvent(QPaintEvent *) {
     } else PopupStyle::paintFallback(p,QRectF(rect()),PopupStyle::Radius);
 }
 
-void Drawer::reveal(bool activate) {
-    if(capturing)return;hideTimer.stop();
-    if(!opened){opened=true;if(!isVisible())captureBackdrop();animate(true);}
+QRect Drawer::openingAnchor(const QRect &supplied) const {
+    auto usable=[](const QRect &r){
+        return r.isValid() && r.width()<4096 && r.height()<4096 && QGuiApplication::screenAt(r.center());
+    };
+    if(usable(supplied))return supplied;
+    auto message=QDBusMessage::createMethodCall("org.ukui.AiStationPanel","/AiStation","org.ukui.AiStationPanel","State");
+    message.setAutoStartService(false);
+    // Shortcut and external Show calls have no click coordinates. Bound the wait
+    // so a stopped panel still allows the drawer to open in its fallback position.
+    const QDBusReply<QString> reply=QDBusConnection::sessionBus().call(message,QDBus::Block,180);
+    if(!reply.isValid())return {};
+    const auto orbs=QJsonDocument::fromJson(reply.value().toUtf8()).object().value("orbs").toArray();
+    const auto *preferred=QGuiApplication::screenAt(QCursor::pos());
+    QRect first;
+    for(const auto &value:orbs){
+        const auto o=value.toObject();
+        const QRect r(o["x"].toInt(),o["y"].toInt(),o["width"].toInt(),o["height"].toInt());
+        if(!o["visible"].toBool() || !usable(r))continue;
+        if(QGuiApplication::screenAt(r.center())==preferred)return r;
+        if(first.isEmpty())first=r;
+    }
+    return first;
+}
+
+void Drawer::reveal(bool activate,const QRect &anchor) {
+    if(capturing)return;
+    hideTimer.stop();
+    if(!opened){
+        QRect next=openingAnchor(anchor);
+        // Reversing a fade without a panel keeps the surface already on screen.
+        if(next.isEmpty() && isVisible() && motion.state()==QAbstractAnimation::Running)next=panelAnchor;
+        const bool moved=next!=panelAnchor;
+        panelAnchor=next;opened=true;
+        if(!isVisible() || moved)captureBackdrop();
+        animate(true);
+    }else if(anchor.isValid() && anchor!=panelAnchor){
+        panelAnchor=openingAnchor(anchor);motion.stop();place(1);rebuildGlass();
+    }
     if(activate){engaged=true;raise();activateWindow();input->focusInput();}
     unread=false;edge->refresh();
 }
-void Drawer::prepareResident() {
-    if(!warmTimer.isActive()&&!warmTimer.property("wired").toBool()) {
-        // While hidden, follow orb moves (tray icons appearing).
-        warmTimer.setProperty("wired",true);warmTimer.setInterval(45000);warmTimer.setTimerType(Qt::VeryCoarseTimer);
-        connect(&warmTimer,&QTimer::timeout,this,&Drawer::prepareResident);warmTimer.start();
-    }
-    if(opened)return;
-    auto call=QDBusMessage::createMethodCall("org.ukui.AiStationPanel","/AiStation","org.ukui.AiStationPanel","State");
-    auto *request=new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call,1200),this);
-    connect(request,&QDBusPendingCallWatcher::finished,this,[this](QDBusPendingCallWatcher *w){
-        const QDBusPendingReply<QString> reply=*w;w->deleteLater();if(opened)return;
-        bool found=false;
-        if(!reply.isError())for(const auto &v:QJsonDocument::fromJson(reply.value().toUtf8()).object().value("orbs").toArray()) {
-            const auto orb=v.toObject();const QRect anchor(orb["x"].toInt(),orb["y"].toInt(),orb["width"].toInt(),orb["height"].toInt());
-            if(orb["visible"].toBool()&&QGuiApplication::screenAt(anchor.center())){panelAnchor=anchor;found=true;break;}
-        }
-        // At login the taskbar may not be up yet: retry instead of warming for a
-        // guessed position the first click would have to rebuild.
-        if(!found&&!warmedOnce&&warmAttempts<10){++warmAttempts;QTimer::singleShot(3000,this,&Drawer::prepareResident);return;}
-        warmAttempts=0;warmedOnce=true;
-        if(!gpuWarmed&&LquiEffects::gpuAllowed()&&LquiEffects::glassMaterial()){
-            gpuWarmed=true;if(!launcherMaterial)launcherMaterial=std::make_unique<NextKdeGlassView>(this);launcherMaterial->prepareGpu();
-        }
-    });
+void Drawer::Show(){ShowAt(0,0,0,0);}
+void Drawer::ShowAt(int x,int y,int width,int height) {
+    if(!capturing)revealChatAt(PetEntry::activeCharacter(),QRect(x,y,width,height));
 }
-void Drawer::Show(){setChatCharacter({});reveal(true);}
 void Drawer::Hide(){if(capturing)return;hideTimer.stop();if(!opened)return;opened=false;engaged=false;animate(false);}
-void Drawer::Toggle(){if(opened&&shown>.5)Hide();else Show();}
+void Drawer::Toggle(){ToggleAt(0,0,0,0);}
 void Drawer::ToggleAt(int x,int y,int width,int height) {
-    const bool fromPet=!chatCharacter.isEmpty();setChatCharacter({});
-    const QRect next(x,y,width,height);
-    if(width>0&&height>0&&width<4096&&height<4096&&QGuiApplication::screenAt(next.center()))panelAnchor=next;
-    if(fromPet&&opened)reveal(true);else Toggle();
+    if(capturing)return;
+    const auto character=PetEntry::activeCharacter();
+    if(opened&&shown>.5&&chatCharacter==character){Hide();return;}
+    revealChatAt(character,QRect(x,y,width,height));
 }
 void Drawer::CaptureAt(int x,int y,int width,int height) {
     if(capturing)return;
+    setChatCharacter(PetEntry::activeCharacter());
     const QRect next(x,y,width,height);
-    if(width>0&&height>0&&width<4096&&height<4096&&QGuiApplication::screenAt(next.center()))panelAnchor=next;
+    if(!opened || next.isValid())panelAnchor=openingAnchor(next);
     beginCapture();
 }
 bool Drawer::ImportDropAt(const QString &manifest,int x,int y,int width,int height) {
@@ -722,7 +754,7 @@ void Drawer::acceptCapture(const QImage &image,const QRect &selection) {
     if(!capturing)restoreCaptureDrawer=opened;
     if(image.isNull()){
         capturing=false;updateReplyMode();syncPanelEntry();shown=0;
-        if(restoreCaptureDrawer){reveal(true);setStatus("已取消截图");}
+        if(restoreCaptureDrawer){reveal(true,panelAnchor);setStatus("已取消截图");}
         return;
     }
     capturing=true;QWidget::hide();edge->hide();
@@ -734,7 +766,7 @@ void Drawer::acceptCapture(const QImage &image,const QRect &selection) {
         QTimer::singleShot(0,this,[this,image,action,result]{
             capturing=false;updateReplyMode();syncPanelEntry();shown=0;
             const bool accepted=result==QDialog::Accepted;
-            if(restoreCaptureDrawer||(accepted&&action!="copy"))reveal(true);
+            if(restoreCaptureDrawer||(accepted&&action!="copy"))reveal(true,panelAnchor);
             if(!accepted){if(restoreCaptureDrawer)setStatus("已取消截图编辑");return;}
             processCapture(image,action);
         });
@@ -747,7 +779,7 @@ void Drawer::processCapture(const QImage &image,const QString &action) {
     if(action=="insert"){attachImage(image);persist();return;}
     if(backend->busy()){attachImage(image);input->setHint("当前回复尚未结束；截图已放入输入框。");persist();return;}
     QString error;const QString path=history.storeImage(image,&error);if(path.isEmpty()){setStatus(error);return;}
-    sendMessage(CaptureEditor::actionPrompt(action,settings.translationLanguage),{path},false);
+    sendMessage(CaptureEditor::actionPrompt(action,settings.translationLanguage),{path},false,chatCharacter);
 }
 Settings Drawer::effectiveSettings() const {
     Settings effective=settings;

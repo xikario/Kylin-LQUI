@@ -14,11 +14,14 @@ parser.add_argument('--system-items-only',action='store_true')
 parser.add_argument('--blank-menu-only',action='store_true',help='Check centered Dock geometry across native background context menus')
 parser.add_argument('--calendar-regression-only',action='store_true')
 parser.add_argument('--calendar-editor-only',action='store_true')
+parser.add_argument('--wechat-count-only',action='store_true')
+parser.add_argument('--wechat-attention-only',action='store_true')
 parser.add_argument('--indicators-only',action='store_true')
 parser.add_argument('--settings-only',action='store_true',help='Only settings protocol/client checks on the isolated native host')
 parser.add_argument('--settings-center',type=pathlib.Path)
 parser.add_argument('--launcher',type=pathlib.Path)
 args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
+if args.wechat_count_only:args.wechat_attention_only=True
 if args.system_items_only or args.calendar_regression_only:args.system_items=True
 assert os.environ.get('DOCK_ISOLATED')=='1','Run on a private Xvfb and D-Bus session'
 owned=subprocess.check_output(['gdbus','call','--session','--dest','org.freedesktop.DBus','--object-path','/org/freedesktop/DBus','--method','org.freedesktop.DBus.NameHasOwner','org.ukui.AiStationPanel'],text=True)
@@ -66,6 +69,20 @@ with tempfile.TemporaryDirectory(prefix='panel-dock-oem-') as directory:
     config=configparser.ConfigParser();config.read(temp/'config/ukui/liquid-panel.ini')
     if not config.has_section('dock'):config.add_section('dock')
     config['dock']['adaptive']='true';config['dock']['clickFeedback']='true'
+    if args.wechat_attention_only:
+        from PyQt5.QtCore import QSettings
+        pins=QSettings(str(temp/'config/ukui/panel.conf'),QSettings.IniFormat)
+        apps=[('wechat','WeChat','微信','wechat'),('cn.lanxin','lanxin','蓝信','cn.lanxin'),
+              ('com.alibabainc.dingtalk','DingTalk','钉钉','com.alibabainc.dingtalk'),
+              ('google-chrome-arm64','Google Chrome','Google Chrome 浏览器','google-chrome'),('other','Other','其他','other')]
+        pins.beginWriteArray('taskbar/apps',len(apps))
+        for i,(app_id,name,local_name,wmclass) in enumerate(apps):
+            desktop=temp/'data'/(app_id+'.desktop')
+            desktop.write_text(f'[Desktop Entry]\nType=Application\nName={name}\nName[zh_CN]={local_name}\nStartupWMClass={wmclass}\nExec=/bin/true\nIcon=applications-utilities\n')
+            pins.setArrayIndex(i);pins.setValue('desktop',str(desktop))
+        pins.endArray();pins.sync()
+        if 'appearance' not in config:config['appearance']={}
+        config['appearance']['reducedMotion']='false'
     with (temp/'config/ukui/liquid-panel.ini').open('w') as f:config.write(f)
     safeBin=temp/'safe-bin';safeBin.mkdir()
     for program in ('systemctl','loginctl','ukui-session','ukui-screensaver-command','mate-session-save','pkexec','sudo','crontab'):
@@ -86,6 +103,22 @@ with tempfile.TemporaryDirectory(prefix='panel-dock-oem-') as directory:
     command=['bwrap','--die-with-parent','--ro-bind','/','/','--dev-bind','/dev','/dev','--proc','/proc','--bind','/tmp','/tmp',
              '--bind',str(temp/'config'),str(home/'.config'),'--bind',str(temp/'cache'),str(home/'.cache'),'--bind',str(temp/'log'),str(home/'.log'),
              '/usr/bin/ukui-panel','-style','layoutprobe']
+    if args.wechat_attention_only:
+        # Both clients belong to the same private session and user namespace.
+        # The actual panel also sees the tray exporter's own /proc file links.
+        wechat_exe=temp/'wechat'
+        shutil.copy2('/usr/bin/python3',wechat_exe)
+        runner=temp/'run-focus-test.py'
+        runner.write_text("""import subprocess,sys
+panel=subprocess.Popen(['/usr/bin/ukui-panel','-style','layoutprobe'])
+fixture=subprocess.Popen(sys.argv[1:])
+try:
+    sys.exit(panel.wait())
+finally:
+    fixture.terminate()
+    fixture.wait(timeout=4)
+""")
+        command[-3:]=['/usr/bin/python3',str(runner),str(wechat_exe),str(ROOT/'tests/system_items_fixture.py'),'--wechat-blink',str(temp)]
     process=subprocess.Popen(command,env=env,stdout=open(args.output/'stdout.log','w'),stderr=subprocess.STDOUT,start_new_session=True)
     observations=[]
     launcher=None;system_items=None;recorder=None
@@ -100,6 +133,204 @@ with tempfile.TemporaryDirectory(prefix='panel-dock-oem-') as directory:
             if endpoint.exists():break
             assert process.poll() is None,'panel exited';time.sleep(.1)
         time.sleep(2)
+        if args.wechat_attention_only:
+            import dbus
+            bus=dbus.SessionBus()
+            def tray(item):
+                return dbus.Interface(bus.get_object('org.kylin.TestSystemItems.'+item,'/StatusNotifierItem'),'org.kylin.TestBlink')
+            def observe(seconds,target="wechat"):
+                transitions=[]
+                end=time.monotonic()+seconds
+                while time.monotonic()<end:
+                    state=call(wait=100)
+                    buttons=[w for w in nodes(state['panel']) if w['class']=='UKUITaskButton' and w['visible']]
+                    watched=next(w for w in buttons if w['name'].endswith('/'+target+'.desktop'))
+                    assert all(not w['trayAttention'] for w in buttons if w!=watched)
+                    lit=watched['trayAttention']
+                    if not transitions or transitions[-1]!=lit:transitions.append(lit)
+                return transitions
+            if args.wechat_count_only:
+                wx=tray('WeChat')
+                first=[True,False,True,False,True,False,True];repeat=[False,True,False,True,False,True]
+                wx.SetBadgeCount(4722)
+                time.sleep(6)
+                check(observe(1.2)==[False],'existing 4722 messages establish a baseline; old tray frames stay quiet')
+                wx.WriteActivity('both');wx.SetBadgeCount(4722)
+                check(observe(2.3)==[False],'muted store writes and a flat navigation count do not alert')
+                wx.SetBadgeCount(4723)
+                check(observe(4.5) in (first,[False]+first),'4722 to 4723 in an uninterrupted blink flashes three times and holds')
+                wx.SetBadgeCount(4724)
+                check(observe(4.5) in (repeat,[True]+repeat),'the next count increase re-flashes the held dot')
+                wx.SetBadgeCount(4720);wx.WriteActivity('both')
+                check(observe(2.0)==[True],'read/sync decreases and subsequent unchanged counts never re-flash')
+                wx.Animate(False);time.sleep(2.8);wx.SetBadgeCount(4721)
+                check(observe(3.2)==[True],'count growth alone without a native tray alert never re-flashes')
+                focus=subprocess.Popen(['/usr/bin/python3',str(ROOT/'tests/oem_pin_app.py'),'--identity','wechat','--wm-class','wechat',
+                                        '--record',str(temp/'badge-focus.jsonl')],env=env)
+                try:
+                    wid=subprocess.check_output(['xdotool','search','--sync','--onlyvisible','--name','^Liquid pin fixture: wechat$'],env=env,text=True,timeout=6).splitlines()[0]
+                    subprocess.run(['xdotool','windowactivate','--sync',wid],env=env,check=True,timeout=5)
+                    check(observe(.8)[-1] is False,'focusing WeChat acknowledges the existing badge')
+                    wx.Animate(True);wx.SetBadgeCount(4725)
+                    check(observe(1.8)==[False],'a focused chat silently absorbs navigation-count changes')
+                    subprocess.run(['xdotool','windowminimize',wid],env=env,check=True,timeout=5)
+                    wx.SetBadgeCount(4726)
+                    check(observe(4.8) in (first,[False]+first),'the first increase immediately after minimizing is not discarded')
+                finally:
+                    focus.terminate();focus.wait(timeout=4)
+                call('shutdown',wait=0);check(process.wait(timeout=8)==0,'navigation-count fixture exits cleanly')
+                raise SystemExit(0)
+            def check_native_surface(app_id,label,wmclass):
+                # Capture the screen backing store, including any native QSS
+                # background pass which a direct QStyle render would omit.
+                from PIL import ImageGrab
+                import numpy as np
+                call('away',wait=150)
+                state=call(wait=0)
+                button=next(w for w in nodes(state['panel']) if w['class']=='UKUITaskButton'
+                            and w['visible'] and w['name'].endswith('/'+app_id+'.desktop'))
+                host=state['panel'];geometry=host['nativeGeometry'];scale=geometry['dpr']
+                left=geometry['serverX']+round((button['x']-host['x'])*scale)
+                top=geometry['serverY']+round((button['y']-host['y'])*scale)
+                width=round(button['w']*scale);height=round(button['h']*scale)
+                def pixels():return np.asarray(ImageGrab.grab((left,top,left+width,top+height)).convert('RGB')).astype(int)
+                call('taskUrgencyStyle',name=button['name'],wait=100)
+                calm=pixels()
+                call('taskUrgency',name=button['name'],value=True,wait=50)
+                phases=[]
+                end=time.monotonic()+3.4
+                while time.monotonic()<end:
+                    current=pixels()
+                    r,g,b=current.transpose(2,0,1)
+                    ys,xs=np.where((np.abs(current-calm).max(axis=2)>25)&(r>100)&(g-b>30)&(r-b>65))
+                    lit=len(xs)>7
+                    if len(xs):assert xs.min()>width*.55 and ys.max()<height*.48,(app_id,len(xs))
+                    if not phases or phases[-1]!=lit:phases.append(lit)
+                    time.sleep(.065)
+                check(phases==[True,False,True,False,True,False,True],app_id+' shows only a flashing and held corner dot under a native urgency stylesheet')
+                call('taskUrgency',name=button['name'],value=False,wait=60)
+                focus=subprocess.Popen(['xmessage','-name',wmclass,'-title','Notification focus fixture','Focus fixture'],env=env)
+                try:
+                    wid=subprocess.check_output(['xdotool','search','--sync','--onlyvisible','--name','^Notification focus fixture$'],env=env,text=True,timeout=5).splitlines()[0]
+                    subprocess.run(['xdotool','windowactivate','--sync',wid],env=env,check=True,timeout=5)
+                    def marked():
+                        state=call(wait=150)
+                        return {w['name'].rsplit('/',1)[-1] for w in nodes(state['panel'])
+                                if w['class']=='UKUITaskButton' and w['visible'] and w['trayAttention']}
+                    sidebar.EmitForApp(label)
+                    check(not marked(),app_id+' clears and suppresses alerts while focused')
+                    subprocess.run(['xdotool','windowminimize',wid],env=env,check=True,timeout=5)
+                    time.sleep(.3);sidebar.EmitForApp(label)
+                    check(marked()=={app_id+'.desktop'},label+' notification matches only its own background launcher')
+                    subprocess.run(['xdotool','windowactivate','--sync',wid],env=env,check=True,timeout=5)
+                    check(not marked(),app_id+' acknowledges its own standard notification')
+                finally:
+                    focus.terminate();focus.wait(timeout=4)
+            sidebar=dbus.Interface(bus.get_object('org.ukui.Sidebar','/org/ukui/Sidebar/notification'),'org.kylin.TestNotifications')
+            for app_id,_,local_name,wmclass in apps[:4]:
+                check_native_surface(app_id,local_name,wmclass)
+            # Two origins can request attention at once. Acknowledging one
+            # must leave the other visible.
+            tray('Other').SetStatus('NeedsAttention')
+            sidebar.EmitForApp('蓝信')
+            time.sleep(3.2)
+            def marked_apps():
+                return {w['name'].rsplit('/',1)[-1] for w in nodes(call(wait=120)['panel'])
+                        if w['class']=='UKUITaskButton' and w['visible'] and w['trayAttention']}
+            check(marked_apps()=={'other.desktop','cn.lanxin.desktop'},'tray NeedsAttention and a desktop notification hold independently')
+            for identity,remaining in [('cn.lanxin',{'other.desktop'}),('other',set())]:
+                child=subprocess.Popen(['xmessage','-name',identity,'-title','Badge acknowledgement fixture','Focus'],env=env)
+                try:
+                    wid=subprocess.check_output(['xdotool','search','--sync','--onlyvisible','--name','^Badge acknowledgement fixture$'],env=env,text=True,timeout=6).splitlines()[0]
+                    subprocess.run(['xdotool','windowactivate','--sync',wid],env=env,check=True,timeout=5)
+                    check(marked_apps()==remaining,'acknowledging '+identity+' preserves other badges')
+                finally:
+                    child.terminate();child.wait(timeout=4)
+            tray('Other').SetStatus('Active')
+            first=[True,False,True,False,True,False,True]
+            repeat=[False,True,False,True,False,True]
+            time.sleep(2)
+            wx=tray('WeChat')
+            tray('Other').Animate(True)
+            check(observe(2.1)==[False],'old unread frames establish a quiet baseline')
+            wx.WriteActivity('session');wx.WriteActivity('checkpoint')
+            check(observe(3.3)==[False],'session changes and checkpoints alone do not indicate incoming messages')
+            wx.WriteActivity('both')
+            check(observe(3.4)==[False],'muted arrivals with old unread frames and paired commits stay quiet')
+            lx=tray('Lanxin')
+            lx.SetBlank(False);lx.SetBlank(False)
+            check(observe(.7,'cn.lanxin')==[False],'a normal Lanxin icon refresh is silent')
+            lx.Animate(True)
+            states=observe(4.7,'cn.lanxin')
+            check(states in (first,[False]+first),'real Lanxin protocol with numeric Id and Active status flashes and holds')
+            check(observe(2,'cn.lanxin')==[True],'continuous Lanxin tray frames do not re-flash')
+            lx.Animate(False);time.sleep(2.1);lx.Animate(True)
+            states=observe(4.6,'cn.lanxin')
+            check(states in (repeat,[True]+repeat),'a later Lanxin blink burst re-flashes the held badge')
+            child=subprocess.Popen(['xmessage','-name','cn.lanxin','-title','Lanxin acknowledgement','Focus'],env=env)
+            try:
+                lid=subprocess.check_output(['xdotool','search','--sync','--onlyvisible','--name','^Lanxin acknowledgement$'],env=env,text=True,timeout=5).splitlines()[0]
+                subprocess.run(['xdotool','windowactivate','--sync',lid],env=env,check=True,timeout=5)
+                check(observe(.6,'cn.lanxin')==[False],'focusing Lanxin clears its badge')
+                lx.Animate(False)
+            finally:
+                child.terminate();child.wait(timeout=4)
+            wx.Animate(False);time.sleep(2.6);wx.Animate(True)
+            states=observe(4.6)
+            check(states in (first,[False]+first),'a new WeChat native alert burst flashes then holds')
+            wx.WriteActivity('both')
+            check(observe(3.4)==[True],'a muted arrival cannot retrigger a held WeChat dot')
+            sidebar.EmitForApp('微信')
+            check(observe(3.6)==repeat,'a discrete WeChat notification retriggers during the ongoing native blink')
+            # Each test client needs its own WM_CLASS before mapping. Two
+            # xmessage instances otherwise share one OEM task group.
+            def focus_client(identity):
+                return subprocess.Popen(['/usr/bin/python3',str(ROOT/'tests/oem_pin_app.py'),'--identity',identity,'--wm-class',identity,
+                                         '--record',str(temp/(identity+'-focus.jsonl'))],env=env)
+            focus=focus_client('wechat')
+            other=None
+            try:
+                def activate(title):
+                    wid=subprocess.check_output(['xdotool','search','--sync','--onlyvisible','--name','^'+title+'$'],env=env,text=True,timeout=6).splitlines()[0]
+                    subprocess.run(['xdotool','windowactivate','--sync',wid],env=env,check=True,timeout=5)
+                    return wid
+                wid=activate('Liquid pin fixture: wechat')
+                check(observe(.8)==[False],'switching to WeChat acknowledges the held badge')
+                wx.Animate(False)
+                wx.WriteActivity('both');sidebar.EmitForApp('微信')
+                check(observe(3.3)==[False],'foreground storage and desktop notifications remain silent')
+                other=focus_client('other')
+                activate('Liquid pin fixture: other')
+                wx.Animate(True)
+                check(observe(1.3)==[False],'leaving the window does not replay read activity')
+                subprocess.run(['wmctrl','-ir',wid,'-b','add,above'],env=env,check=True)
+                time.sleep(.3)
+                sidebar.EmitForApp('微信')
+                check(observe(.9)==[False],'a visibly topmost pinned WeChat stays quiet with another window focused')
+                subprocess.run(['wmctrl','-ir',wid,'-b','remove,above'],env=env,check=True)
+                activate('Liquid pin fixture: other')
+                sidebar.EmitForApp('微信')
+                check(observe(3.5)==first,'switching to another window re-arms the next message')
+                activate('Liquid pin fixture: wechat')
+                check(observe(.5)==[False],'returning to the chat clears the new badge')
+                subprocess.run(['xdotool','windowminimize',wid],env=env,check=True,timeout=5)
+                time.sleep(.3)
+                wx.WriteActivity('both')
+                check(observe(2.5)==[False],'a minimized WeChat ignores muted storage activity')
+                sidebar.EmitForApp('微信')
+                check(observe(3.5)==first,'a minimized WeChat re-arms on a new qualified notification')
+                for _ in range(2):
+                    subprocess.run(['wmctrl','-ir',wid,'-b','add,demands_attention'],env=env,check=True)
+                    check(observe(3.6)==repeat,'explicit X11 attention re-flashes even when the urgency bit remains set')
+            finally:
+                focus.terminate();focus.wait(timeout=4)
+                if other:other.terminate();other.wait(timeout=4)
+            call('settings',wait=150)
+            call('check',name='liquidPanelReducedMotion',value=True,wait=150)
+            sidebar.EmitForApp('WeChat')
+            check(observe(3.4)==[True],'reduced motion retains a steady badge')
+            call('shutdown',wait=0);check(process.wait(timeout=8)==0,'attention fixture exits cleanly')
+            raise SystemExit(0)
         if args.settings_only:
             from gi.repository import Gio,GLib
             bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)

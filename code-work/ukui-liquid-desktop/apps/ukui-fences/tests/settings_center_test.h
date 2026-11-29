@@ -215,13 +215,9 @@ static int runSettingsCenterTest(const QString &root) {
             if(monitor&&resetVisual&&samplingDraft&&sortDraft&&frameworkDraft&&monitorForm){
                 samplingDraft->setValue(23);sortDraft->setCurrentIndex(sortDraft->findData("cpu"));frameworkDraft->setChecked(true);
                 resetVisual->click();s.sync();
-                check(monitor->skin()==SystemMonitor::Skin::Liquid&&s.value("systemMonitor/scale").toDouble()==1.0
-                          &&!s.value("systemMonitor/compact").toBool()
-                          &&s.value("systemMonitor/title").toString()=="桌面资源监控"
-                          &&s.value("systemMonitor/fontFamily").toString().isEmpty()
-                          &&s.value("systemMonitor/fontSize").toInt()==9&&s.value("systemMonitor/opacity").toInt()==100
-                          &&!s.value("systemMonitor/premiumAesthetics").toBool(),
-                      "monitor visual reset restores its shipped size, skin, title, font and opacity");
+                check(monitor->skin()==SystemMonitor::Skin::Cyber && s.value("systemMonitor/scale").toDouble()==1.3
+                          && s.value("systemMonitor/title").toString()=="测试标题" && s.value("systemMonitor/opacity").toInt()==65,
+                      "monitor visual defaults stay in the form until Apply");
                 check(monitor->pos()==monitorPosition&&s.value("systemMonitor/statInterval").toInt()==17
                           &&s.value("systemMonitor/sortByMemory").toBool()&&!s.value("systemMonitor/showFramework").toBool()
                           &&!s.value("systemMonitor/autoStart").toBool(),
@@ -237,6 +233,13 @@ static int runSettingsCenterTest(const QString &root) {
             check(interval->buttonSymbols()!=QAbstractSpinBox::NoButtons,"spinbox retains normal step buttons");
             check(interval->value()==qMin(value+1,interval->maximum()),"normal step button updates the existing spinbox");interval->setValue(3);
             forms.first()->button(QDialogButtonBox::Apply)->click();
+            check(monitor->skin()==SystemMonitor::Skin::Liquid&&s.value("systemMonitor/scale").toDouble()==1.0
+                          &&!s.value("systemMonitor/compact").toBool()
+                          &&s.value("systemMonitor/title").toString()=="桌面资源监控"
+                          &&s.value("systemMonitor/fontFamily").toString().isEmpty()
+                          &&s.value("systemMonitor/fontSize").toInt()==9&&s.value("systemMonitor/opacity").toInt()==100
+                          &&!s.value("systemMonitor/premiumAesthetics").toBool(),
+                      "monitor visual reset restores its shipped size, skin, title, font and opacity");
             check(s.value("systemMonitor/statInterval").toInt()==3,"monitor apply keeps sampling configuration persistence");
         }
         QDir().mkpath("artifacts");window->grab().save(QString("artifacts/settings-%1-%2.png").arg(id).arg(window->devicePixelRatioF()));

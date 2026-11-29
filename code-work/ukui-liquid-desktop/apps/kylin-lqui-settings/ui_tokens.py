@@ -33,12 +33,14 @@ QWidget{font-family:"Noto Sans CJK SC","Noto Sans",sans-serif;font-size:%(body)s
 QFrame#sidebar{background:%(sidebar)s;border:0;border-right:1px solid %(divider)s;border-bottom-left-radius:11px;}
 QWidget#pageCanvas,QScrollArea,QScrollArea>QWidget>QWidget{background:transparent;border:0;}
 QLabel{background:transparent;}
+QLabel#saveMode{color:#355D78;font-size:%(section)spx;font-weight:600;}
 QLabel#title{font-size:%(title)spx;font-weight:600;}
 QLabel#integratedBrand{font-size:%(body)spx;font-weight:600;}
 QLabel#subtitle,QLabel[note="true"],QLabel[secondary="true"]{font-size:%(small)spx;color:%(secondary)s;}
 QLabel[section="true"]{font-size:%(section)spx;font-weight:600;}
 QLabel[warning="true"]{color:%(warning)s;}
 QLabel[error="true"]{color:%(error)s;}
+QFrame#windowMotionSurface{background:%(surface)s;border:0;border-radius:9px;}
 QFrame[card="true"]{background:%(surface)s;border:1px solid %(border)s;border-radius:10px;}
 QWidget[settingRow="true"]{background:transparent;border:0;}
 QListWidget#navigation{background:transparent;border:0;padding:4px;}
@@ -48,8 +50,12 @@ QLineEdit,QComboBox{min-height:%(control)spx;}
 QLineEdit#search{background:#FFFFFF;min-height:22px;padding:3px 8px;border-radius:6px;}
 QLineEdit:focus,QComboBox:focus,QPlainTextEdit:focus,QListWidget:focus{border:2px solid %(accent)s;padding:3px 7px;}
 QComboBox{padding-right:24px;}QComboBox::drop-down{border:0;width:22px;}
+QListView#settingsComboList{background:%(surface)s;border:1px solid #C4CDD8;border-radius:6px;padding:3px;outline:0;selection-color:%(selectedText)s;}
 QComboBox QAbstractItemView{background:%(surface)s;selection-background-color:%(selected)s;color:%(text)s;border:0;}
 QPushButton,QToolButton{background:%(surface)s;color:%(text)s;border:1px solid %(border)s;border-radius:6px;min-height:%(button)spx;padding:4px 10px;}
+QPushButton[quietAction="true"]{background:transparent;color:%(selectedText)s;border:0;min-height:22px;padding:2px 4px;}
+QPushButton[quietAction="true"]:hover,QPushButton[quietAction="true"]:focus{background:%(hover)s;border:0;}
+QPushButton[quietAction="true"]:disabled{color:%(disabledText)s;background:transparent;border:0;}
 QPushButton:hover,QToolButton:hover{background:%(hover)s;}
 QPushButton:pressed,QToolButton:pressed{background:%(pressed)s;}
 QPushButton:checked{background:%(selected)s;color:%(selectedText)s;border-color:%(accent)s;}

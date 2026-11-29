@@ -1,10 +1,12 @@
 #pragma once
 #include "DeskletModels.h"
+#include "../../../shared/async-work/AlignedTimer.h"
 #include "ProcessMetrics.h"
 #include <QObject>
 #include <QElapsedTimer>
 #include <QTimer>
 #include <QPointer>
+#include <QSet>
 #include <memory>
 class QWidget;
 class QDialog;
@@ -17,6 +19,7 @@ public:
     bool isRecording() const { return m_recording; }
     bool saveOk() const { return m_saveOk; }
     void setRecording(bool enabled);
+    void setViewExposed(QObject *view,bool exposed);
     QString dataPath() const;
     QString metricsDirectory() const;
     bool metricsEnabled() const{return m_metricsEnabled;}
@@ -38,6 +41,9 @@ signals:
 private:
     friend struct ActivityMetricsTestAccess;
     void syncResourceSampling();
+    void syncPresentationTimer();
+    void forgetView(QObject *view);
+    QSet<QObject *> m_exposedViews;
     void flushMetricLogs();
     void pruneMetricLogs();
     QHash<int,QString> windowProcessRoots();
@@ -47,13 +53,14 @@ private:
     ActivityLedger m_ledger;
     QElapsedTimer m_elapsed;
     QDateTime m_lastWall;
-    QTimer m_sampleTimer, m_saveTimer;
+    AlignedTimer m_sampleTimer, m_saveTimer;
     QString m_appId, m_appName;
+    bool m_focusDirty=true;
     bool m_recording = true, m_locked = true, m_saveOk = true;
     quint64 m_lockRevision=0;
     bool m_metricsEnabled=true,m_metricsPending=false;
     int m_metricsInterval=10,m_logRetention=7;quint64 m_metricsRevision=0;
-    QTimer m_metricsTimer;
+    AlignedTimer m_metricsTimer;
     ProcessMetrics::Snapshot m_previousResources;
     QMap<QString,ProcessMetrics::Group> m_liveResources;
     struct LogBucket {QString id,name;QDateTime from,to;ResourceStats stats;};

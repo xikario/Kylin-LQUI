@@ -67,6 +67,7 @@ set(LAUNCHER_SOURCES
     ../../shared/icon-style/LiquidIconRenderer.cpp
     src/glass.qrc
     ../../shared/desktop-launch/DesktopLaunchCompat.cpp
+    ../../shared/desktop-launch/TaskbarShortcut.cpp
 )
 add_executable(ukui-kaishicaidan-v2 src/main.cpp src/UkuiMenuCompat.h ${LAUNCHER_SOURCES})
 

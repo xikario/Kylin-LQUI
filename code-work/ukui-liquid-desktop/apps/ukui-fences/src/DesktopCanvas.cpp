@@ -1,3 +1,8 @@
+#include "ProcessMetrics.h"
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QBuffer>
+#include "ResourceHub.h"
 #include "DesktopScreenLayout.h"
 #include "../../../shared/async-work/AsyncProcessStop.h"
 #include <limits>
@@ -611,6 +616,11 @@ QColor accentColorFromWallpaper(const QPixmap &wallpaper)
 DesktopCanvas::DesktopCanvas(QWidget *parent)
     : QWidget(parent)
 {
+    ResourceHub::instance();
+    new ProcessMetrics::Inventory(this);
+    connect(this,&DesktopCanvas::wallpaperChanged,this,[]{
+        QDBusConnection::sessionBus().send(QDBusMessage::createSignal("/ukuiFences","org.ukui.fences","ResourceBackdropChanged"));
+    });
     auto ensureSettings=[this]{if(!m_settingsWindow)m_settingsWindow=new FencesSettingsWindow(this);return m_settingsWindow.data();};
     auto *settingsBridge=new LquiSettings::Bridge("fences",[ensureSettings](const QString &page){return ensureSettings()->bridgePage(page);},[ensureSettings]{return ensureSettings()->bridgeCatalog();},this);
     settingsBridge->registerOnSession();
@@ -745,11 +755,7 @@ DesktopCanvas::DesktopCanvas(QWidget *parent)
             this, &DesktopCanvas::refreshDesktopIcons);
     connect(m_desktopSyncTimer, &QTimer::timeout,
             this, &DesktopCanvas::refreshDesktopIcons);
-    connect(m_cutRefreshTimer, &QTimer::timeout,
-            this, [this] {
-        pruneMissingFileIcons();
-        syncCutVisualState();
-    });
+    connect(m_cutRefreshTimer,&QTimer::timeout,this,&DesktopCanvas::syncCutVisualState);
     connect(m_widgetRelayoutTimer, &QTimer::timeout, this, [this] {
         // Coalesce desklet geometry changes before laying out loose icons.
         layoutLooseIcons();
@@ -850,6 +856,7 @@ void DesktopCanvas::showAndActivate()
     m_userHidden = false;
     if (!m_initialWallpaperReady) return;
     show();
+    if(!m_cutClipboardPaths.isEmpty())syncCutVisualState();
     setWindowState(windowState() & ~Qt::WindowMinimized);
     lockToDesktopGeometry();
     setupAsDesktop();
@@ -864,6 +871,7 @@ void DesktopCanvas::showAndActivate()
 void DesktopCanvas::hideFences()
 {
     m_userHidden = true;
+    m_cutRefreshTimer->stop();
     hide();
     emit desktopVisibilityChanged();
 }
@@ -1020,6 +1028,7 @@ void DesktopCanvas::restackDesktopLayer()
     if (!m_initialWallpaperReady) return;
 
     show();
+    if(!m_cutClipboardPaths.isEmpty())syncCutVisualState();
     setWindowState(windowState() & ~Qt::WindowMinimized);
     lockToDesktopGeometry();
     setupAsDesktop();
@@ -1935,6 +1944,12 @@ void DesktopCanvas::clearFenceSelections()
     }
 }
 
+QByteArray DesktopCanvas::resourceBarBackdrop(int x,int y,int w,int h,int scale) const {
+    if(w<1||w>1800||h<1||h>120||scale<50||scale>400)return {};
+    const QImage image=wallpaperBackdrop(QRect(x,y,w,h),scale/100.);
+    QByteArray data;QBuffer out(&data);out.open(QIODevice::WriteOnly);image.save(&out,"PNG");return data;
+}
+
 void DesktopCanvas::showUnifiedSettings() { showSettingsPage(QString()); }
 void DesktopCanvas::showSettingsPage(const QString &page)
 {
@@ -1989,53 +2004,6 @@ void DesktopCanvas::openTerminal()
         QStringLiteral("未找到可启动的终端，请安装终端或设置系统默认终端。"));
 }
 
-QString DesktopCanvas::settingsHelpHtml() const
-{
-    return QStringLiteral(
-            "<h2>UKUI Liquid Desktop · 桌面分区与小组件</h2>"
-            "<h3>分区与文件</h3>"
-            "<p>右键桌面 → 新建 → 普通分区。文件可拖入或拖出分区；单击标题栏折叠或展开。"
-            "Delete 移到回收站；剪切后的图标暂时置灰，粘贴完成后自动更新。</p>"
-            "<h3>布局编辑</h3>"
-            "<p>右键 → 编辑分区布局，开启后移动、缩放分区和桌面小组件，支持边缘吸附和图标避让。"
-            "完成后选择“退出布局编辑”。分区右键可重命名、锁定；“分区设置…”统一调整颜色、透明度、标题图标和字体。</p>"
-            "<h3>五类桌面小组件</h3>"
-            "<p>右键 → 桌面小组件，可切换系统监视、时钟与倒计时、活动统计、"
-            "音乐播放器、日历与系统待办。对号表示已启用。</p>"
-            "<p>活动统计记录前台应用停留时间；音乐组件通过 MPRIS 自动接入已配置、最近启动的播放器。"
-            "日历支持农历、节假日、年月滚轮和待办折叠；内置中国调休数据为 2026 年，日历右键可同步最新农历和已发布的节假日；点击「！」可完成、编辑或删除待办。</p>"
-            "<h3>自启动与外观</h3>"
-            "<p>右键 → Fences 设置 → 桌面小组件，独立设置各组件随 Fences 启动。"
-            "“显示”与“自启动”是两个独立选项。</p>"
-            "<p>右键 → Fences 设置，可设置液态材质、主题配色和字体。"
-            "“桌面图标样式”可设置液态底座、强度和壁纸染色，并可单独允许分区内部使用。"
-            "“从当前壁纸取色”调整分区底色并保留字体颜色。液态材质使用缓存壁纸，GPU 不可用时降级渲染。</p>"
-            "<p>“Fences 壁纸”只修改 Fences 桌面层；选择“系统默认（跟随桌面）”恢复跟随系统壁纸。"
-            "自定义壁纸按文件内容识别格式。</p>"
-            "<h3>快捷键与备份</h3>"
-            "<p>Ctrl+A 全选，Ctrl+C/X/V 复制/剪切/粘贴，F2 重命名，Enter 打开，"
-            "Ctrl+滚轮缩放图标。右键 → Fences 设置 → 分区与布局，可导出和导入布局。</p>"
-            "<h3>系统监视与应用记录</h3>"
-            "<p>系统监视只在本机采样 CPU、内存、磁盘和进程，资源快照可以复制到 AI 小站或导出。组件不再连接诊断 API。</p>"
-            "<p>活动统计保留 60 天应用时长汇总，可为今日前五应用记录进程组 CPU、RSS 内存及峰值。悬停 1 秒看说明，点击应用或“查看记录”可查历史与导出；采样周期、日志保留天数和开关在 Fences 设置 → 活动统计。</p>"
-            "<p><a href=\"https://github.com/xikario/ukui-liquid-desktop\">项目源码与完整文档</a> · "
-            "<a href=\"https://github.com/SuceV587/NextKde\">NextKde 上游项目</a></p>");
-}
-QString DesktopCanvas::settingsAboutHtml() const
-{
-    return QStringLiteral(
-                "<h3>ukui-fences · UKUI Liquid Desktop</h3>"
-                "<p>核心版本：%1 · Qt 5 / UKUI X11</p>"
-                "<p>桌面分区、系统监视，以及时钟/倒计时、活动统计、音乐播放器、"
-                "日历与系统待办，共享液态材质与弹出菜单模块。</p>"
-                "<p>部分液态玻璃代码沿用并适配 NextKde 相关代码，直接 shader 来源为 NextKde-kylinos；"
-                "时钟、活动和日历参考 NextKde DeskCenter 设计，以 Qt 5 重新实现。感谢上游作者与贡献者。</p>"
-                "<p>项目以 GPL-3.0-or-later 发布，第三方文件保留原始署名及许可证。</p>"
-                "<p><a href=\"https://github.com/xikario/ukui-liquid-desktop\">项目仓库</a> · "
-                "<a href=\"https://github.com/SuceV587/NextKde\">NextKde</a> · "
-                "<a href=\"https://github.com/xikario/ukui-liquid-desktop/blob/main/THIRD_PARTY_NOTICES.md\">第三方来源与许可</a></p>")
-                .arg(QCoreApplication::applicationVersion().toHtmlEscaped());
-}
 void DesktopCanvas::resetLayoutSettings()
 {
         if (LiquidDialog::question(this, "重置布局…",
@@ -2092,6 +2060,7 @@ QWidget *DesktopCanvas::createFontSettingsPage(QWidget *parent)
 
     // 字体族
     auto *fontCombo = new QComboBox(&dlg);
+    fontCombo->setObjectName("desktopFontFamily");
     static const QStringList families = QFontDatabase().families();
     fontCombo->addItem("系统默认", QString());
     for (const QString &f : families)
@@ -2104,6 +2073,7 @@ QWidget *DesktopCanvas::createFontSettingsPage(QWidget *parent)
 
     // 字号
     auto *sizeSpin = new QSpinBox(&dlg);
+    sizeSpin->setObjectName("desktopFontSize");
     sizeSpin->setRange(8, 24);
     sizeSpin->setValue(m_fontSize);
     sizeSpin->setSuffix(" px");
@@ -2111,16 +2081,19 @@ QWidget *DesktopCanvas::createFontSettingsPage(QWidget *parent)
 
     // 粗体 / 斜体
     auto *boldCheck = new QCheckBox("粗体", &dlg);
+    boldCheck->setObjectName("desktopFontBold");
     boldCheck->setChecked(m_fontBold);
     layout->addRow("字重：", boldCheck);
 
     auto *italicCheck = new QCheckBox("斜体", &dlg);
+    italicCheck->setObjectName("desktopFontItalic");
     italicCheck->setChecked(m_fontItalic);
     layout->addRow("字形：", italicCheck);
 
     // 字体颜色
     auto chosenColor = std::make_shared<QColor>(m_fontColor);
     auto *colorBtn = new QPushButton(&dlg);
+    colorBtn->setObjectName("desktopFontColor");
     auto updateColorBtn = [colorBtn, chosenColor] {
         QPixmap px(48, 16);
         px.fill(*chosenColor);
@@ -2266,6 +2239,7 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
 
     auto *pathLabel = new QLabel(&dlg);
     pathLabel->setObjectName("wallpaperImagePath");pathLabel->setAccessibleName("图片文件");pathLabel->setProperty("settingsUiComponent","file-picker");pathLabel->setProperty("settingsUiRow","wallpaperFile");
+    pathLabel->setProperty("settingsUiVisibleWhen",QVariantMap{{"name","wallpaperKind"},{"equals",0}});
     pathLabel->setWordWrap(true);
     pathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     form->addRow("图片：", pathLabel);
@@ -2276,8 +2250,8 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
     auto *pathButtons = new QWidget(&dlg);
     auto *pathLayout = new QHBoxLayout(pathButtons);
     pathLayout->setContentsMargins(0, 0, 0, 0);
-    auto *chooseBtn = new QPushButton("选择图片…", pathButtons);
-    auto *clearBtn = new QPushButton("清空自定义", pathButtons);
+    auto *chooseBtn = new QPushButton("更换图片…", pathButtons);
+    auto *clearBtn = new QPushButton("使用系统壁纸", pathButtons);
     chooseBtn->setObjectName("wallpaperChooseImage");clearBtn->setObjectName("wallpaperClearImage");
     for(auto *button:{chooseBtn,clearBtn}){button->setProperty("settingsUiVisibleWhen",QVariantMap{{"name","wallpaperKind"},{"equals",0}});button->setProperty("settingsUiRow","wallpaperFile");}
     pathLayout->addWidget(chooseBtn);
@@ -2292,7 +2266,8 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
     kindCombo->setObjectName("wallpaperKind");
     kindCombo->addItem("静态图片", false);
     kindCombo->addItem("视频壁纸（实验性）", true);
-    kindCombo->setCurrentIndex(savedVideo.isEmpty() ? 0 : 1);
+    kindCombo->addItem("跟随系统", false);
+    kindCombo->setCurrentIndex(!savedVideo.isEmpty() ? 1 : m_wallpaperMode == WallpaperMode::System ? 2 : 0);
     form->insertRow(0, "壁纸类型：", kindCombo);
     auto *videoPath = new QLineEdit(&dlg);
     videoPath->setObjectName("videoWallpaperPath");
@@ -2328,8 +2303,7 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
     auto *modeCombo = new QComboBox(&dlg);
     modeCombo->setObjectName("wallpaperImageMode");
     modeCombo->setProperty("settingsUiVisibleWhen",QVariantMap{{"name","wallpaperKind"},{"equals",0}});
-    modeCombo->addItem("系统默认（跟随桌面）",
-                       static_cast<int>(WallpaperMode::System));
+
     modeCombo->addItem("填满（等比裁切）",
                        static_cast<int>(WallpaperMode::Fill));
     modeCombo->addItem("适应（完整显示）",
@@ -2402,16 +2376,34 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
         return QPixmap::fromImage(result);
     };
 
-    auto baseline = std::make_shared<QStringList>(QStringList{
-        *chosenPath, QString::number(modeCombo->currentIndex()),
-        QString::number(kindCombo->currentIndex()), videoPath->text()});
+    auto *preset = new QComboBox(&dlg);
+    preset->setObjectName("themePreset");
+    preset->setAccessibleName("主题配色");
+    preset->addItem("保持当前配色");
+    const QStringList names{"海湾蓝","樱花粉","松石绿","暮色紫","石墨灰"};
+    const QStringList colors{"#2f80ed","#ff7aa2","#14b8a6","#8b5cf6","#202124"};
+    for (int i=0; i<names.size(); ++i)
+        preset->addItem(names[i] + " · " + colors[i], colors[i]);
+    form->addRow("主题配色",preset);
+    auto *sample = new QPushButton("从壁纸取色", &dlg);
+    auto *external = new QPushButton("选择主题文件…", &dlg);
+    sample->setObjectName("wallpaperThemeButton");
+    external->setObjectName("themeApplyExternal");
+    auto *themeActions = new QHBoxLayout;
+    themeActions->addWidget(sample);themeActions->addWidget(external);
+    form->addRow(themeActions);
+    auto wallpaperDraft = [=] { return QStringList{*chosenPath, QString::number(modeCombo->currentIndex()),
+        QString::number(kindCombo->currentIndex()), videoPath->text()}; };
+    const auto savedState = [this] {return QStringList{m_wallpaperPath,QString::number(int(m_wallpaperMode)),
+        QSettings().value("wallpaper/videoPath").toString(),m_defaultFenceColor.name(QColor::HexArgb),m_fontColor.name(QColor::HexArgb)};};
+    auto initialState=std::make_shared<QStringList>(savedState());
+    auto baseline = std::make_shared<QStringList>(wallpaperDraft());
     auto applying = std::make_shared<bool>(false);
     auto awaitingPlayback = std::make_shared<bool>(false);
-    auto draft = [=] { return QStringList{*chosenPath, QString::number(modeCombo->currentIndex()),
-        QString::number(kindCombo->currentIndex()), videoPath->text()}; };
     auto updateDirty = [=,&dlg] {
-        dlg.setProperty("settingsDirty", draft() != *baseline);
+        dlg.setProperty("settingsDirty", wallpaperDraft() != *baseline || preset->currentIndex() > 0);
     };
+    connect(preset,QOverload<int>::of(&QComboBox::currentIndexChanged),&dlg,updateDirty);
     auto previewImage=std::make_shared<QPixmap>();
     auto previewPath=std::make_shared<QString>();
     auto requestedPreview=std::make_shared<QString>();
@@ -2440,7 +2432,7 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
             modeCombo->currentData().toInt());
         bool customMode = false;
         QPixmap source;
-        if (mode != WallpaperMode::System && !chosenPath->isEmpty()) {
+        if (kindCombo->currentIndex()==0 && mode != WallpaperMode::System && !chosenPath->isEmpty()) {
             *requestedPreview=*chosenPath;
             if(*previewPath==*chosenPath)source=*previewImage;
             else if(!previewTimer->isActive())previewTimer->start(40);
@@ -2455,7 +2447,7 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
         if(source.isNull()){preview->clear();preview->setText("暂无预览：尚未读取到壁纸图片。");}
         else preview->setPixmap(renderPreview(source, previewMode, preview->size()));
 
-        if (chosenPath->isEmpty()) {
+        if (kindCombo->currentIndex()==2 || chosenPath->isEmpty()) {
             pathLabel->setText("系统桌面壁纸");imageStatus->setText("未选择自定义图片，当前使用系统桌面壁纸。");
         } else if (QFileInfo::exists(*chosenPath)) {
             pathLabel->setText(*chosenPath);imageStatus->clear();
@@ -2464,6 +2456,39 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
                 : QStringLiteral("图片不存在且没有保存副本，将使用系统壁纸。"));
         }
     };
+
+    auto proposeColor = [=](const QString &name,QColor accent,QColor text) {
+        if (!accent.isValid()) return;
+        const int custom = names.size()+1;
+        const QString caption = name+" · "+accent.name();
+        if (preset->count()==custom) preset->addItem(caption,accent.name());
+        else { preset->setItemText(custom,caption); preset->setItemData(custom,accent.name()); }
+        preset->setItemData(custom,text,Qt::UserRole+1);
+        preset->setCurrentIndex(custom);
+        updateDirty();
+    };
+    connect(sample,&QPushButton::clicked,&dlg,[=,&dlg] {
+        const bool custom=kindCombo->currentIndex()==0 && !chosenPath->isEmpty();
+        QPixmap image=custom ? (*previewPath==*chosenPath ? *previewImage : QPixmap()) : *systemWallpaper;
+        if(kindCombo->currentIndex()==1) {
+            image=QPixmap();
+            for(auto *label:videoFrames->findChildren<QLabel*>())
+                if(label->isVisibleTo(videoFrames) && label->pixmap() && !label->pixmap()->isNull()) {image=*label->pixmap();break;}
+        }
+        const QColor color=accentColorFromWallpaper(image);
+        if(color.isValid()) proposeColor("壁纸取色",color,m_fontColor);
+        else LiquidDialog::information(dlg.window(),"壁纸取色","当前预览还没有可提取的颜色。");
+    });
+    connect(external,&QPushButton::clicked,&dlg,[=,&dlg] {
+        LiquidDialog::SettingsScope scope(dlg.window());
+        const QString path=LiquidDialog::getOpenFileName(dlg.window(),"选择主题文件",QDir::homePath(),"主题 (*.json *.css)");
+        if(path.isEmpty()) return;
+        QColor accent,text;
+        const bool ok=path.endsWith(".css",Qt::CaseInsensitive)
+            ? readCssThemeColors(path,&accent,&text) : readMatugenJsonColors(path,&accent,&text);
+        if(ok && accent.isValid()) proposeColor(QFileInfo(path).fileName(),accent,text.isValid()?text:m_fontColor);
+        else LiquidDialog::information(dlg.window(),"主题配色","文件中没有可用的主题色。");
+    });
 
     connect(previewTimer,&QTimer::timeout,&dlg,[=,&dlg]{
         if(*previewLoading||requestedPreview->isEmpty())return;
@@ -2511,9 +2536,7 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
         updatePreview();
     });
     connect(clearBtn, &QPushButton::clicked, &dlg, [=, &dlg] {
-        chosenPath->clear();
-        modeCombo->setCurrentIndex(
-            modeCombo->findData(static_cast<int>(WallpaperMode::System)));
+        kindCombo->setCurrentIndex(2);
         updatePreview();
     });
 
@@ -2538,16 +2561,27 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
     auto saveImage = [=] {
         auto mode = static_cast<WallpaperMode>(modeCombo->currentData().toInt());
         m_wallpaperPath = *chosenPath;
-        m_wallpaperMode = chosenPath->isEmpty() ? WallpaperMode::System : mode;
+        m_wallpaperMode = kindCombo->currentIndex()==2 || chosenPath->isEmpty() ? WallpaperMode::System : mode;
         saveLayout();
     };
     auto finish = [=,&dlg](bool success, const QString &message) {
-        *applying = false;*awaitingPlayback = false;
+        *applying = false;*awaitingPlayback = false;dlg.setProperty("settingsApplyBusy",false);dlg.setEnabled(true);
         apply->setEnabled(true);kindCombo->setEnabled(true);
-        if (success) { saveImage(); *baseline = draft();
+        if (success) {
+            if (wallpaperDraft()!=*baseline) saveImage();
+            if (preset->currentIndex()>0) {
+                QColor accent(preset->currentData().toString());
+                accent.setAlpha(90);
+                const QColor customText=preset->currentData(Qt::UserRole+1).value<QColor>();
+                applyThemeToFences(accent,customText.isValid()?customText:
+                    preset->currentIndex()==2?QColor("#202124"):QColor(Qt::white));
+                preset->setItemText(0,"当前配色 · "+accent.name());
+                preset->setCurrentIndex(0);
+            }
+            *baseline = wallpaperDraft();*initialState=savedState();
             if(kindCombo->currentData().toBool())videoFrames->confirmFile(videoPath->text()); }
         updatePreview();
-        videoStatus->setText(message);
+        videoStatus->setText(message);dlg.setProperty("settingsIssue",success?QString():message);
     };
     connect(this,&DesktopCanvas::videoWallpaperTrialChanged,&dlg,[=]{
         if (!*applying || !*awaitingPlayback) return;
@@ -2560,9 +2594,16 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
     });
     connect(apply, &QPushButton::clicked, &dlg, [=,&dlg] {
         if (*applying) return;
+        dlg.setProperty("settingsIssue",QString());
+        if(savedState()!=*initialState) {
+            dlg.setProperty("settingsIssue","壁纸或分区配色已在其他入口更改。草稿已保留，可放弃修改后重新编辑。");
+            return;
+        }
+        if (wallpaperDraft()==*baseline) { finish(true,"配色已应用。"); return; }
         if (!kindCombo->currentData().toBool()) {
-            if(static_cast<WallpaperMode>(modeCombo->currentData().toInt())!=WallpaperMode::System&&!chosenPath->isEmpty()&&(*previewPath!=*chosenPath||previewImage->isNull())) {
-                pathLabel->setText(*previewLoading?"正在检查图片，请稍候再应用。":"无法读取图片，当前壁纸保持不变。");return;
+            if(kindCombo->currentIndex()==0 && chosenPath->isEmpty()) { imageStatus->setText("请选择图片，或切换到跟随系统。"); dlg.setProperty("settingsIssue",imageStatus->text()); return; }
+            if(kindCombo->currentIndex()==0 &&(*previewPath!=*chosenPath||previewImage->isNull())) {
+                imageStatus->setText(*previewLoading?"正在检查图片，请稍候再应用。":"无法读取图片，请重新选择。");dlg.setProperty("settingsIssue",imageStatus->text());return;
             }
             saveImage();disableVideoWallpaper();loadWallpaper();
             finish(true, "静态壁纸已应用并保存。");
@@ -2570,9 +2611,9 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
         }
         const QString selected = videoPath->text().trimmed();
         if (!QFileInfo(selected).isFile() || QFileInfo(selected).suffix().toLower()!="mp4") {
-            videoStatus->setText("请选择存在的本地 MP4 视频；当前壁纸保持不变。");return;
+            videoStatus->setText("请选择存在的本地 MP4 视频；当前壁纸保持不变。");dlg.setProperty("settingsIssue",videoStatus->text());return;
         }
-        *applying=true;apply->setEnabled(false);kindCombo->setEnabled(false);updatePreview();
+        *applying=true;dlg.setProperty("settingsApplyBusy",true);apply->setEnabled(false);dlg.setEnabled(false);updatePreview();
         videoStatus->setText("正在检查视频分辨率…");
         BackgroundTask::run(&dlg,[selected] {
             QProcess probe;
@@ -2872,6 +2913,7 @@ void DesktopCanvas::setDesktopCovered(bool covered)
 {
     if (m_desktopCovered == covered) return;
     m_desktopCovered = covered;
+    if(covered)m_cutRefreshTimer->stop();else if(!m_cutClipboardPaths.isEmpty())syncCutVisualState();
     emit desktopCoveredChanged(covered);
 }
 bool DesktopCanvas::musicWidgetVisible() const { return m_musicWidget && m_musicWidget->isVisible(); }
@@ -3226,6 +3268,14 @@ void DesktopCanvas::syncDesktopIcons(bool force)
                 const DesktopItem refreshed = DesktopItem::fromPath(icon->item().filePath);
                 if (refreshed.isValid()) icon->setItem(refreshed);
             }
+            if (fence->sortMode() != FenceWidget::SortMode::Manual || fence->foldersFirst()) {
+                const auto before = fence->icons();
+                fence->applySort();
+                if (before != fence->icons()) {
+                    fence->layoutIcons();
+                    changed = true;
+                }
+            }
         }
     }
 
@@ -3435,6 +3485,7 @@ void DesktopCanvas::syncCutVisualState()
     }
 
     if (m_cutRefreshTimer) {
+        if(m_userHidden || m_desktopCovered){m_cutRefreshTimer->stop();return;}
         if (files.move && !files.paths.isEmpty() && !cutPaths.isEmpty()) {
             m_cutRefreshGraceTicks = 3;
             if (!m_cutRefreshTimer->isActive())
@@ -4475,6 +4526,8 @@ FenceWidget *DesktopCanvas::createFence(const QString &title, const QRect &geo)
         layoutLooseIcons();
         saveLayout();
     });
+    connect(fence, &FenceWidget::viewModeChanged, this, &DesktopCanvas::saveLayout);
+    connect(fence, &FenceWidget::sortOptionsChanged, this, &DesktopCanvas::saveLayout);
     connect(fence, &FenceWidget::titleChanged,
             this,  &DesktopCanvas::saveLayout);
     connect(fence, &FenceWidget::undoRequested,
@@ -5108,6 +5161,8 @@ bool DesktopCanvas::eventFilter(QObject *watched, QEvent *event)
 {
     QWidget *widget = qobject_cast<QWidget *>(watched);
     if (widget && desktopWidgets().contains(widget)) {
+        if(widget==m_calendarWidget && (event->type()==QEvent::Hide || event->type()==QEvent::Show))
+            emit calendarVisibilityChanged();
         switch (event->type()) {
         case QEvent::Move:
         case QEvent::Resize:
@@ -5389,6 +5444,18 @@ void DesktopCanvas::saveLayout()
         obj["color"]     = fence->fenceColor().name(QColor::HexArgb);
         obj["collapsed"] = fence->collapsed();
         obj["locked"]    = fence->locked();
+        if (fence->viewMode() == FenceWidget::ViewMode::List)
+            obj["viewMode"] = "list";
+        else if (fence->viewMode() == FenceWidget::ViewMode::Columns)
+            obj["viewMode"] = "columns";
+        switch (fence->sortMode()) {
+        case FenceWidget::SortMode::Name: obj["sortBy"] = "name"; break;
+        case FenceWidget::SortMode::Type: obj["sortBy"] = "type"; break;
+        case FenceWidget::SortMode::ModifiedTime: obj["sortBy"] = "modified"; break;
+        case FenceWidget::SortMode::Manual: break;
+        }
+        if (fence->sortOrder() == Qt::DescendingOrder) obj["sortDescending"] = true;
+        if (fence->foldersFirst()) obj["foldersFirst"] = true;
         obj["magneticEdge"] =
             static_cast<int>(fence->m_magneticEdge);
         if (!fence->m_magneticContour.isEmpty()) {
@@ -5601,6 +5668,19 @@ void DesktopCanvas::loadLayout()
 
         if (obj["locked"].toBool())
             fence->setLocked(true);
+
+        if (obj["viewMode"].toString() == "list")
+            fence->setViewMode(FenceWidget::ViewMode::List);
+        else if (obj["viewMode"].toString() == "columns")
+            fence->setViewMode(FenceWidget::ViewMode::Columns);
+
+        const QString key = obj["sortBy"].toString();
+        auto sortMode = FenceWidget::SortMode::Manual;
+        if (key == "name") sortMode = FenceWidget::SortMode::Name;
+        else if (key == "type") sortMode = FenceWidget::SortMode::Type;
+        else if (key == "modified") sortMode = FenceWidget::SortMode::ModifiedTime;
+        fence->setSortOptions(sortMode, obj["sortDescending"].toBool() ? Qt::DescendingOrder : Qt::AscendingOrder,
+                              obj["foldersFirst"].toBool());
 
         const int magneticEdge = obj["magneticEdge"].toInt(0);
         if (m_wallpaperMagnetEnabled && magneticEdge >= static_cast<int>(

@@ -1,3 +1,4 @@
+#include "../../../shared/desktop-launch/TaskbarShortcut.h"
 #include "../../../shared/desktop-launch/DesktopEntryFile.h"
 #include "LiquidDialog.h"
 #include "../../../shared/icon-style/IconPolicy.h"
@@ -3920,6 +3921,9 @@ void StartMenu::showAppContextMenu(const AppEntry &app, const QPoint &globalPos)
         app.pinned
         ? QString::fromUtf8("从已固定取消")
         : QString::fromUtf8("固定到已固定"));
+    QAction *actPinTaskbar = menu.addAction(
+        themedIcon({"ukui-fixed-symbolic", "list-add"}),
+        QString::fromUtf8("固定到任务栏"));
     QAction *actOpen = menu.addAction(themedIcon({"document-open", "system-run", "go-next"}),
                                       QString::fromUtf8("打开"));
     QAction *actOpenDir = menu.addAction(themedIcon({"folder-open", "folder", "inode-directory"}),
@@ -3947,6 +3951,11 @@ void StartMenu::showAppContextMenu(const AppEntry &app, const QPoint &globalPos)
         else
             AppRegistry::pinApp(app.desktopPath);
         rebuildAppList();
+    } else if (chosen == actPinTaskbar) {
+        TaskbarShortcut::pin(app.desktopPath, this, [this] {
+            LiquidDialog::warning(this, QString::fromUtf8("固定到任务栏"),
+                QString::fromUtf8("固定失败，请检查快捷方式及任务栏服务。"));
+        });
     } else if (chosen == actOpen) {
         launchAppEntry(app);
     } else if (chosen == actOpenDir) {

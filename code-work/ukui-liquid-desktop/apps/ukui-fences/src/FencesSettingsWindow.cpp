@@ -1,3 +1,4 @@
+#include "OptionalDesktopSettings.h"
 #include "LiquidDialog.h"
 #include "FencesSettingsWindow.h"
 #include "DesktopCanvas.h"
@@ -16,6 +17,9 @@
 #include "LiquidMaterialPreparation.h"
 #include "LiquidPopup.h"
 #include "SettingsComboPopup.h"
+#include "SettingsBridge.h"
+#include <QDesktopServices>
+#include <QUrl>
 #include <QTimer>
 #include <QTabWidget>
 #include <QTabBar>
@@ -61,7 +65,7 @@ namespace {
 struct Page { const char *id; const char *name; };
 const Page pages[] = {{"appearance","液态外观"},{"wallpaper","壁纸与配色"},
     {"icons","图标与文字"},{"layout","分区与布局"},{"widgets","桌面小组件"},
-    {"monitor","    系统监视"},{"clock","    时钟与倒计时"},
+    {"topbar","    顶部资源条"},{"monitor","    系统监视"},{"clock","    时钟与倒计时"},
     {"activity","    活动统计"},{"music","    音乐播放器"},{"calendar","    日历与待办"},
     {"sync","文件同步"},{"session","调试专用"},{"help","帮助与维护"}};
 QPushButton *button(QVBoxLayout *layout, const QString &text, const std::function<void()> &fn,
@@ -353,6 +357,45 @@ QWidget *FencesSettingsWindow::buildPage(const QString &id) {
             connect(f,&FenceWidget::fenceColorChanged,alpha,[alpha](const QColor &color){
                 QSignalBlocker block(alpha);alpha->setValue(qRound(color.alphaF()*100));
             });
+            if (!f->hasEmbeddedWidget()) {
+                auto *view = new QComboBox(page);
+                view->setObjectName("fenceViewMode");
+                view->setAccessibleName("分区视图");
+                view->addItems({"网格视图", "纵向列表", "横向分栏"});
+                view->setCurrentIndex(static_cast<int>(f->viewMode()));
+                c->addWidget(view);
+                connect(view,QOverload<int>::of(&QComboBox::currentIndexChanged),page,[fence](int i) {
+                    if (fence) fence->setViewMode(static_cast<FenceWidget::ViewMode>(i));
+                });
+                connect(f,&FenceWidget::viewModeChanged,view,[f,view] {
+                    const QSignalBlocker block(view);view->setCurrentIndex(static_cast<int>(f->viewMode()));
+                });
+                auto *key = new QComboBox(page);
+                key->setObjectName("fenceSortBy");key->setAccessibleName("排列依据");
+                key->addItems({"手动排列","按名称","按类型","按修改时间"});c->addWidget(key);
+                auto *direction = new QComboBox(page);
+                direction->setObjectName("fenceSortOrder");direction->setAccessibleName("排序方向");
+                direction->addItems({"升序","降序"});c->addWidget(direction);
+                auto *folders = new QCheckBox("文件夹在前",page);
+                folders->setObjectName("fenceFoldersFirst");c->addWidget(folders);
+                const auto sync = [f,key,direction,folders] {
+                    const QSignalBlocker a(key), b(direction), c(folders);
+                    key->setCurrentIndex(static_cast<int>(f->sortMode()));
+                    direction->setCurrentIndex(f->sortOrder() == Qt::DescendingOrder ? 1 : 0);
+                    direction->setEnabled(f->sortMode() != FenceWidget::SortMode::Manual);
+                    folders->setChecked(f->foldersFirst());
+                };
+                sync();connect(f,&FenceWidget::sortOptionsChanged,page,sync);
+                connect(key,QOverload<int>::of(&QComboBox::currentIndexChanged),page,[fence](int i) {
+                    if (fence) fence->setSortMode(static_cast<FenceWidget::SortMode>(i));
+                });
+                connect(direction,QOverload<int>::of(&QComboBox::currentIndexChanged),page,[fence](int i) {
+                    if (fence) fence->setSortOptions(fence->sortMode(),i?Qt::DescendingOrder:Qt::AscendingOrder,fence->foldersFirst());
+                });
+                connect(folders,&QCheckBox::toggled,page,[fence](bool on) {
+                    if (fence) fence->setSortOptions(fence->sortMode(),fence->sortOrder(),on);
+                });
+            }
             auto *locked=new QCheckBox("锁定分区位置和内容",page);
             locked->setObjectName("fenceLocked");locked->setChecked(f->locked());c->addWidget(locked);
             locked->setProperty("fenceId",f->fenceId());
@@ -433,13 +476,7 @@ QWidget *FencesSettingsWindow::buildPage(const QString &id) {
     } else if(id=="wallpaper") {
         auto *wallpaperCard=card(layout,"Fences 壁纸");wallpaperCard->parentWidget()->setProperty("settingsUiGroup","wallpaper");
         attachForm(wallpaperCard,m_canvas->createWallpaperSettingsPage(page));
-        auto *c=card(layout,"主题配色");
-        c->parentWidget()->setProperty("settingsUiGroup","theme");
-        button(c,"从当前壁纸取色",[this]{LiquidDialog::SettingsScope compact(this);if(!m_canvas->applyWallpaperThemeToFences())LiquidDialog::information(this,"壁纸取色","当前壁纸没有可提取的明显颜色。");},"wallpaperThemeButton");
-        auto *preset=new QComboBox(page);preset->setObjectName("themePreset");preset->setAccessibleName("主题配色方案");preset->addItems({"海湾蓝","樱花粉","松石绿","暮色紫","石墨灰"});c->addWidget(preset);
-        button(c,"应用所选配色",[this,preset]{const QColor colors[]={QColor("#2f80ed"),QColor("#ff7aa2"),QColor("#14b8a6"),QColor("#8b5cf6"),QColor("#202124")};QColor color=colors[preset->currentIndex()];color.setAlpha(90);m_canvas->applyThemeToFences(color,preset->currentIndex()==1?QColor("#202124"):QColor(Qt::white));},"themeApplyPreset");
-        button(c,"应用外部主题文件",[this]{LiquidDialog::SettingsScope compact(this);if(m_canvas->loadExternalTheme())m_canvas->applyExternalThemeToFences();else LiquidDialog::information(this,"外部主题","没有找到外部主题文件。可使用壁纸取色或内置配色。");},"themeApplyExternal");
-        button(c,"打开系统壁纸设置",[this]{m_canvas->openSystemWallpaper();},"openSystemWallpaper");
+        button(wallpaperCard,"打开系统壁纸设置",[this]{m_canvas->openSystemWallpaper();},"openSystemWallpaper");
     } else if(id=="icons") {
         attachForm(card(layout,"图标底座"),m_canvas->createIconSettingsPage(page));
         auto *fontCard=card(layout,"桌面字体");
@@ -576,22 +613,108 @@ QWidget *FencesSettingsWindow::buildPage(const QString &id) {
         });
         attachForm(c,editor);
 
-    } else if(id=="clock") {
-        hint(card(layout,"时钟与倒计时"),"时钟跟随系统时间。倒计时的时长、开始、暂停和取消保留在组件本体中；显示与自启动在“桌面小组件”统一设置。");
+    } else if(id=="clock" || id=="topbar") {
+        const bool clock=id=="clock";
+        auto *c=card(layout,QString());
+        c->parentWidget()->setProperty("settingsUiGroup","options");
+        attachForm(c,clock?clockStyleSettings(m_canvas,page):resourceBarSettings(m_canvas,page));
+        scroll->setProperty("settingsUiVersion",1);
+        scroll->setProperty("settingsUiGroups",QVariantList{QVariantMap{{"key","options"},{"title",""},{"order",1},{"columns",1}}});
+        scroll->setProperty("settingsCommit",clock?"clockStyleApply":"resourceBarApply");
+        scroll->setProperty("lquiDiscardOnLeave",true);
     } else if(id=="session") {
         card(layout,"当前会话 · 可自动回退")->addWidget(createDesktopSessionSettings(m_canvas,page));
     } else if(id=="help") {
-        auto *c=card(layout,"使用说明与关于");auto *text=new QTextBrowser(page);text->setOpenExternalLinks(true);text->setMinimumHeight(380);
-        text->setHtml(m_canvas->settingsHelpHtml()+m_canvas->settingsAboutHtml());c->addWidget(text);
-        c=card(layout,"运行管理");button(c,"切换到系统桌面",[this]{
+        scroll->setProperty("settingsUiVersion",1);
+        QVariantList groups;
+        const auto section = [&](const QString &key,const QString &title) {
+            groups.append(QVariantMap{{"key",key},{"title",title},{"order",groups.size()*10},{"columns",1}});
+            auto *box=card(layout,title);
+            box->parentWidget()->setProperty("settingsUiGroup",key);
+            return box;
+        };
+        const auto topic = [](QVBoxLayout *box,const QString &key,const QString &title,
+                              const QString &summary,const QString &steps) {
+            auto *heading=new QLabel(title,box->parentWidget());
+            heading->setObjectName("cardHeading");heading->setProperty("settingsUiRole","heading");
+            box->addWidget(heading);
+            auto *body=hint(box,steps);
+            body->setObjectName(key);body->setAccessibleName(title);body->setToolTip(summary);
+            body->setProperty("settingsUiLabel",title);
+            body->setProperty("settingsUiRow",key);body->setProperty("settingsUiRole","detail");
+            body->setProperty("settingsUiComponent","guide-topic");
+        };
+        const auto link = [](QVBoxLayout *box,const QString &key,const QString &title,const QString &target) {
+            auto *b=button(box,title,[target] {
+                if(target.startsWith("https://")) QDesktopServices::openUrl(QUrl(target));
+                else LquiSettings::open(target);
+            });
+            b->setProperty("settingsUiRow",key);b->setProperty("settingsUiRole","action");
+        };
+        auto *desktop=section("guideDesktop","桌面与小组件");
+        topic(desktop,"guideFiles","整理分区里的文件","新建、排序与横向浏览",
+              "建分区　右键桌面空白处，选「新建 → 普通分区」，再把文件拖进来。单击分区标题可折叠。\n"
+              "排顺序　右键分区标题，在「排序」选名称、类型或修改时间，再选升序或降序。勾选「文件夹在前」会分组排列。\n"
+              "看长列表　选「视图 → 横向分栏」，拖底部滚动条即可左右翻看。");
+        link(desktop,"guideFiles","打开分区与布局","fences:layout");
+        topic(desktop,"guideLayout","移动分区与备份布局","调整位置、大小，保存一份布局",
+              "移动或缩放　右键桌面开启「编辑分区布局」，拖标题移动、拖边缘缩放，完成后退出编辑。\n"
+              "备份与恢复　在「分区与布局」导出布局文件。恢复前先导出当前布局，再导入需要的版本。");
+        link(desktop,"guideLayout","打开布局备份","fences:layout");
+        topic(desktop,"guideWidgets","使用桌面小组件","显示、自启动与日常操作",
+              "选择组件　系统监视、时钟、活动统计、音乐和日历都在「桌面小组件」。当前显示和随 Fences 启动可以分别设置。\n"
+              "看资源与用时　系统监视查看本机 CPU、内存和进程；活动统计查看应用用时，按需启用资源采样或导出历史。\n"
+              "日常使用　在时钟面板设置倒计时；在日历里处理待办、同步节假日；在音乐页选择要接入的播放器。");
+        link(desktop,"guideWidgets","选择桌面小组件","fences:widgets");
+        topic(desktop,"guideLooks","调整壁纸与图标","壁纸、分区配色和文字",
+              "换壁纸　在「壁纸与配色」选择图片或视频，查看预览后点「应用」。选择「跟随系统」可恢复系统壁纸。\n"
+              "调外观　在「图标与文字」调整图标底座、字体和字号。只想修改一个分区，可在它的右键菜单打开「分区设置」。");
+        link(desktop,"guideLooks","打开壁纸与配色","fences:wallpaper");
+        link(desktop,"guideLooks","打开图标与文字","fences:icons");
+        auto *apps=section("guideApps","任务栏与应用");
+        topic(apps,"guideLauncher","任务栏与开始菜单","固定常用应用，调整 Dock",
+              "固定应用　右键桌面或开始菜单中的应用，选「固定到任务栏」。重复固定同一应用只保留一个入口。\n"
+              "调整入口　在「Dock 与托盘」设长度与排列；在「开始菜单」换开始按钮样式或字体。");
+        link(apps,"guideLauncher","调整 Dock","panel:layout");
+        link(apps,"guideLauncher","设置开始菜单","launcher:general");
+        topic(apps,"guideAi","AI 小站与本地检索","聊天、截图与查找自己的资料",
+              "打开小站　点任务栏 AI 入口打开聊天，截图或拖入文件可以作为消息附件。\n"
+              "调整窗口　在「任务栏 AI 助手」调整宽度、高度与字号，拖动时可看外观预览；后台、命令、工作目录和权限按「应用」保存。\n"
+              "查本地资料　在「AI 空间」选择索引目录，再打开检索。");
+        link(apps,"guideAi","设置 AI 小站","ai:general");
+        link(apps,"guideAi","设置 AI 空间","space:general");
+        topic(apps,"guideTools","输入法与文件管理","候选窗、右键菜单与终端",
+              "输入法　在「输入法」调整候选词排版、字体和颜色，查看示例后应用。\n"
+              "文件管理　在「文件管理与扩展」调整右键菜单、嵌入终端和插件。");
+        link(apps,"guideTools","设置输入法","input:general");
+        link(apps,"guideTools","设置文件管理","peony:general");
+        auto *more=section("guideMore","参考与维护");
+        topic(more,"guideKeys","常用快捷键","文件操作速查",
+              "Ctrl+A　全选　　 Ctrl+C / X / V　复制、剪切、粘贴\n"
+              "F2　重命名　　 Enter　打开　　 Delete　移到回收站\n"
+              "Ctrl+滚轮　缩放桌面图标");
+        topic(more,"guideAbout","关于与开源许可","版本、项目文档与第三方来源",
+              QString("Fences 核心 %1 · Qt 5 / UKUI X11\n"
+                      "部分玻璃效果适配自 NextKde，着色器来源为 NextKde-kylinos。时钟、活动与日历参考 NextKde DeskCenter 设计，以 Qt 5 实现。\n"
+                      "项目采用 GPL-3.0-or-later，第三方文件保留各自署名与许可。").arg(qApp->applicationVersion()));
+        link(more,"guideAbout","项目与使用指南","https://github.com/xikario/Kylin-LQUI");
+        link(more,"guideAbout","NextKde 上游","https://github.com/SuceV587/NextKde");
+        link(more,"guideAbout","第三方来源与许可","https://github.com/xikario/Kylin-LQUI/blob/main/code-work/ukui-liquid-desktop/THIRD_PARTY_NOTICES.md");
+        topic(more,"guideSession","切换或退出桌面","当前会话的运行操作",
+              "切换桌面可临时查看系统桌面；退出 Fences 会关闭桌面分区与小组件。需要测试桌面接管或恢复原生桌面时，请打开「调试专用」。");
+        link(more,"guideSession","打开调试与恢复","fences:session");
+        auto *toggle=button(more,"切换到系统桌面",[this]{
             if(m_canvas->fencesDesktopVisible())m_canvas->hideFences();else m_canvas->showAndActivate();
             refreshStates();
         },"desktopVisibilityButton");
-        button(c,"退出 Fences",[this]{m_canvas->quitApp();});
+        toggle->setProperty("settingsUiRow","guideSession");
+        auto *quit=button(more,"退出 Fences",[this]{m_canvas->quitApp();},"quitFencesButton");
+        quit->setProperty("settingsUiRow","guideSession");
+        scroll->setProperty("settingsUiGroups",groups);
     }
     // Only explicitly migrated forms opt in. Other modules/pages retain the
     // legacy Bridge traversal and labels until individually migrated.
-    if(id=="appearance"||id=="wallpaper"||id=="activity"){
+    if(id=="appearance"||id=="wallpaper"||id=="monitor"||id=="activity"){
         scroll->setProperty("settingsUiVersion",1);
         QVariantList groups;
         const auto group=[&](QString key,QString title,int order){groups.append(QVariantMap{{"key",key},{"title",title},{"order",order},{"columns",1}});};
@@ -607,6 +730,17 @@ QWidget *FencesSettingsWindow::buildPage(const QString &id) {
             mark("glassScrim","glass",20);mark("glassScrimHelp","glass",21,"help","glassScrim");
             mark("reduceMotion","motion",10);mark("reduceMotionHelp","motion",11,"help","reduceMotion");
             mark("refreshMaterialButton","actions",10,"action");mark("fencesAppearanceResetDefaults","actions",20,"action");
+        }else if(id=="monitor"){
+            group("appearance","外观",10); group("font","字体与字号",20); group("sampling","进程与采样",30);
+            group("options","显示选项",40); group("details","",50);
+            mark("monitorSkin","appearance",10);mark("monitorTitle","appearance",20);
+            mark("monitorOpacity","appearance",30);mark("monitorCardGlow","appearance",40);
+            mark("monitorFont","font",10);mark("monitorFontSize","font",20);
+            mark("monitorSampleInterval","sampling",10);mark("monitorSortBy","sampling",20);
+            mark("monitorCompact","options",10);mark("monitorFramework","options",20);
+            mark("monitorMetricsHelp","details",10,"detail");mark("monitorVisualResetDefaults","details",20,"action");
+            mark("monitorApply","details",30,"action");
+            for(auto &g:groups) {auto m=g.toMap();if(m["key"]=="font"||m["key"]=="sampling"){m["columns"]=2;g=m;}}
         }else if(id=="activity"){
             group("recording","应用记录",10);group("metrics","资源采样",20);group("actions","",30);
             mark("activityRecordingEnabled","recording",10);mark("activityRecordingHelp","recording",11,"help","activityRecordingEnabled");
@@ -616,7 +750,7 @@ QWidget *FencesSettingsWindow::buildPage(const QString &id) {
             }
             mark("activityHistoryDetails","actions",10,"action");mark("activitySamplingResetDefaults","actions",20,"action");
         }else{
-            group("wallpaper","壁纸 · 修改后需应用",10);group("display","显示方式",20);group("apply","",30);group("theme","主题配色 · 按对应按钮立即执行",40);
+            group("wallpaper","",10);group("display","",20);group("theme","",30);group("apply","",40);
             mark("wallpaperKind","wallpaper",10);mark("wallpaperPreview","wallpaper",20,"preview");
             mark("wallpaperImagePath","wallpaper",30,"detail");mark("wallpaperChooseImage","wallpaper",40,"action");mark("wallpaperClearImage","wallpaper",41,"action");
             mark("wallpaperImageStatus","wallpaper",31,"status");
@@ -625,7 +759,11 @@ QWidget *FencesSettingsWindow::buildPage(const QString &id) {
             mark("wallpaperScopeNotice","apply",20,"help");mark("wallpaperCopyDetails","apply",21,"detail");
             if(auto *w=page->findChild<QWidget*>("wallpaperCopyDetails"))w->setProperty("settingsUiCollapsible",true);
             mark("wallpaperApply","apply",30,"action");if(auto *w=page->findChild<QWidget*>("wallpaperApply"))w->setProperty("settingsUiEmphasis","primary");
-            int themeOrder=10;for(const QString &name:{"wallpaperThemeButton","themePreset","themeApplyPreset","themeApplyExternal","openSystemWallpaper"}){mark(name,"theme",themeOrder,name=="themePreset"?"control":"action");themeOrder+=10;}
+            int themeOrder=10;for(const QString &name:{"themePreset","wallpaperThemeButton","themeApplyExternal","openSystemWallpaper"}){mark(name,"theme",themeOrder,name=="themePreset"?"control":"action");themeOrder+=10;}
+        }
+        if ((id=="monitor" && page->findChild<QPushButton*>("monitorApply")) || id=="wallpaper") {
+            scroll->setProperty("settingsCommit",id=="wallpaper"?"wallpaperApply":"monitorApply");
+            scroll->setProperty("lquiDiscardOnLeave",true);
         }
         scroll->setProperty("settingsUiGroups",groups);
         for(auto *label:page->findChildren<QLabel*>("cardHeading"))label->setProperty("settingsUiRole","heading");
@@ -639,7 +777,7 @@ QJsonArray FencesSettingsWindow::bridgeCatalog() const {
     QJsonArray result;
     for(int i=0;i<m_navigation->count();++i){auto *item=m_navigation->item(i);const QString id=item->data(Qt::UserRole).toString();if(!id.isEmpty()&&!id.startsWith("fence:")){
         QJsonObject page{{"id",id},{"title",item->text().trimmed()},{"group","桌面"}};
-        if(QStringList{"monitor","clock","activity","music","calendar","sync"}.contains(id))page["parent"]="widgets";
+        if(QStringList{"topbar","monitor","clock","activity","music","calendar","sync"}.contains(id))page["parent"]="widgets";
         result.append(page);
     }}
     for(auto *fence:m_canvas->m_fences)if(fence)result.append(QJsonObject{{"id","fence:"+fence->fenceId()},{"title",fence->title()},{"group","分区"},{"parent","layout"}});

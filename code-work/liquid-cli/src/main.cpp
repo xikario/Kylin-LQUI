@@ -68,7 +68,7 @@ int main(int argc,char **argv) {
             return 1;
         }
         const auto reply=anchor.size()==4
-            ?remote(parser.isSet("settings")?"PreferencesAt":"ToggleAt",{anchor[0],anchor[1],anchor[2],anchor[3]})
+            ?remote(parser.isSet("settings")?"PreferencesAt":parser.isSet("show")?"ShowAt":"ToggleAt",{anchor[0],anchor[1],anchor[2],anchor[3]})
             :remote(parser.isSet("settings")?"Preferences":parser.isSet("toggle")?"Toggle":"Show");
         return reply.type()!=QDBusMessage::ErrorMessage?0:1;
     }
@@ -78,8 +78,7 @@ int main(int argc,char **argv) {
     if(parser.isSet("drop")){const auto a=anchor.size()==4?anchor:QList<int>{0,0,0,0};const bool ok=parser.isSet("drop-action")?drawer.ImportDropActionAt(parser.value("drop"),parser.value("drop-action"),a[0],a[1],a[2],a[3]):drawer.ImportDropAt(parser.value("drop"),a[0],a[1],a[2],a[3]);if(!ok)return 1;}
     else if(parser.isSet("pet-chat")&&anchor.size()==4)drawer.PetChatAt(parser.value("pet-chat"),anchor[0],anchor[1],anchor[2],anchor[3]);
     else if(parser.isSet("capture")){const auto a=anchor.size()==4?anchor:QList<int>{0,0,0,0};drawer.CaptureAt(a[0],a[1],a[2],a[3]);}
-    else if(anchor.size()==4){if(parser.isSet("settings"))drawer.PreferencesAt(anchor[0],anchor[1],anchor[2],anchor[3]);else drawer.ToggleAt(anchor[0],anchor[1],anchor[2],anchor[3]);}
+    else if(anchor.size()==4){if(parser.isSet("settings"))drawer.PreferencesAt(anchor[0],anchor[1],anchor[2],anchor[3]);else if(parser.isSet("show"))drawer.ShowAt(anchor[0],anchor[1],anchor[2],anchor[3]);else drawer.ToggleAt(anchor[0],anchor[1],anchor[2],anchor[3]);}
     else if(parser.isSet("settings"))drawer.Preferences();else if(parser.isSet("show")||parser.isSet("toggle"))drawer.Show();
-    if(parser.isSet("resident"))QTimer::singleShot(900,&drawer,&Drawer::prepareResident);
     return app.exec();
 }

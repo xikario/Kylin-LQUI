@@ -9,6 +9,9 @@
 #include <QPoint>
 #include <QVector>
 #include "DockLayoutMath.h"
+#include "LanxinTray.h"
+#include "WeChatBadge.h"
+#include "DockWindowFocus.h"
 class QWidget;
 class QScrollArea;
 class QAbstractButton;
@@ -21,18 +24,36 @@ public:
     explicit PanelDockCompat(QWidget *panel);
     ~PanelDockCompat() override;
     Q_INVOKABLE void schedule();
+    void notificationReceived(const QString &application);
 protected:
     bool eventFilter(QObject *,QEvent *) override;
 private slots:
     void nativePanelRealigned();
     void updateActiveGroup();
+    void trayIconReady();
 private:
-    struct Saved {QSize minimum,maximum,icon;QPointer<QStyle> style;QVariant animation,highlight;};
-    struct Group {QPointer<QWidget> widget;QVector<QPointer<QAbstractButton>> buttons;};
+    struct Saved {QSize minimum,maximum,icon;QPointer<QStyle> style;QVariant animation,highlight;bool noSystemBackground;};
+    struct Group {
+        QPointer<QWidget> widget;
+        QVector<QPointer<QAbstractButton>> buttons;
+        QString appId;
+        QVector<qulonglong> windows;
+    };
+    struct Reminder {qint64 start=-1,deadline=0;bool lit=false,startsLit=true;};
     void attach();
     void apply();
     void restore();
     void remember(QWidget *);
+    void watchTrayButton(QWidget *);
+    void updateTrayAttention(QAbstractButton *);
+    void syncWeChatBadgeSource();
+    QString appId(QWidget *group);
+    bool appForeground(const QString &id) const;
+    void startMessageReminder(const QString &id);
+    bool syncMessageFocus();
+    void clearMessageReminder(const QString &id);
+    void advanceMessageReminder();
+    void refreshTrayAttention();
     void updatePointer(const QPoint &global,bool allowed=true);
     void frame();
     void feedback(QWidget *button,bool pressed);
@@ -50,6 +71,18 @@ private:
     QVector<Group> m_groups;
     QHash<QWidget*,Saved> m_saved;
     QTimer m_pending,m_frame;
+    QPointer<QAbstractButton> m_weChatTray;
+    QHash<QAbstractButton *,bool> m_trayNeedsAttention;
+    QElapsedTimer m_lastWeChatBlank,m_weChatBurstStart,m_recentWeChatAlert,m_pendingBadgeRise;
+    WeChatBadge m_weChatBadge;
+    QTimer m_messageFlash;
+    QElapsedTimer m_messageClock;
+    QHash<QString,Reminder> m_reminders;
+    QHash<QString,QStringList> m_appAliases;
+    DockWindowFocus m_windowFocus;
+    LanxinTray m_lanxinTray;
+    bool m_weChatForeground=false;
+    QMetaObject::Connection m_trayDestroyed;
     Qt::ScrollBarPolicy m_horizontalPolicy=Qt::ScrollBarAsNeeded;
     Qt::ScrollBarPolicy m_verticalPolicy=Qt::ScrollBarAsNeeded;
     QElapsedTimer m_clock,m_feedbackClock;

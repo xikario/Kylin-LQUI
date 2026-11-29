@@ -1,5 +1,8 @@
 #include <QDBusConnection>
 #include "Drawer.h"
+#include "StationIcons.h"
+#include "PetEntry.h"
+#include <QDateTime>
 #include "DockPopupMotion.h"
 #include "SettingsBridge.h"
 #include "CodexClient.h"
@@ -74,9 +77,10 @@ class FakeStationPanel:public QObject {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface","org.ukui.AiStationPanel")
 public:
-    QRect orb;
+    QRect orb;int reads=0;
 public slots:
     Q_SCRIPTABLE QString State(){
+        ++reads;
         return QString::fromUtf8(QJsonDocument(QJsonObject{{"orbs",QJsonArray{QJsonObject{{"x",orb.x()},{"y",orb.y()},{"width",orb.width()},{"height",orb.height()},{"visible",true}}}}}).toJson(QJsonDocument::Compact));
     }
 };
@@ -99,6 +103,33 @@ private slots:
         QDir().mkpath(root.path()+"/config/kyfences");
         QImage image(900,700,QImage::Format_RGB32);QPainter p(&image);QLinearGradient g(0,0,900,700);g.setColorAt(0,QColor("#73906d"));g.setColorAt(.4,QColor("#173f30"));g.setColorAt(1,QColor("#65846f"));p.fillRect(image.rect(),g);p.end();
         QVERIFY(image.save(root.path()+"/wallpaper.png"));QFile f(root.path()+"/config/kyfences/layout.json");QVERIFY(f.open(QIODevice::WriteOnly));f.write(QJsonDocument(QJsonObject{{"wallpaperPath",root.path()+"/wallpaper.png"}}).toJson());
+    }
+    void stationIconsPreserveTintShapeAndScale(){
+        Q_INIT_RESOURCE(resources);
+        const QColor tint("#71c9e4");
+        for(const auto &name:QStringList{"capture","pin","settings","collapse"}){
+            const auto icon=stationIcon(name,tint);
+            const auto normal=icon.pixmap(QSize(24,24));
+            const auto expected=QIcon(":/icons/"+name+".svg").pixmap(QSize(24,24));
+            QCOMPARE(normal.size(),expected.size());QVERIFY(!normal.isNull());
+            const auto actual=normal.toImage();const auto reference=expected.toImage();
+            int solid=0,different=0;
+            for(int y=0;y<actual.height();++y)for(int x=0;x<actual.width();++x){
+                const auto color=actual.pixelColor(x,y);
+                if(qAbs(color.alpha()-reference.pixelColor(x,y).alpha())>32)++different;
+                if(color.alpha()==255){++solid;QCOMPARE(color,tint);}
+            }
+            QVERIFY(solid>0);QVERIFY(different<actual.width()*actual.height()/15);
+            QVERIFY(!icon.pixmap(QSize(24,24),QIcon::Disabled).isNull());
+        }
+        QImage avatar(80,40,QImage::Format_ARGB32_Premultiplied);avatar.fill(tint);
+        const auto icon=stationIcon(avatar);
+        const QIcon referenceAvatar(QPixmap::fromImage(avatar));
+        QCOMPARE(icon.actualSize(QSize(24,24)),referenceAvatar.actualSize(QSize(24,24)));
+        QImage target(48,48,QImage::Format_ARGB32_Premultiplied);target.fill(Qt::transparent);
+        target.setDevicePixelRatio(2);
+        {QPainter p(&target);icon.paint(&p,QRect(0,0,24,24));}
+        QCOMPARE(target.pixelColor(24,24),tint);QCOMPARE(target.pixelColor(24,2).alpha(),0);
     }
     void wallpaperWithMismatchedSuffixMatchesTheDesktop(){
         const QString path=root.path()+"/下载壁纸.png",layoutPath=root.path()+"/config/kyfences/layout.json";
@@ -149,6 +180,34 @@ private slots:
         QCOMPARE(input->palette().color(QPalette::Text),QColor(UiColors::forSurface(false).text));
         d.PetChatAt("gpt",orb.x(),orb.y(),orb.width(),orb.height());
         QCOMPARE(d.windowTitle(),QString("和GPT 白龙聊天"));
+    }
+    void openEntriesHonorTheConfiguredPet(){
+        QTemporaryDir configRoot;QVERIFY(configRoot.isValid());
+        struct RestoreConfig {
+            QByteArray old=qgetenv("XDG_CONFIG_HOME");
+            ~RestoreConfig(){if(old.isNull())qunsetenv("XDG_CONFIG_HOME");else qputenv("XDG_CONFIG_HOME",old);}
+        } restore;
+        qputenv("XDG_CONFIG_HOME",configRoot.path().toUtf8());
+        QSettings entry(PetEntry::path(),QSettings::IniFormat);
+        entry.setValue("entry/mode","pet");entry.setValue("entry/character","gemini");entry.sync();
+        auto s=config();s.selectBackend("commandcode-cli");Drawer d(s,folder());
+        const QRect anchor(QGuiApplication::primaryScreen()->availableGeometry().center(),QSize(40,40));
+        d.ShowAt(anchor.x(),anchor.y(),anchor.width(),anchor.height());
+        QCOMPARE(d.windowTitle(),QString("和Gemini 星空猫聊天"));QVERIFY(d.expanded());
+        d.ShowAt(anchor.x(),anchor.y(),anchor.width(),anchor.height());QVERIFY(d.expanded());
+        d.Hide();d.Show();QCOMPARE(d.windowTitle(),QString("和Gemini 星空猫聊天"));
+        d.Hide();d.ToggleAt(anchor.x(),anchor.y(),anchor.width(),anchor.height());
+        QCOMPARE(d.windowTitle(),QString("和Gemini 星空猫聊天"));QVERIFY(d.expanded());
+        entry.setValue("entry/character","fish");entry.sync();d.Show();QCOMPARE(d.windowTitle(),QString("和大肥鱼聊天"));
+        entry.setValue("entry/mode","station");entry.sync();d.Show();QCOMPARE(d.windowTitle(),QString("AI小站"));
+        QCOMPARE(d.configuration().backend,QString("commandcode-cli"));
+    }
+    void failedNoteShowsOriginalTime(){
+        ChatView chat;
+        const auto when=QDateTime(QDate(2026,11,26),QTime(9,27,21)).toMSecsSinceEpoch();
+        chat.reset({{"note","没有完成：429",{},{},when}});
+        const auto *note=chat.findChild<QLabel*>("messageText");QVERIFY(note);
+        QVERIFY(note->text().contains("11-26 09:27"));QVERIFY(note->text().contains("429"));
     }
     void settingsRoundTripAndMigration(){
         auto s=config();s.width=90000;s.height=-10;s.liquid=900;s.animation="spring";s.permissions="bogus";s.contextLimitK=1;s.normalize();
@@ -244,19 +303,23 @@ private slots:
         QCOMPARE(d.glassBuilds(),builds);QVERIFY(!QWidget::mouseGrabber());
         const auto artifacts=qEnvironmentVariable("LIQUID_CLI_ARTIFACT_DIR");if(!artifacts.isEmpty()){QDir().mkpath(artifacts);d.grab().save(artifacts+"/empty.png");}
     }
-    void residentWarmupWaitsForTaskbarOrb(){
-        // At login the taskbar may start after the AI station. The warm-up must
-        // keep retrying until the real orb appears instead of using a guessed spot.
-        QString marker;Drawer d(config(&marker),folder());QCoreApplication::processEvents();
-        d.prepareResident();QTest::qWait(1200);
-        const QRect unanchored=d.targetGeometry();
-        const QRect screen=QGuiApplication::primaryScreen()->availableGeometry();
+    void openingReadsCurrentOrbOnlyWhenNeeded(){
+        Drawer d(config(),folder());
+        const auto screen=QGuiApplication::primaryScreen()->availableGeometry();
         FakeStationPanel panel;panel.orb=QRect(screen.right()-220,screen.bottom()-46,44,44);
         auto bus=QDBusConnection::sessionBus();
-        QVERIFY(bus.registerService("org.ukui.AiStationPanel"));QVERIFY(bus.registerObject("/AiStation",&panel,QDBusConnection::ExportScriptableSlots));
-        QTRY_VERIFY_WITH_TIMEOUT(d.targetGeometry()!=unanchored&&d.targetGeometry().bottom()<panel.orb.top(),6000);   // the real orb was picked up
-        d.ToggleAt(panel.orb.x(),panel.orb.y(),panel.orb.width(),panel.orb.height());
-        d.Hide();bus.unregisterObject("/AiStation");bus.unregisterService("org.ukui.AiStationPanel");
+        QVERIFY(bus.registerObject("/AiStation",&panel,QDBusConnection::ExportScriptableSlots));
+        QVERIFY(bus.registerService("org.ukui.AiStationPanel"));
+        struct Cleanup{QDBusConnection bus;~Cleanup(){bus.unregisterService("org.ukui.AiStationPanel");bus.unregisterObject("/AiStation");}} cleanup{bus};
+        QTest::qWait(1100);QCOMPARE(panel.reads,0);
+        d.Show();QCOMPARE(panel.reads,1);QVERIFY(d.targetGeometry().bottom()<panel.orb.top());
+        const QRect old=d.targetGeometry();d.Hide();
+        panel.orb.moveTopLeft(screen.topLeft()+QPoint(180,12));QTest::qWait(250);
+        QCOMPARE(panel.reads,1);d.Toggle();QCOMPARE(panel.reads,2);
+        QVERIFY(d.targetGeometry()!=old&&d.targetGeometry().top()>panel.orb.bottom());
+        d.Hide();panel.orb.moveLeft(screen.center().x());
+        d.ShowAt(panel.orb.x(),panel.orb.y(),44,44);QCOMPARE(panel.reads,2);
+        QCOMPARE(d.targetGeometry().right(),panel.orb.right());
     }
     void fadeMotionReversesAndStaysInPlace(){
         // Unanchored drawers now only fade at the final position (no glide/slide).
@@ -296,6 +359,16 @@ private slots:
         d.Hide();QTRY_VERIFY_WITH_TIMEOUT(!d.isVisible(),1000);d.Show();QTRY_COMPARE_WITH_TIMEOUT(d.progress(),1.,1000);
         QCOMPARE(d.size(),QSize(479,419));QCOMPARE(rounder.requests,1);QVERIFY(d.mask().isEmpty());
     }
+    void hiddenChatDefersAnimationAndStreamingLayout(){
+        ChatView chat;chat.show();QCoreApplication::processEvents();
+        ChatMessage answer{"assistant","第一段",{},{},0};chat.append(answer);chat.setTyping(true);
+        chat.hide();answer.text="隐藏时到达的完整回复";chat.updateLast(answer);
+        QTest::qWait(420);
+        auto *label=chat.findChild<QTextBrowser*>("messageText");QVERIFY(label);
+        QCOMPARE(label->property("raw").toString(),QString("第一段"));
+        chat.show();QCoreApplication::processEvents();QCOMPARE(label->property("raw").toString(),answer.text);
+        QVERIFY(chat.typing());chat.setTyping(false);
+    }
     void hiddenEdgeDoesNotPulseDuringBackgroundReply(){
         Drawer d(config(),folder());auto *pulse=d.edgeWidget()->findChild<QTimer*>("edgeBusyPulse");QVERIFY(pulse);
         d.submit("pulse fixture",{});QTRY_VERIFY(d.client()->busy());QVERIFY(pulse->isActive());
@@ -323,6 +396,32 @@ private slots:
         d.Show();auto *pin=d.findChild<QPushButton*>("pinDrawer");pin->setChecked(true);
         QApplication::setActiveWindow(&workspace);QApplication::sendEvent(&d,&deactivate);QTest::qWait(300);QVERIFY(d.expanded());
         pin->setChecked(false);QTRY_VERIFY_WITH_TIMEOUT(!d.expanded(),1200);
+    }
+    void previewUsesDrawerPlacementWithoutOpeningChat(){
+        const auto cfg=config();
+        Drawer drawer(cfg,folder());
+        const auto area=QGuiApplication::primaryScreen()->availableGeometry();
+        auto preview=[&](int width,int height,const QRect &orb){
+            auto rect=QJsonDocument::fromJson(drawer.PreviewGeometry(width,height,orb.x(),orb.y(),orb.width(),orb.height()).toUtf8()).object();
+            return QRect(rect["x"].toInt(),rect["y"].toInt(),rect["width"].toInt(),rect["height"].toInt());
+        };
+        QCOMPARE(preview(cfg.width,cfg.height,QRect()),drawer.targetGeometry());
+        for(const QRect &orb:{QRect(area.left()+6,area.top()+4,40,35),QRect(area.right()-45,area.bottom()-45,40,35)}){
+            QVERIFY(!drawer.expanded());
+            const QRect predicted=preview(cfg.width,cfg.height,orb);
+            const QRect large=preview(1000,1400,orb);
+            QVERIFY(area.contains(large));
+            QVERIFY(!drawer.expanded());
+            drawer.ShowAt(orb.x(),orb.y(),orb.width(),orb.height());
+            QCOMPARE(drawer.targetGeometry(),predicted);
+            QTRY_VERIFY_WITH_TIMEOUT(drawer.progress()>.99,2000);
+            QVERIFY((drawer.pos()-predicted.topLeft()).manhattanLength()<=2);
+            QVERIFY(qAbs(drawer.width()-predicted.width())<=1&&qAbs(drawer.height()-predicted.height())<=1);
+            // While the actual drawer is open, a different orb cannot move the preview.
+            QCOMPARE(preview(cfg.width,cfg.height,QRect(area.center(),QSize(30,30))),predicted);
+            drawer.Hide();
+            QTRY_VERIFY_WITH_TIMEOUT(!drawer.isVisible(),2000);
+        }
     }
     void panelAnchorStaysOnScreen(){
         auto s=config();Drawer d(s,folder());const QRect screen=QGuiApplication::primaryScreen()->availableGeometry();
@@ -753,7 +852,7 @@ private slots:
             QVERIFY(!d.client()->running());d.Hide();QTRY_VERIFY_WITH_TIMEOUT(!d.isVisible(),2000);
         }
     }
-    void residentWarmupKeepsBackendStopped(){
+    void residentKeepsBackendStopped(){
         // With the taskbar's orb on the bus (the normal case once logged in).
         const QRect screen=QGuiApplication::primaryScreen()->availableGeometry();
         FakeStationPanel panel;panel.orb=QRect(screen.right()-220,screen.bottom()-46,44,44);
@@ -761,7 +860,7 @@ private slots:
         QVERIFY(bus.registerService("org.ukui.AiStationPanel"));QVERIFY(bus.registerObject("/AiStation",&panel,QDBusConnection::ExportScriptableSlots));
         struct Unregister{QDBusConnection bus;~Unregister(){bus.unregisterObject("/AiStation");bus.unregisterService("org.ukui.AiStationPanel");}} unregister{bus};
         QString marker;Drawer d(config(&marker),folder());
-        d.prepareResident();QTRY_VERIFY_WITH_TIMEOUT(d.targetGeometry().bottom()<panel.orb.top(),5000);
+        QCoreApplication::processEvents();QCOMPARE(panel.reads,0);
         QVERIFY(!d.expanded());QVERIFY(!d.client()->running());QVERIFY(!QFileInfo::exists(marker));
         d.Show();QVERIFY(d.expanded());
         QVERIFY(ResidentStartup::save(true));QVERIFY(ResidentStartup::enabled());

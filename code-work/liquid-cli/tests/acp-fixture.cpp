@@ -1,4 +1,4 @@
-// Offline peer for the two official ACP surfaces. Qwen uses loadSession and
+// Offline peer for ACP CLI invocations. Qwen uses loadSession and
 // modes; DSH uses session/resume, grouped model choices and no modes/commands.
 #include <QCoreApplication>
 #include <QDir>
@@ -84,7 +84,7 @@ void handle(const QJsonObject &m) {
 }
 int main(int argc,char **argv) {
     QCoreApplication app(argc,argv);if(argc<3)return 2;record=QString::fromLocal8Bit(argv[1]);deepseek=QString(argv[2])=="--profile";
-    if(deepseek?(argc!=4||QString(argv[3])!="acp"):QString(argv[2])!="--acp")return 2;
+    if(deepseek ? (argc!=4||QString(argv[3])!="acp") : (argc!=3||(QString(argv[2])!="--acp"&&QString(argv[2])!="acp")))return 2;
     QFile f(record);if(f.open(QIODevice::WriteOnly))f.write(QJsonDocument(QJsonObject{{"cwd",QDir::currentPath()},{"deepseek",deepseek},{"arguments",QJsonArray::fromStringList(app.arguments().mid(2))}}).toJson());f.close();
     QObject::connect(&pump,&QTimer::timeout,&app,step);QByteArray buffer;auto *notifier=new QSocketNotifier(0,QSocketNotifier::Read,&app);
     QObject::connect(notifier,&QSocketNotifier::activated,&app,[&](int){char bytes[8192];const auto n=read(0,bytes,sizeof(bytes));if(n<=0){app.quit();return;}buffer.append(bytes,int(n));int nl;

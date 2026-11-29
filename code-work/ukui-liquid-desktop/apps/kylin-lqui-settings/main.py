@@ -5,13 +5,14 @@ import math
 import sys
 from pathlib import Path
 from PyQt5 import QtCore, QtGui, QtWidgets, QtDBus
-from backend import Backend, MODULES, ROOT
+from backend import Backend, StationPlacement, MODULES, ROOT
 
 from design import STYLE, COLORS, DESCRIPTIONS, NavigationDelegate, Switch, MaterialPreview, DesktopPreview, DragHeader, ImagePreview, WindowHeader, icon, navigation_text, FlowLayout
 
 from ui_tokens import COLORS as UI_COLORS, application_scale, build_settings_style, sidebar_width
 from ui_schema import normalize_page, structural_signature, searchable_text, field_visible, presentation_rows, navigation_pages, pinned_page_row
-from ui_components import SettingsGroup, SettingRow, ActionRow, DisclosureRow, PluginRow, WallpaperPreview, WallpaperFileRow, PathView, StatusLabel, SettingSlider, ActionButton, HelpBubble, RadioChoice, ModeChoiceRow, ProfileColumns, label
+from ui_components import DownwardCombo, SettingsGroup, SettingRow, ActionRow, DisclosureRow, GuideSteps, GuideTopic, PluginRow, WallpaperPreview, WallpaperFileRow, PathView, StatusLabel, SettingSlider, ActionButton, HelpBubble, RadioChoice, ModeChoiceRow, ProfileColumns, label
+from appearance_preview import AppearancePreview, SAMPLES
 from effects_card import GlobalEffectsCard
 import sip
 
@@ -55,7 +56,7 @@ class HelpFilter(QtCore.QObject):
             self.bubble.move(max(area.left(),min(point.x(),area.right()-self.bubble.width())),max(area.top(),min(point.y(),area.bottom()-self.bubble.height())));self.bubble.show()
 
 class SettingsWindow(QtWidgets.QMainWindow):
-    def __init__(self, backend=None, font_scale=None):
+    def __init__(self, backend=None, font_scale=None, station_placement=None, initial_page='overview'):
         super().__init__()
         self.backend=backend or Backend(self)
         self.current='';self.generation=0;self.revision=0;self.busy=False
@@ -92,7 +93,21 @@ class SettingsWindow(QtWidgets.QMainWindow):
         split.addWidget(self.sidebar)
         right=QtWidgets.QWidget();self.right_layout=QtWidgets.QVBoxLayout(right);self.right_layout.setContentsMargins(20,16,20,12);self.right_layout.setSpacing(8);split.addWidget(right,1)
         head=QtWidgets.QHBoxLayout();self.title=QtWidgets.QLabel();self.title.setObjectName('title');self.title.setWordWrap(True);head.addWidget(self.title,1)
-        self.save_mode=label('',True);head.addWidget(self.save_mode)
+        self.station_placement=station_placement or StationPlacement(self)
+        self.peek=AppearancePreview(self);self.peek.dismissed.connect(self.close_appearance_preview)
+        self.peek_button=ActionButton('外观预览');self.peek_button.setCheckable(True);self.peek_button.hide()
+        self.peek_button.setAccessibleName('保持或关闭外观预览');self.peek_button.clicked.connect(self.toggle_appearance_preview)
+        head.addWidget(self.peek_button)
+        self._peek_anchor='';self._peek_interaction=False
+        self._peek_timer=QtCore.QTimer(self);self._peek_timer.setSingleShot(True);self._peek_timer.setInterval(16)
+        self._peek_timer.timeout.connect(self.paint_appearance_preview)
+        QtWidgets.QApplication.instance().applicationStateChanged.connect(self._preview_app_state)
+        self.save_mode=label('',True);self.save_mode.setObjectName('saveMode');head.addWidget(self.save_mode)
+        self.discard_page=ActionButton('放弃修改');self.discard_page.hide();head.addWidget(self.discard_page)
+        self.apply_page=ActionButton('应用');self.apply_page.setProperty('primary',True);self.apply_page.hide();head.addWidget(self.apply_page)
+        self.discard_page.clicked.connect(self.discard_current_page)
+        self.apply_page.clicked.connect(self.commit_current_page)
+        self._discarding=False
         self.open_space=ActionButton('打开 AI 空间');self.open_space.clicked.connect(lambda:self.start_module(show_main=True));self.open_space.hide();head.addWidget(self.open_space)
         refresh=ActionButton('刷新');refresh.clicked.connect(self.reload_page);head.addWidget(refresh);self.right_layout.addLayout(head)
         self.description=label('',True);self.description.setObjectName('subtitle');self.right_layout.addWidget(self.description)
@@ -104,8 +119,8 @@ class SettingsWindow(QtWidgets.QMainWindow):
         self.grip=QtWidgets.QSizeGrip(self);self.grip.setFixedSize(16,16)
         self.navigation.currentItemChanged.connect(self.selection_changed);self.navigation.itemClicked.connect(self.toggle_group)
         self.search.textChanged.connect(self.filter_search)
-        self.poll=QtCore.QTimer(self);self.poll.setInterval(1800);self.poll.timeout.connect(self.refresh);self.poll.start()
-        self.load_catalogs();self.open_page('overview');self.reflow();QtWidgets.QApplication.instance().installEventFilter(self)
+        self.poll=QtCore.QTimer(self);self.poll.setInterval(1800);self.poll.timeout.connect(self.refresh)
+        self.load_catalogs();self.open_page(initial_page);self.reflow();QtWidgets.QApplication.instance().installEventFilter(self)
 
     def apply_ui_style(self):
         self.setStyleSheet(build_settings_style(self.ui_scale)+"QComboBox::down-arrow{image:url("+str(Path(__file__).with_name('down.svg'))+");width:14px;height:14px;}")
@@ -116,7 +131,11 @@ class SettingsWindow(QtWidgets.QMainWindow):
 
     def changeEvent(self,event):
         super().changeEvent(event)
-        if event.type()==QtCore.QEvent.WindowStateChange and hasattr(self,'scroll'):self.reflow()
+        if event.type()==QtCore.QEvent.WindowStateChange and hasattr(self,'scroll'):
+            self.reflow()
+            if hasattr(self,'poll'):
+                if self.isVisible() and not self.isMinimized():self.poll.start()
+                else:self.poll.stop()
 
     def sync_application_font(self):
         if sip.isdeleted(self):return
@@ -134,8 +153,9 @@ class SettingsWindow(QtWidgets.QMainWindow):
         available=min(900,self.scroll.viewport().width())
         for record in self._rendered_rows:
             row=record['widget']
-            if hasattr(row,'reflow'):row.reflow((available-16)//2-2 if record.get('profile_column') else available-2)
-        for group in self.groups:group.refresh_rows(self.current=='peony:general',available)
+            split=record.get('profile_column') or (record['group'].property('compactColumns') and record['group'].requested_columns==2 and available>=615)
+            if hasattr(row,'reflow'):row.reflow((available-16)//2-2 if split else available-2)
+        for group in self.groups:group.refresh_rows(self.current=='peony:general' or bool(self._page_data.get('commitControl')),available)
         for pair in self.scroll.findChildren(ProfileColumns):pair.schedule()
         for entry in self.fields.values():
             if 'readout' in entry:
@@ -146,6 +166,103 @@ class SettingsWindow(QtWidgets.QMainWindow):
 
     def paintEvent(self,event):
         painter=QtGui.QPainter(self);painter.setRenderHint(QtGui.QPainter.Antialiasing);painter.setPen(QtGui.QPen(QtGui.QColor(UI_COLORS['border']),1));painter.setBrush(QtGui.QColor(UI_COLORS['window']));painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(.5,.5,-.5,-.5),12,12)
+
+    def preview_supported(self):
+        names={e['field'].get('name') for e in self.fields.values()}
+        if self.current in SAMPLES:
+            return all(n in names for n in SAMPLES[self.current][1])
+        return any(e['field']['kind']=='preview' for e in self.fields.values())
+
+    def preview_field(self,field):
+        if self.current in SAMPLES:return field.get('name') in SAMPLES[self.current][1]
+        if self.current in ('fences:clock','fences:topbar'):
+            return field['kind'] in ('choice','number','boolean') and field.get('name') not in ('resourceBarEnabled','barHideMaximized')
+        if self.current=='fences:wallpaper':return field.get('name') in ('wallpaperKind','wallpaperImageMode')
+        return self.current=='input:general' and field['kind'] in ('number','choice','boolean') and field.get('name')!='Interface/ScrollToPage'
+
+    def _preview_app_state(self,state):
+        if state!=QtCore.Qt.ApplicationActive and self.peek.isVisible():self.close_appearance_preview()
+
+    def close_appearance_preview(self):
+        self.station_placement.cancel()
+        self._peek_timer.stop();self._peek_interaction=False;self._peek_anchor=''
+        self.peek_button.setChecked(False);self.peek.stop()
+
+    def toggle_appearance_preview(self,on):
+        if not on:self.close_appearance_preview();return
+        self._peek_anchor=''
+        self.paint_appearance_preview()
+
+    def request_appearance_preview(self,page,field,control):
+        entry=self.fields.get(field['id'])
+        if (not entry or entry['control'] is not control or page!=self.current or self._rebuilding
+                or self._restoring_generation==self.generation or not self.preview_supported()):return
+        self._peek_anchor=field.get('name') or field['id'];self._peek_interaction=True
+        if not self._peek_timer.isActive():self._peek_timer.start()
+
+    def paint_appearance_preview(self):
+        interaction=self._peek_interaction;self._peek_interaction=False
+        pinned=self.peek_button.isChecked()
+        if not self.isVisible() or self.isMinimized() or not self.preview_supported():
+            self.close_appearance_preview();return
+        if not (pinned or interaction or self.peek.isVisible()):return
+        anchor=self.peek_button;values={};image=QtGui.QImage();sample_rect=None
+        names=SAMPLES[self.current][1] if self.current in SAMPLES else ()
+        for entry in self.fields.values():
+            field=entry['field'];control=entry['control'];name=field.get('name')
+            if (name or field['id'])==self._peek_anchor:anchor=control
+            if field['kind']=='preview' and isinstance(control,WallpaperPreview):
+                image=control.canvas.image
+                bounds=field.get('previewRect')
+                if isinstance(bounds,list) and len(bounds)==4 and all(type(n) is int for n in bounds):
+                    sample_rect=QtCore.QRect(*bounds)
+            if name not in names:continue
+            if field['kind']=='number':value=round(entry['low']+control.value()*entry['step'])
+            elif isinstance(control,QtWidgets.QComboBox):value=control.currentText()
+            elif isinstance(control,QtWidgets.QLineEdit):value=control.text()
+            elif field['kind']=='boolean':value=control.isChecked()
+            else:value=field.get('label','')
+            values[name]=value
+        rect=QtCore.QRect(anchor.mapToGlobal(QtCore.QPoint()),anchor.size())
+        if not self.frameGeometry().intersects(rect):
+            rect=QtCore.QRect(self.peek_button.mapToGlobal(QtCore.QPoint()),self.peek_button.size())
+        page=self.current
+        active=self._peek_anchor
+        dragging=isinstance(anchor,SettingSlider) and (anchor.isSliderDown() or anchor.pointer)
+        if page=='ai:general' and active:
+            entry=next((item for item in self.fields.values() if item['field'].get('name')==active),None)
+            if entry and entry['row'].isVisible():
+                row=entry['row']
+                visible=QtCore.QRect(self.scroll.viewport().mapToGlobal(QtCore.QPoint()),self.scroll.viewport().size())
+                visible=visible.intersected(QtCore.QRect(row.mapToGlobal(QtCore.QPoint()),row.size()))
+                if not visible.isEmpty():rect=visible
+
+        def display(station_rect=None):
+            if sip.isdeleted(self) or self.current!=page:return
+            if page=='ai:general' and (station_rect is None or not station_rect.isValid()):
+                self.close_appearance_preview();self.message.setText('暂时无法读取小站窗口位置，请稍后再试。');return
+            self.peek.show_sample(page,values,image,active,rect,pinned,interaction,station_rect)
+            if dragging:self.peek.timeout.stop()
+
+        if page=='ai:general':
+            screen=QtWidgets.QApplication.screenAt(self.frameGeometry().center()) or QtWidgets.QApplication.primaryScreen()
+            if screen:
+                self.station_placement.request(QtCore.QSize(values['settingWidth'],values['settingHeight']),screen.geometry(),display)
+        else:display(sample_rect)
+
+
+    def showEvent(self,event):
+        super().showEvent(event)
+        if hasattr(self,'poll') and not self.isMinimized():self.poll.start()
+
+    def hideEvent(self,event):
+        if hasattr(self,'poll'):self.poll.stop()
+        if hasattr(self,'_peek_timer'):self.close_appearance_preview()
+        super().hideEvent(event)
+
+    def moveEvent(self,event):
+        super().moveEvent(event)
+        if hasattr(self,'_peek_timer') and self.peek.isVisible():self._peek_timer.start()
 
     def view_state(self):
         return {'page':self.current,'loading':self.busy,'fields':len(self.fields),'visible':self.isVisible(),'title':self.title.text(),'error':self.message.text(),'uiDiagnostics':self._normalized.get('diagnostics',[]) if self._normalized else []}
@@ -169,18 +286,22 @@ class SettingsWindow(QtWidgets.QMainWindow):
         self.filter_search(self.search.text())
 
     def closeEvent(self,event):
-        if self._unstable_draft() and not self.confirm_discard():event.ignore();return
+        if self._leaving_draft() and not self.confirm_discard():event.ignore();return
         if self.current.startswith('ai:'):self.backend.call('ai','Discard',[self.current.split(':',1)[1]],lambda result:None)
         super().closeEvent(event)
 
     def eventFilter(self,watched,event):
         kind=event.type()
         if kind not in _OBSERVED_EVENTS:return False
+        if kind==QtCore.QEvent.KeyPress and event.key()==QtCore.Qt.Key_Escape and self.peek.isVisible() and not QtWidgets.QApplication.activePopupWidget():
+            self.close_appearance_preview();return True
         if kind in (QtCore.QEvent.MouseButtonPress,QtCore.QEvent.KeyPress,QtCore.QEvent.Wheel,QtCore.QEvent.InputMethod) and isinstance(watched,QtWidgets.QWidget) and (watched is self or self.isAncestorOf(watched)):self._interaction_serial+=1
         if kind==QtCore.QEvent.ApplicationFontChange and watched is QtWidgets.QApplication.instance() and not self._font_update_queued:
             self._font_update_queued=True;QtCore.QTimer.singleShot(0,self.sync_application_font)
         if kind==QtCore.QEvent.Resize and hasattr(self,'scroll'):
-            if watched is self.scroll.viewport():self.reflow()
+            if watched is self.scroll.viewport():
+                self.reflow()
+                if self.peek.isVisible():self._peek_timer.start()
             elif watched is self.navigation.viewport():self.navigation.scheduleDelayedItemsLayout()
         if kind==QtCore.QEvent.FocusIn:
             for entry in self.fields.values():
@@ -213,7 +334,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
         if not pages:return
         old=self.current
         removes_current=old.startswith(module+':') and not any(module+':'+p['id']==old for p in pages)
-        if removes_current and self._unstable_draft() and not self.confirm_discard():
+        if removes_current and self._leaving_draft() and not self.confirm_discard():
             self.message.setText('目录已变化；当前未保存内容和导航已保留，完成编辑后再刷新。');return
         old_item=next((self.navigation.item(i) for i in range(self.navigation.count()) if self.navigation.item(i).data(QtCore.Qt.UserRole)==old),None)
         old_ancestors=set(self.navigation_ancestors(old_item)) if old_item else set()
@@ -233,7 +354,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
             item.setData(QtCore.Qt.UserRole+4,2 if parent else 1 if len(pages)>1 else 0)
             if has_children:item.setData(QtCore.Qt.UserRole+5,key)
             item.setData(QtCore.Qt.UserRole+6,label)
-            item.setToolTip(MODULES[module][0]);self.navigation.insertItem(start+i,item)
+            item.setData(QtCore.Qt.AccessibleDescriptionRole,MODULES[module][0]);self.navigation.insertItem(start+i,item)
             if key==old:self.navigation.setCurrentItem(item);self.title.setText(title if len(pages)>1 else MODULES[module][0])
         del blocker
         selected=self.navigation.currentItem()
@@ -250,7 +371,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
         if module not in MODULES and key not in ('overview','integration'):key='overview';module='overview'
         if key in MODULES or key==module+':__group__':key=module+':general'
         if key==module+':general' and self.catalog.get(module) and not any(p['id']=='general' for p in self.catalog[module]):key=module+':'+self.catalog[module][0]['id']
-        if key!=self.current and self._unstable_draft() and not self.confirm_discard():return
+        if key!=self.current and self._leaving_draft() and not self.confirm_discard():return
         self.collapsed.discard(module)
         selected=None
         for i in range(self.navigation.count()):
@@ -268,7 +389,8 @@ class SettingsWindow(QtWidgets.QMainWindow):
         self.raise_();self.activateWindow()
 
     def activate_page(self,key,title):
-        if key!=self.current and self._unstable_draft() and not self.confirm_discard():return False
+        if key!=self.current and self._leaving_draft() and not self.confirm_discard():return False
+        self.close_appearance_preview();self.peek_button.hide()
         if self.current:self.view_states[self.current]=self.capture_view_state()
         if self.current.startswith('ai:') and self.current!=key:self.backend.call('ai','Discard',[self.current.split(':',1)[1]],lambda result:None)
         # A page owns its request state. Late responses from the previous page
@@ -276,6 +398,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
         for entry in self.fields.values():
             control=entry['control']
             if isinstance(control,QtWidgets.QPlainTextEdit) and control.document().isModified() and entry['field'].get('_stable') and not entry['field'].get('secret'):self.drafts[(self.current,entry['field']['name'])]=control.toPlainText()
+        self.apply_page.hide();self.discard_page.hide();self._discarding=False
         self.current=key;self.generation+=1;self.request_serial+=1;self.signature='';self.fields={};self.busy=False
         self.clear_page_actions()
         self.groups=[];self._rendered_rows=[];self._normalized=None;self._page_data={};self._last_focused_key=None
@@ -350,18 +473,45 @@ class SettingsWindow(QtWidgets.QMainWindow):
     def modified(control):
         return control.isModified() if isinstance(control,QtWidgets.QLineEdit) else control.document().isModified() if isinstance(control,QtWidgets.QPlainTextEdit) else control.lineEdit().isModified() if isinstance(control,QtWidgets.QComboBox) and control.isEditable() else False
 
+    def _leaving_draft(self):
+        return self._unstable_draft() or bool(self._page_data.get('commitControl') and
+            (self._page_data.get('dirty') or any(self.modified(e['control']) for e in self.fields.values())))
+
     def _unstable_draft(self):
         if any(self.modified(e['control']) and (not e['field'].get('_stable') or e['field'].get('secret')) for e in self.fields.values()):return True
         return self._ambiguous_native_edit and bool(self._page_data.get('dirty'))
 
+    def commit_current_page(self):
+        name=self._page_data.get('commitControl')
+        entry=next((e for e in self.fields.values() if e['field'].get('name')==name),None)
+        if entry:
+            self.apply_page.setEnabled(False)
+            self.discard_page.setEnabled(False)
+            self.mutate(entry['field']['id'],activate=True)
+
+    def discard_current_page(self):
+        if self._discarding or self._page_data.get('applying'):return
+        self._discarding=True
+        key=self.current;module,page=key.split(':',1)
+        self.revision+=1;self.request_serial+=1
+        self.apply_page.setEnabled(False);self.discard_page.setEnabled(False)
+        def done(result):
+            if sip.isdeleted(self) or self.current!=key:return
+            self._discarding=False;self.busy=False
+            if not result.get('ok'):
+                self.message.setText(result.get('error','放弃修改失败'));self.update_save_mode(self._page_data);return
+            self._page_data['dirty']=False
+            self.signature='';self.fields={};self.view_states.pop(key,None);self.refresh(force=True)
+        self.backend.call(module,'Discard',[page],done)
+
     def confirm_discard(self):
-        dialog=QtWidgets.QMessageBox(self);dialog.setWindowTitle('保留当前编辑');dialog.setText('当前页面包含无法安全跨页面恢复的未保存内容。')
+        dialog=QtWidgets.QMessageBox(self);dialog.setWindowTitle('保留当前编辑');dialog.setText('当前页有未应用的修改。离开会放弃这些修改。')
         stay=dialog.addButton('继续编辑',QtWidgets.QMessageBox.RejectRole);leave=dialog.addButton('放弃修改并离开',QtWidgets.QMessageBox.DestructiveRole);dialog.setDefaultButton(stay)
         previous=self._rebuilding;self._rebuilding=True
         try:dialog.exec_()
         finally:self._rebuilding=previous
         if dialog.clickedButton() is not leave:return False
-        self._ambiguous_native_edit=False
+        self._ambiguous_native_edit=False;self._page_data['dirty']=False
         for entry in self.fields.values():
             control=entry['control']
             editor=self.line_editor(control)
@@ -462,6 +612,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
 
     def receive_page(self,result):
         if not result.get('ok'):
+            self.close_appearance_preview();self.peek_button.hide()
             self.message.setText(result.get('error','设置暂不可用'));self.save_mode.setText('读取失败')
             if not self.fields:
                 box=QtWidgets.QWidget();layout=QtWidgets.QVBoxLayout(box);layout.addWidget(label('模块未就绪，请启动对应模块后刷新。'))
@@ -505,13 +656,35 @@ class SettingsWindow(QtWidgets.QMainWindow):
                     if changed or field['id'] in self._deferred_fields:updated=self.update_field(field) or updated
             finally:self._rebuilding=previous
             if changed or updated:self.refresh_semantic_rows()
+        self.peek_button.setVisible(self.preview_supported())
+        if not self.preview_supported() and self.peek.isVisible():self.close_appearance_preview()
+        if self.peek.isVisible():self._peek_timer.start()
         self.update_save_mode(result)
-        self.message.setText('此页有未应用修改，请点击对应的“应用”或“保存”。' if result.get('dirty') else '')
+        self.message.setText('' if result.get('commitControl') else '此页有未应用修改，请点击对应的“应用”或“保存”。' if result.get('dirty') else '')
+        if result.get('draftIssue'):self.message.setText(result['draftIssue'])
         if any(isinstance(e['control'],QtWidgets.QPlainTextEdit) and e['control'].document().isModified() for e in self.fields.values()):self.message.setText('文字修改尚未更新，请点“更新”。')
         if not fields:self.message.setText('此页面暂未提供设置，请刷新或检查模块状态。')
         if result.get('modalActive'):self.message.setText('请先完成当前的确认或文件选择窗口。');self.save_mode.setText('等待确认')
 
     def update_save_mode(self,result):
+        commit=result.get('commitControl')
+        dirty=bool(result.get('dirty')) or bool(commit and any(
+            self.modified(e['control']) for e in self.fields.values() if commit!='applyBackendSettings'
+            or e['field'].get('name') in ('settingCommand','settingDirectory')))
+        for button in (self.apply_page,self.discard_page):
+            button.setVisible(bool(commit and dirty))
+            button.setEnabled(not result.get('applying') and not self._discarding)
+        connection=commit=='applyBackendSettings' and self.current=='ai:general'
+        self.apply_page.setText('应用连接设置' if connection else '应用')
+        if connection:
+            self.description.setText('窗口宽高和字号即时保存；后台、CLI 命令、工作目录和权限改动后，在页首应用。')
+            self.description.show()
+            self.save_mode.setText('连接设置待应用' if dirty else '外观即时生效')
+            return
+        if commit:
+            self.save_mode.setText('应用中…' if result.get('applying') else '')
+            self.description.hide()
+            return
         modes={'fences:activity':'即时保存','peony:general':'即时保存','peony:terminal':'即时保存','fences:wallpaper':'部分设置需应用',
                'panel:material':'即时生效','panel:layout':'即时生效','panel:effects':'即时生效','ai:general':'部分设置需应用','input:general':'预览后应用'}
         self.save_mode.setText('有待应用修改' if result.get('dirty') else modes.get(self.current,''))
@@ -541,12 +714,19 @@ class SettingsWindow(QtWidgets.QMainWindow):
         entry={'field':field,'label':None};control=None;container=None
         if field.get('_unsupported'):
             control=label('暂不支持的设置类型：'+str(kind));control.setProperty('warning',True)
+        elif field['_ui'].get('component')=='guide-topic':
+            control=GuideSteps(field.get('value',''))
         elif kind in ('note','heading'):
             control=PathView(field.get('value','')) if field['_ui'].get('component')=='file-picker' else label(field.get('value',''),kind=='note')
             control.setProperty('warning',field['_role']=='warning')
         elif kind=='preview':control=WallpaperPreview(field.get('value',''),field.get('previewStatus','') or ('随参数更新的示例预览' if key.startswith('input:') else ''),field['_ui'].get('alt') or name,field.get('previewScale'))
         elif kind in ('action','toggle'):
-            control=ActionButton(name)
+            if key=='fences:help' and field['_ui'].get('row','').startswith('guide'):
+                control=QtWidgets.QToolButton();control.setText(name);control.setAutoRaise(True)
+                control.setCursor(QtCore.Qt.PointingHandCursor)
+                control.setStyleSheet('QToolButton{color:#18567A;background:transparent;border:0;padding:3px 7px;}'
+                                      'QToolButton:focus,QToolButton:hover{background:#E4EFF4;border-radius:4px;}')
+            else:control=ActionButton(name)
             control.setCheckable(kind=='toggle');control.setChecked(bool(field.get('value')))
             control.setProperty('primary',field['_ui'].get('emphasis')=='primary' or name in ('应用','保存','保存设置','应用壁纸'))
             control.setProperty('destructive',field['_ui'].get('emphasis')=='destructive')
@@ -567,8 +747,12 @@ class SettingsWindow(QtWidgets.QMainWindow):
             control=RadioChoice(field.get('options',[]),field.get('optionsEnabled',[]));self.set_choice_value(control,field)
             control.activated.connect(lambda value,f=fid,k=key,c=control:self.mutate(f,value,page_key=k,source=c))
         elif kind in ('choice','tabs'):
-            control=QtWidgets.QComboBox();control.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon);control.setMinimumContentsLength(1);control.setMinimumWidth(0);control.setSizePolicy(QtWidgets.QSizePolicy.Expanding,QtWidgets.QSizePolicy.Fixed)
+            control=DownwardCombo();control.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon);control.setMinimumContentsLength(1);control.setMinimumWidth(0);control.setSizePolicy(QtWidgets.QSizePolicy.Expanding,QtWidgets.QSizePolicy.Fixed)
             control.addItems(field.get('options',[]))
+            if field.get('name')=='themePreset':
+                for i,caption in enumerate(field.get('options',[])):
+                    color=QtGui.QColor(caption.rsplit(' · ',1)[-1])
+                    if color.isValid():control.setItemData(i,color,QtCore.Qt.DecorationRole)
             for index,allowed in enumerate(field.get('optionsEnabled',[])):
                 if control.model().item(index):control.model().item(index).setEnabled(allowed)
             control.setEditable(bool(field.get('editable')))
@@ -579,6 +763,17 @@ class SettingsWindow(QtWidgets.QMainWindow):
             control=QtWidgets.QLineEdit(str(field.get('value','')));control.setMinimumWidth(0);control.setPlaceholderText(field.get('placeholder',''));control.setMaxLength(field.get('maxLength',32767));control.setReadOnly(bool(field.get('readOnly')))
             if field.get('secret'):control.setEchoMode(QtWidgets.QLineEdit.Password)
             control.editingFinished.connect(lambda f=fid,c=control,k=key:self.mutate(f,c.text(),page_key=k,source=c) if c.isModified() else None)
+            if key=='fences:topbar' and field.get('name')=='barTextColor':
+                container=QtWidgets.QWidget();line=QtWidgets.QHBoxLayout(container)
+                line.setContentsMargins(0,0,0,0);line.addWidget(control,1)
+                pick=ActionButton("选色…");line.addWidget(pick)
+                def select_color():
+                    color=QtWidgets.QColorDialog.getColor(QtGui.QColor(control.text()),self,"顶栏文字颜色")
+                    if color.isValid():
+                        control.setText(color.name())
+                        self.mutate(fid,color.name(),page_key=key,source=control)
+                        self.request_appearance_preview(key,field,control)
+                pick.clicked.connect(select_color)
             if field['_ui'].get('component')=='file-picker' and not field.get('secret'):
                 container=QtWidgets.QWidget();line=QtWidgets.QHBoxLayout(container);line.setContentsMargins(0,0,0,0);line.setSpacing(4)
                 copy=QtWidgets.QToolButton();copy.setText('复制路径');copy.setAccessibleName('复制完整路径');copy.clicked.connect(lambda checked=False,c=control:QtWidgets.QApplication.clipboard().setText(c.text()))
@@ -596,10 +791,23 @@ class SettingsWindow(QtWidgets.QMainWindow):
             control.itemSelectionChanged.connect(lambda f=fid,c=control,k=key:self.send_selection(f,c,page_key=k))
             control.itemChanged.connect(lambda item,f=fid,c=control,k=key:self.mutate(f,{'row':c.row(item),'checked':item.checkState()==QtCore.Qt.Checked},page_key=k,source=c))
         else:control=label('此设置类型暂不支持。')
+        if self._page_data.get('commitControl') and isinstance(control,QtWidgets.QLineEdit):
+            control.textEdited.connect(lambda _:self.update_save_mode(self._page_data))
+        if kind=='preview' and key=='fences:wallpaper' and self._page_data.get('commitControl'):
+            control.canvas.setProperty('thumbnail',True);control.canvas.set_scale(0)
+            control.canvas.setToolTip('点击放大或收起预览')
+            control.status.setVisible(control.canvas.image.isNull())
         if container is None:container=control
         control.setObjectName(field.get('name') or 'field_'+str(fid));control.setEnabled(field.get('enabled',True) and (key,fid) not in self._pending_actions);control.setAccessibleName(name);control.setAccessibleDescription(field.get('help',''))
         self.help.install(control,field.get('help') or name)
         if isinstance(control,PathView):self.help.install(control.path,control.full_path)
+        if self.preview_field(field):
+            notify=lambda *_,k=key,f=field,c=control:self.request_appearance_preview(k,f,c)
+            if isinstance(control,SettingSlider):
+                control.sliderPressed.connect(notify);control.sliderMoved.connect(notify);control.committed.connect(notify)
+            elif isinstance(control,QtWidgets.QComboBox):control.activated[int].connect(notify)
+            elif isinstance(control,QtWidgets.QLineEdit):control.textEdited.connect(notify)
+            elif field['kind'] in ('boolean','toggle') and isinstance(control,QtWidgets.QAbstractButton):control.clicked.connect(notify)
         entry.update(control=control,container=container,row=container)
         return entry
 
@@ -609,7 +817,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
         raw=page_data if page_data is not None else {'fields':fields}
         self._normalized=normalize_page(raw,module,page,self._render_serial)
         widget=QtWidgets.QWidget(self.scroll.viewport());widget.setObjectName('pageCanvas');widget.setMaximumWidth(900);widget.setMinimumWidth(0);widget.resize(min(900,self.scroll.viewport().width()),self.scroll.viewport().height())
-        layout=QtWidgets.QVBoxLayout(widget);layout.setContentsMargins(0,0,0,0);layout.setSpacing(16)
+        layout=QtWidgets.QVBoxLayout(widget);layout.setContentsMargins(0,0,0,0);layout.setSpacing(15 if raw.get('commitControl') else 18)
         self.fields={};self.groups=[];self._rendered_rows=[]
         self.clear_page_actions()
         profile_pair=None
@@ -618,15 +826,60 @@ class SettingsWindow(QtWidgets.QMainWindow):
             entry=self._create_control(field,widget);self.fields[field['id']]=entry
             if field.get('_absorbed'):entry['container'].hide()
         for spec in self._normalized['groups']:
-            group=SettingsGroup(spec.get('title',''),spec.get('columns',1))
+            group=SettingsGroup(spec.get('title',''),spec.get('columns',1));group.setProperty('compactColumns',bool(raw.get('commitControl')))
+            if self._normalized['layout']=='window-effects':
+                group.setSizePolicy(QtWidgets.QSizePolicy.Preferred,QtWidgets.QSizePolicy.Maximum)
+                group.set_unframed()
+                if spec['key']=='motion':group.surface.setObjectName('windowMotionSurface')
+            if raw.get('commitControl'):group.setSizePolicy(QtWidgets.QSizePolicy.Preferred,QtWidgets.QSizePolicy.Maximum)
             if 'profileColumn' in spec and profile_pair is None:
                 profile_pair=ProfileColumns();layout.addWidget(profile_pair)
             for field in spec.get('sourceHeadings',[]):
                 entry=self.fields[field['id']];entry['container'].deleteLater();entry.update(control=group.title,container=group.title,row=group)
                 entry['header']=group.title if spec['key'].startswith('@legacy:') else None
             for row in (item for source_row in spec['rows'] for item in presentation_rows(source_row)):
+                if raw.get('commitControl'):
+                    row=dict(row)
+                    row['fields']=[f for f in row['fields'] if f.get('name')!=raw['commitControl']]
+                    if not row['fields']:continue
                 entries=[self.fields[f['id']] for f in row['fields']];controls=[e['container'] for e in entries]
-                if row.get('entity'):
+                guide=next((e for e in entries if e['field']['_ui'].get('component')=='guide-topic'),None)
+                if guide and guide['field']['kind']=='note':
+                    body=QtWidgets.QWidget();box=QtWidgets.QVBoxLayout(body)
+                    box.setContentsMargins(20,0,8,4);box.setSpacing(4)
+                    box.addWidget(guide['container'])
+                    if len(entries)>1:
+                        links=ActionRow();links.flow.setContentsMargins(0,0,0,0)
+                        for e in entries:
+                            if e is not guide:
+                                e['control'].setProperty('quietAction',True);links.add_action(e['control'])
+                        box.addWidget(links)
+                    view=GuideTopic(guide['field']['label'],guide['field'].get('help',''),body)
+                    view.setObjectName(guide['field']['name']+'Section')
+                    view.button.setToolTip(guide['field'].get('help',''))
+                    if guide['field']['name']=='guideFiles':view.set_expanded(True)
+                elif row.get('effectPart')=='duration':
+                    duration,reset=entries
+                    line=QtWidgets.QWidget()
+                    box=QtWidgets.QHBoxLayout(line);box.setContentsMargins(0,0,0,0);box.setSpacing(8)
+                    box.addWidget(duration['container'],1)
+                    reset['control'].setProperty('quietAction',True)
+                    reset['control'].setText('恢复默认')
+                    box.addWidget(reset['control'])
+                    view=SettingRow(duration['field']['label'],line);duration['label']=view.title
+                elif row.get('effectPart')=='backend':
+                    details=QtWidgets.QWidget();box=QtWidgets.QVBoxLayout(details)
+                    box.setContentsMargins(20,2,0,4);box.setSpacing(6)
+                    actions=ActionRow();actions.flow.setContentsMargins(0,0,0,0)
+                    for entry in entries:
+                        if entry['field']['kind']=='action':
+                            entry['control'].setProperty('quietAction',True)
+                            actions.add_action(entry['control'])
+                        else:box.addWidget(entry['container'])
+                    box.addWidget(actions)
+                    view=DisclosureRow('图形后端与兼容性',details)
+                    view.setObjectName('windowBackendDetails')
+                elif row.get('entity'):
                     title=next((str(e['field'].get('value','')) for e in entries if e['field']['kind']=='heading'),'扩展')
                     toggle=next((e['control'] for e in entries if e['field']['kind']=='boolean'),None)
                     details=QtWidgets.QWidget();box=QtWidgets.QVBoxLayout(details);box.setContentsMargins(0,0,0,0);box.setSpacing(8)
@@ -648,7 +901,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
                             if f['_role']=='detail' and f['_ui'].get('collapsible'):
                                 disclosure=DisclosureRow(f.get('label') or '静态回退图片',e['container']);box.addWidget(disclosure);e['disclosure']=disclosure
                             else:box.addWidget(e['container'])
-                    box.addStretch();view=WallpaperFileRow(preview,files)
+                    box.setAlignment(QtCore.Qt.AlignVCenter);view=WallpaperFileRow(preview,files)
                 elif row['actions']:
                     view=ActionRow()
                     for e in entries:view.add_action(e['control'])
@@ -668,7 +921,9 @@ class SettingsWindow(QtWidgets.QMainWindow):
                     e['label']=view.title
                     for attached in row['attachments']:
                         entry=self.fields[attached['id']];entry['container'].deleteLater();presenter=view.title if attached['_role']=='label' else view.help;entry.update(control=presenter,container=presenter,row=view)
-                sticky=pinned_page_row(row,spec.get('title',''))
+                if raw.get('commitControl') and isinstance(view,SettingRow):
+                    view.layout().setContentsMargins(10,5,10,5)
+                sticky=not row.get('effectPart') and not raw.get('commitControl') and pinned_page_row(row,spec.get('title',''))
                 if 'profileColumn' in spec and isinstance(view.layout(),QtWidgets.QVBoxLayout):view.layout().addStretch(1)
                 owner=pinned if sticky else group;owner.add_row(view)
                 if 'profileColumn' in spec:profile_pair.add_profile_row(row['profileSlot'],spec['profileColumn'],view)
@@ -688,6 +943,8 @@ class SettingsWindow(QtWidgets.QMainWindow):
                 entry=self.fields[field['id']];entry['container'].deleteLater();entry.update(control=widget,container=widget,row=widget)
         for entry in self.fields.values():
             if entry['container'].parentWidget() is None:entry['container'].setParent(widget)
+            if raw.get('commitControl') and entry['field'].get('name')==raw['commitControl']:
+                entry['container'].hide();entry['row']=entry['control']
         self.no_results=QtWidgets.QWidget();empty=QtWidgets.QHBoxLayout(self.no_results);empty.setContentsMargins(0,0,0,0);empty.addWidget(label('未找到相关设置'),1);clear=ActionButton('清除搜索');clear.clicked.connect(self.search.clear);empty.addWidget(clear);layout.addWidget(self.no_results);self.no_results.hide()
         layout.addStretch();self.set_content(widget);self._rebuilding=False
         self.page_actions.setVisible(bool(pinned.rows))
@@ -713,6 +970,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
 
     @staticmethod
     def number_text(value,field):
+        if field.get('name')=='liquidWindowMagicDuration' and value==0:return '系统默认'
         labels=field.get('valueLabels',[])
         if labels and 0<=int(value)<len(labels):return labels[int(value)]
         return ('%.*f'%(int(field.get('decimals',0)),value))+field.get('suffix','')
@@ -863,20 +1121,32 @@ class SettingsWindow(QtWidgets.QMainWindow):
             fields=[self.fields[f['id']]['field'] for f in spec['fields']+spec['attachments']]
             primaries=[self.fields[f['id']]['field'] for f in spec['fields'] if field_visible(self.fields[f['id']]['field'],values)]
             available=[f for f in fields if field_visible(f,values)] if primaries else []
-            group_match=bool(query and query in group.title.text().casefold())
+            backend_details=spec.get('effectPart')=='backend'
+            group_match=bool(query and (query in group.title.text().casefold() or backend_details and query in view.caption.casefold()))
             match=bool(available) and (record.get('pinned') or not query or group_match or any(query in searchable_text(f) for f in available))
+            if spec.get('effectPart')=='feedback' and fields[0].get('value','').strip() in ('','更改后立即生效并保存。'):
+                match=False
+            if self.current=='ai:general' and self._page_data.get('commitControl')=='applyBackendSettings' and len(fields)==1 and fields[0].get('name')=='settingsNote':
+                note=fields[0].get('value','')
+                if (note.startswith('外观与日常选项会即时保存') or note in ('外观与日常设置已即时应用并保存。','连接设置已应用。',self._page_data.get('draftIssue',''))):
+                    match=False
             view.setVisible(match);shown[group]|=match
             for f in spec['fields']:
                 entry=self.fields[f['id']];visible=field_visible(entry['field'],values)
+                if spec.get('effectPart')=='duration' and f.get('name')=='liquidWindowMagicReset':
+                    visible &= fields[0].get('value',0)!=0
                 if spec['actions'] and not record.get('pinned'):visible &= not query or group_match or query in searchable_text(entry['field'])
                 # Plugin headings/status are represented by their row widgets.
                 if entry.get('disclosure'):
                     entry['disclosure'].setVisible(visible);entry['disclosure'].search_expansion(bool(query and query in searchable_text(entry['field'])),bool(query))
                 elif not spec.get('entity') or entry['field']['_role']=='detail' or entry['field']['kind']=='boolean':entry['container'].setVisible(visible)
-            if hasattr(view,'search_expansion'):view.search_expansion(bool(query and any(query in searchable_text(f) for f in available if f['_role']=='detail')),bool(query))
+            if hasattr(view,'search_expansion'):view.search_expansion(bool(query and ((backend_details or any(f['_ui'].get('component')=='guide-topic' for f in available)) and match or any(query in searchable_text(f) for f in available if f['_role']=='detail'))),bool(query))
             action_containers={self.fields[f['id']].get('action_container') for f in spec['fields']}-{None}
             for container in action_containers:container.setVisible(any(not self.fields[f['id']]['control'].isHidden() for f in spec['fields'] if self.fields[f['id']].get('action_container') is container))
-        for group,visible in shown.items():group.setVisible(visible);group.refresh_rows(self.current=='peony:general',min(900,self.scroll.viewport().width()))
+        if self._page_data.get('commitControl'):
+            for row in self.scroll.findChildren(WallpaperFileRow):
+                row.compact_height()
+        for group,visible in shown.items():group.setVisible(visible);group.refresh_rows(self.current=='peony:general' or bool(self._page_data.get('commitControl')),min(900,self.scroll.viewport().width()))
         for pair in self.scroll.findChildren(ProfileColumns):pair.schedule()
         self.page_actions.setVisible(any(record.get('pinned') and not record['widget'].isHidden() for record in self._rendered_rows))
         if hasattr(self,'no_results'):self.no_results.setVisible(bool(query) and not any(not record.get('pinned') and not record['widget'].isHidden() for record in self._rendered_rows))
@@ -963,8 +1233,7 @@ def main():
     bus=QtDBus.QDBusConnection.sessionBus()
     if not bus.registerService('org.kylin.Lqui.Settings'):
         interface=QtDBus.QDBusInterface('org.kylin.Lqui.Settings','/Settings','org.kylin.Lqui.Settings',bus);interface.call('Open',page);return 0
-    window=SettingsWindow();adaptor=Adaptor(window);bus.registerObject('/Settings',window,QtDBus.QDBusConnection.ExportAdaptors)
-    window.open_page(page)
+    window=SettingsWindow(initial_page=page);adaptor=Adaptor(window);bus.registerObject('/Settings',window,QtDBus.QDBusConnection.ExportAdaptors)
     return app.exec_()
 
 if __name__=='__main__':sys.exit(main())

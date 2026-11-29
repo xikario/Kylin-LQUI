@@ -108,6 +108,7 @@ signals:
     void liquidGlassReady();
     // Maximized/fullscreen windows hide the desktop: animations and polling pause.
     void desktopCoveredChanged(bool covered);
+    void calendarVisibilityChanged();
     // Glass readability preset changed: every cached glass surface rebuilds once.
     void glassFinishChanged();
     void reduceMotionChanged(bool reduce);
@@ -174,6 +175,7 @@ public slots:
     Q_SCRIPTABLE QString frameworkModuleStates() const;
     Q_SCRIPTABLE QString smartSpaceAnimationStatus() const;
     Q_SCRIPTABLE void refreshAll();
+    Q_SCRIPTABLE QByteArray resourceBarBackdrop(int x,int y,int w,int h,int scale) const;
     Q_SCRIPTABLE bool setVideoWallpaper(const QString &path);
     Q_SCRIPTABLE void disableVideoWallpaper();
     Q_SCRIPTABLE bool startVideoWallpaperTrial(const QString &path);
@@ -213,8 +215,6 @@ private:
     QWidget *createWallpaperSettingsPage(QWidget *parent);
     QWidget *createGridSettingsPage(QWidget *parent);
     QWidget *createIconSettingsPage(QWidget *parent);
-    QString settingsHelpHtml() const;
-    QString settingsAboutHtml() const;
     void openFileManager();
     void openTerminal();
     void openSystemWallpaper();

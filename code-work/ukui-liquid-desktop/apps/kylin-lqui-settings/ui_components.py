@@ -1,8 +1,139 @@
 """Native compact settings rows. This module never reads/writes module settings."""
 import base64
+import html
 from PyQt5 import QtCore, QtGui, QtWidgets
 from design import FlowLayout
 from ui_tokens import COLORS, PREVIEW_BYTES, PREVIEW_PIXELS
+
+
+class ComboOptionDelegate(QtWidgets.QStyledItemDelegate):
+    """The stored choice keeps its check while the pointer explores the list."""
+    def __init__(self, combo):
+        super().__init__(combo)
+        self.combo = combo
+
+    def sizeHint(self, option, index):
+        hint = super().sizeHint(option, index)
+        return QtCore.QSize(hint.width()+36, max(32, option.fontMetrics.height()+12))
+
+    def paint(self, painter, option, index):
+        painter.save()
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        rtl = option.direction == QtCore.Qt.RightToLeft
+        area = option.rect.adjusted(3, 1, -3, -1)
+        chosen = index.row() == self.combo.currentIndex()
+        enabled = bool(index.flags() & QtCore.Qt.ItemIsEnabled)
+        highlighted = bool(option.state & (QtWidgets.QStyle.State_Selected | QtWidgets.QStyle.State_MouseOver))
+        if enabled and (chosen or highlighted):
+            painter.setPen(QtCore.Qt.NoPen)
+            painter.setBrush(QtGui.QColor(COLORS['selected'] if chosen else COLORS['hover']))
+            painter.drawRoundedRect(area, 5, 5)
+        ink = QtGui.QColor(COLORS['disabledText'] if not enabled else COLORS['selectedText'] if chosen else COLORS['text'])
+        if chosen:
+            x = area.right()-16 if rtl else area.left()+16
+            y = area.center().y()
+            check = QtGui.QPainterPath(QtCore.QPointF(x-4, y))
+            check.lineTo(x-1, y+3)
+            check.lineTo(x+5, y-4)
+            painter.setPen(QtGui.QPen(ink, 1.7, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+            painter.setBrush(QtCore.Qt.NoBrush)
+            painter.drawPath(check)
+        text_area = area.adjusted(10 if rtl else 31, 0, -31 if rtl else -10, 0)
+        decoration = index.data(QtCore.Qt.DecorationRole)
+        if isinstance(decoration, (QtGui.QIcon,QtGui.QColor,QtGui.QPixmap)):
+            side=min(16,area.height()-4)
+            icon_rect=QtCore.QRect(text_area.right()-side+1 if rtl else text_area.left(),0,side,side)
+            icon_rect.moveCenter(QtCore.QPoint(icon_rect.center().x(),area.center().y()))
+            if isinstance(decoration,QtGui.QColor):
+                painter.setPen(QtCore.Qt.NoPen);painter.setBrush(decoration);painter.drawEllipse(icon_rect.adjusted(2,2,-2,-2))
+            else:
+                QtGui.QIcon(decoration).paint(painter,icon_rect,QtCore.Qt.AlignCenter,QtGui.QIcon.Normal if enabled else QtGui.QIcon.Disabled)
+            text_area.adjust(0 if rtl else side+6,0,-side-6 if rtl else 0,0)
+        painter.setFont(option.font)
+        painter.setPen(ink)
+        text = option.fontMetrics.elidedText(str(index.data() or ''), QtCore.Qt.ElideRight, max(0,text_area.width()))
+        painter.drawText(text_area, QtCore.Qt.AlignVCenter | (QtCore.Qt.AlignRight if rtl else QtCore.Qt.AlignLeft), text)
+        painter.restore()
+
+
+class DownwardCombo(QtWidgets.QComboBox):
+    """Keep the popup below the control, including on high-DPI secondary screens."""
+    def __init__(self):
+        super().__init__()
+        self.setStyleSheet('QComboBox {combobox-popup: 0;}')
+        view=QtWidgets.QListView()
+        view.setAutoScroll(False)
+        view.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+        view.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        view.setObjectName('settingsComboList')
+        view.setMouseTracking(True)
+        view.setUniformItemSizes(True)
+        self.setView(view)
+        popup=view.window()
+        popup.setWindowFlag(QtCore.Qt.NoDropShadowWindowHint, True)
+        # UKUI's style also publishes its own KWindowShadow tiles on this frame.
+        # Use Qt's built-in frame style here; the list keeps our delegate and colours.
+        frame_style=QtWidgets.QStyleFactory.create('Fusion')
+        if frame_style is not None:
+            frame_style.setParent(popup)
+            popup.setStyle(frame_style)
+        self.setItemDelegate(ComboOptionDelegate(self))
+        self.setMaxVisibleItems(9)
+
+    def showPopup(self):
+        if not self.count():
+            return
+        anchor=self.mapToGlobal(QtCore.QPoint(0,self.height()))
+        screen=QtWidgets.QApplication.screenAt(self.mapToGlobal(self.rect().center()))
+        if screen is None:
+            return
+        area=screen.availableGeometry()
+        row=max(24,self.view().sizeHintForRow(0))
+        room=area.bottom()+1-anchor.y()
+        if room<row+4:
+            parent=self.parentWidget()
+            while parent and not isinstance(parent,QtWidgets.QScrollArea):
+                parent=parent.parentWidget()
+            if parent:
+                bar=parent.verticalScrollBar()
+                bar.setValue(bar.value()+row+4-room)
+                anchor=self.mapToGlobal(QtCore.QPoint(0,self.height()))
+                room=area.bottom()+1-anchor.y()
+        if room<=0:
+            return
+        super().showPopup()
+        self._position_open_list()
+        if self.currentIndex()>=0:
+            self.view().scrollTo(self.model().index(self.currentIndex(),self.modelColumn(),self.rootModelIndex()),
+                                 QtWidgets.QAbstractItemView.EnsureVisible)
+
+    def _position_open_list(self):
+        view=self.view()
+        if not view.isVisible():
+            return
+        popup=view.window()
+        screen=QtWidgets.QApplication.screenAt(self.mapToGlobal(self.rect().center()))
+        if screen is None or popup is self.window():
+            return
+        area=screen.availableGeometry()
+        anchor=self.mapToGlobal(QtCore.QPoint(0,self.height()))
+        room=area.bottom()+1-anchor.y()
+        if room<=0:
+            self.hidePopup()
+            return
+        width=min(self.width(),area.width())
+        chrome=max(4,popup.height()-view.viewport().height())
+        height=min(room,max(24,view.sizeHintForRow(0))*min(self.count(),self.maxVisibleItems())+chrome)
+        popup.setMinimumSize(0,0)
+        popup.setGeometry(max(area.left(),min(anchor.x(),area.right()-width+1)),anchor.y(),width,height)
+
+    def moveEvent(self,event):
+        super().moveEvent(event)
+        self._position_open_list()
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        self._position_open_list()
 
 
 class WrappingLabel(QtWidgets.QLabel):
@@ -137,7 +268,7 @@ class SettingsGroup(QtWidgets.QWidget):
         # Default 1040px window stays single-column. Wider canvases may use
         # two columns only when captions still fit at the actual font size.
         width=min(self.width(),available) if available is not None else self.width()
-        columns=2 if allow_columns and self.requested_columns==2 and width>=820 else 1
+        columns=2 if allow_columns and self.requested_columns==2 and width>=(615 if self.property("compactColumns") else 820) else 1
         if columns==2:
             available=self.width()//2-90
             if any(getattr(r,'title',None) and r.title.fontMetrics().horizontalAdvance(r.title.text())>available*1.6 for r in visible):columns=1
@@ -250,6 +381,35 @@ class DisclosureRow(QtWidgets.QWidget):
             before=self._search_previous;self._search_previous=None;self.set_expanded(before)
 
 
+class GuideSteps(QtWidgets.QLabel):
+    def __init__(self,text):
+        super().__init__()
+        self.setTextFormat(QtCore.Qt.RichText);self.setWordWrap(True);self.setMinimumWidth(0)
+        self.setText(text)
+
+    def setText(self,text):
+        rows=[]
+        for line in str(text).splitlines():
+            lead,separator,body=line.partition('　')
+            value=('<b>'+html.escape(lead)+'</b>&nbsp; '+html.escape(body)) if separator else html.escape(line)
+            rows.append('<p style="margin:3px 0 7px 0">'+value+'</p>')
+        super().setText(''.join(rows))
+
+
+class GuideTopic(DisclosureRow):
+    def __init__(self,title,summary,content):
+        super().__init__(title,content)
+        box=self.layout();box.removeWidget(self.button)
+        head=QtWidgets.QHBoxLayout();head.setSpacing(12);head.addWidget(self.button)
+        self.summary=label(summary,True);self.summary.setAlignment(QtCore.Qt.AlignRight|QtCore.Qt.AlignVCenter)
+        head.addWidget(self.summary,1);box.insertLayout(0,head)
+        self.button.setAccessibleDescription(summary+'。按 Enter 或空格展开。')
+        self.button.setStyleSheet('QToolButton{font-weight:600;border:0;background:transparent;text-align:left;padding:0;}')
+
+    def reflow(self,available):
+        self.summary.setVisible(available>=480)
+
+
 class PreviewCanvas(QtWidgets.QWidget):
     def __init__(self):
         super().__init__();self.image=QtGui.QImage();self.scale=0.0;self.setMinimumWidth(0);self.setFixedHeight(160)
@@ -258,9 +418,20 @@ class PreviewCanvas(QtWidgets.QWidget):
         (0 = unknown). Known: drawn 1:1 on device pixels (true on-screen size),
         only ever shrinking, in a box fitted to it; never enlarged."""
         self.scale=float(scale) if isinstance(scale,(int,float)) and 0<scale<=1 else 0.0
-        if self.scale and not self.image.isNull():self.setFixedHeight(min(260,round(self.true_size().height())+16))
+        if self.property("thumbnail"):self.setFixedHeight(150 if self.property("expanded") else 68)
+        elif self.scale and not self.image.isNull():self.setFixedHeight(min(260,round(self.true_size().height())+16))
         else:self.setFixedHeight(160)
         self.update()
+    def mouseReleaseEvent(self,event):
+        if self.property("thumbnail") and event.button()==QtCore.Qt.LeftButton:
+            self.setProperty("expanded",not self.property("expanded"))
+            self.parentWidget().setFixedWidth(246 if self.property("expanded") else 120)
+            self.set_scale(self.scale)
+            row=self.parentWidget().parentWidget()
+            if hasattr(row,"compact_height"):row.compact_height()
+            return
+        super().mouseReleaseEvent(event)
+
     def true_size(self):
         factor=self.scale*max(1.0,self.devicePixelRatioF())
         return QtCore.QSizeF(self.image.width()/factor,self.image.height()/factor)
@@ -304,7 +475,7 @@ class WallpaperPreview(QtWidgets.QWidget):
             self._error=error
         self.canvas.set_scale(scale)
         self.status.setText(self._error or status or ('真实静态预览' if not self.canvas.image.isNull() else '尚未提供预览'))
-        self.status.setVisible(bool(self.status.text()))
+        self.status.setVisible(bool(self.status.text()) and (not self.canvas.property("thumbnail") or not self.canvas.image or self.canvas.image.isNull() or bool(self._error)))
 
 
 class PathView(QtWidgets.QWidget):
@@ -323,9 +494,23 @@ class WallpaperFileRow(QtWidgets.QWidget):
     def __init__(self,preview,files):
         super().__init__();self.preview=preview;self.files=files;self.line=QtWidgets.QBoxLayout(QtWidgets.QBoxLayout.LeftToRight,self)
         self.line.setContentsMargins(12,8,12,8);self.line.setSpacing(12);self.line.addWidget(preview);self.line.addWidget(files,1)
+    def compact_height(self):
+        if not self.preview.canvas.property("thumbnail"):return
+        self.files.layout().invalidate()
+        content_width=max(100,self.files.width())
+        text_height=self.files.layout().heightForWidth(content_width)
+        height=max(self.preview.canvas.height(),self.files.sizeHint().height(),text_height)
+        if self.line.direction()==QtWidgets.QBoxLayout.TopToBottom:
+            height=self.preview.canvas.height()+max(self.files.sizeHint().height(),text_height)+12
+        self.setFixedHeight(height+16)
+
     def reflow(self,available):
         self.line.setDirection(QtWidgets.QBoxLayout.LeftToRight if available>=640 else QtWidgets.QBoxLayout.TopToBottom)
-        self.preview.setFixedWidth(min(260,max(120,available-24)))
+        if self.preview.canvas.property("thumbnail"):
+            self.line.setDirection(QtWidgets.QBoxLayout.LeftToRight if available>=410 else QtWidgets.QBoxLayout.TopToBottom)
+            self.preview.setFixedWidth(246 if self.preview.canvas.property("expanded") else 120)
+            self.compact_height()
+        else:self.preview.setFixedWidth(min(260,max(120,available-24)))
 
 
 class PluginRow(QtWidgets.QWidget):

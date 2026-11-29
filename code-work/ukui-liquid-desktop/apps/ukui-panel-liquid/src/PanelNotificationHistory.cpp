@@ -30,8 +30,9 @@ bool PanelNotificationHistory::Clear(){
     entries={};save();return true;
 }
 void PanelNotificationHistory::received(const QDBusMessage &message){
-    if(!qApp->property("liquidNotificationHistory").toBool())return;
     const auto args=message.arguments();if(args.size()<6)return;
+    emit notificationReceived(args[2].toString());
+    if(!qApp->property("liquidNotificationHistory").toBool())return;
     const QString id=args[0].toString().left(80),replace=args[1].toString().left(80);if(id.isEmpty())return;
     for(int i=entries.size()-1;i>=0;--i){const auto old=entries[i].toObject()["id"].toString();if(old==id||(!replace.isEmpty()&&replace!="0"&&old==replace))entries.removeAt(i);}
     entries.append(QJsonObject{{"id",id},{"app",args[2].toString().left(160)},{"title",args[4].toString().left(1024)},{"body",args[5].toString().left(8192)},{"time",QDateTime::currentMSecsSinceEpoch()}});

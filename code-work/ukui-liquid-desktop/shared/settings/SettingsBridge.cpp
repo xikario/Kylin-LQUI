@@ -189,6 +189,8 @@ QJsonObject Bridge::snapshot(const QString &page) {
                 previews.insert(w,new QPair<qint64,QString>(key,encoded),qMax(1,encoded.size()*2/1024+1));
             }
             field["value"]=encoded;field["previewStatus"]=status;
+            const auto bounds=w->property("settingsPreviewGeometry").toRect();
+            if(bounds.isValid())field["previewRect"]=QJsonArray{bounds.x(),bounds.y(),bounds.width(),bounds.height()};
         }
         else if(w->objectName()=="settingsPreview") {field["kind"]="preview";field["label"]="候选窗预览";QByteArray bytes;QBuffer buffer(&bytes);buffer.open(QIODevice::WriteOnly);QImage image=w->grab().toImage();const qreal dpr=qMax<qreal>(1,image.devicePixelRatio());const int nativeWidth=qMax(1,image.width());
             // Grabbed in device pixels; the settings app draws it 1:1 on device
@@ -233,6 +235,15 @@ QJsonObject Bridge::snapshot(const QString &page) {
         fields.append(field);
     }
     QJsonObject result{{"ok",true},{"module",module},{"page",page},{"fields",fields},{"dirty",dirty},{"modalActive",bool(QApplication::activeModalWidget())}};
+    if(root->property("settingsCommit").isValid()) {
+        result["commitControl"]=root->property("settingsCommit").toString();
+        bool applying=false;
+        for(auto *w:widgets) {
+            applying|=w->property("settingsApplyBusy").toBool();
+            if(!w->property("settingsIssue").toString().isEmpty()) result["draftIssue"]=w->property("settingsIssue").toString();
+        }
+        result["applying"]=applying;
+    }
     if(semantic){
         QJsonArray groups;
         for(const auto &v:root->property("settingsUiGroups").toList()){
@@ -248,6 +259,10 @@ QJsonObject Bridge::snapshot(const QString &page) {
 QString Bridge::Page(const QString &page){return json(snapshot(page));}
 QString Bridge::Discard(const QString &page){
     auto root=roots.value(page);
+    if(root && root->property("settingsCommit").isValid()) {
+        for(auto *w:root->findChildren<QWidget*>()) if(w->property("settingsApplyBusy").toBool()) return error("请等待应用操作完成。");
+        if(QApplication::activeModalWidget() || root->isVisible()) return error("请先完成当前操作。");
+    }
     if(root&&root->property("lquiDiscardOnLeave").toBool()&&!root->isVisible()&&!QApplication::activeModalWidget()) {
         roots.remove(page);delete root.data();
     }

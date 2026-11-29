@@ -49,9 +49,10 @@ public slots:
 class FakeStation:public QObject {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface","org.ukui.LiquidCli")
-public:QString chatPet;int petOpens=0;int calls=0,preferences=0,drops=0,captures=0,actionDrops=0;QRect anchor,settingsAnchor,dropAnchor,captureAnchor;QJsonObject payload;QString action;bool capturePopup=false;
+public:QString chatPet;int petOpens=0;int shownAt=0;int calls=0,preferences=0,drops=0,captures=0,actionDrops=0;QRect anchor,settingsAnchor,dropAnchor,captureAnchor;QJsonObject payload;QString action;bool capturePopup=false;
 public slots:
     Q_SCRIPTABLE void PetChatAt(const QString &id,int x,int y,int w,int h){++petOpens;chatPet=id;anchor=QRect(x,y,w,h);}
+    Q_SCRIPTABLE void ShowAt(int x,int y,int w,int h){++shownAt;anchor=QRect(x,y,w,h);}
     Q_SCRIPTABLE void ToggleAt(int x,int y,int w,int h){++calls;anchor=QRect(x,y,w,h);}
     Q_SCRIPTABLE void PreferencesAt(int x,int y,int w,int h){++preferences;settingsAnchor=QRect(x,y,w,h);}
     Q_SCRIPTABLE void CaptureAt(int x,int y,int w,int h){++captures;captureAnchor=QRect(x,y,w,h);capturePopup=QApplication::activePopupWidget()!=nullptr;}
@@ -560,6 +561,12 @@ private slots:
         QTest::mouseRelease(orb,Qt::LeftButton);
         QTRY_COMPARE(fake.petOpens,1);QTest::qWait(QApplication::doubleClickInterval()+80);
         QCOMPARE(pet.toggles,2);QCOMPARE(fake.calls,normalCalls);QCOMPARE(fake.chatPet,QString("gemini"));
+        QContextMenuEvent petMenuEvent(QContextMenuEvent::Mouse,orb->rect().center(),orb->mapToGlobal(orb->rect().center()));
+        QApplication::sendEvent(orb,&petMenuEvent);
+        auto *petMenu=qobject_cast<QMenu*>(QApplication::activePopupWidget());QVERIFY(petMenu);
+        auto *openChat=petMenu->findChild<QAction*>("aiStationOpenChat");QVERIFY(openChat);
+        QCOMPARE(openChat->text(),QString("和Gemini 星空猫聊天"));petMenu->close();openChat->trigger();
+        QTRY_COMPARE(fake.shownAt,1);QCOMPARE(fake.calls,normalCalls);
         const int beforePetDrop=fake.actionDrops;
         dropMenu=dropAndMenu(mime);QVERIFY(dropMenu);dropMenu->findChild<QAction*>("aiStationDrop_translate")->trigger();
         QTRY_COMPARE(fake.actionDrops,beforePetDrop+1);QCOMPARE(fake.payload.value("character").toString(),QString("gemini"));

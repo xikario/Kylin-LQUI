@@ -87,13 +87,14 @@ struct Snapshot {
     bool casting=false;
     QString castingApp;
     bool castingLite=true;
+    QStringList castingProcesses;
     Motion motion=Motion::System;
     bool systemReduce=false;
     bool gpu=true;
     bool pointerLight=true;
     bool operator==(const Snapshot &o) const {
         return level==o.level&&userLevel==o.userLevel&&tripped==o.tripped&&tripReason==o.tripReason
-            &&casting==o.casting&&castingApp==o.castingApp&&castingLite==o.castingLite&&motion==o.motion&&systemReduce==o.systemReduce&&gpu==o.gpu&&pointerLight==o.pointerLight;
+            &&casting==o.casting&&castingApp==o.castingApp&&castingLite==o.castingLite&&castingProcesses==o.castingProcesses&&motion==o.motion&&systemReduce==o.systemReduce&&gpu==o.gpu&&pointerLight==o.pointerLight;
     }
 };
 
@@ -155,6 +156,7 @@ inline Snapshot load(){
     Snapshot result;
     QSettings global(globalPath(),QSettings::IniFormat);
     result.userLevel=parseLevel(global.value(QStringLiteral("effects/level"),QStringLiteral("full")).toString());
+    result.castingProcesses=global.value(QStringLiteral("effects/castingApps"),QStringList{"ExceedShare"}).toStringList();
     result.castingLite=global.value(QStringLiteral("effects/castingLite"),true).toBool();
     const QJsonObject health=readHealth();
     result.tripped=health.value(QStringLiteral("tripped")).toBool();

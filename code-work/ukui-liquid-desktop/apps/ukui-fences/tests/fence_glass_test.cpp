@@ -50,6 +50,7 @@ static QImage wallpaper(QSize logical, qreal dpr)
     return image;
 }
 
+#include "optional_desktop_test.h"
 #include "selection_drag_test.h"
 #include "file_interaction_test.h"
 #include "fence_features_test.h"
@@ -66,6 +67,7 @@ static QImage wallpaper(QSize logical, qreal dpr)
 #include "trash_benchmark_test.h"
 #include "folder_drop_undo_test.h"
 #include "fence_reorder_test.h"
+#include "fence_view_test.h"
 #include "icon_damage_test.h"
 #include "desktop_placement_test.h"
 #include "review_async_test.h"
@@ -118,6 +120,9 @@ int main(int argc, char **argv)
     LiquidPopup::install(app);
     app.setOrganizationName("kylin");
     app.setApplicationName("ukui-fences");
+    if (app.arguments().contains("--optional-desktop-only"))return optionalDesktopTest();
+    if (app.arguments().contains("--fence-view-only"))
+        return fenceViewTest(isolated.path());
     if(app.arguments().contains("--persistence-only")) {
         QElapsedTimer commandTimer;commandTimer.start();
         check(FileClipboard::runFileCommand("/bin/sleep",{"5"},50)==-2&&commandTimer.elapsed()<3000,"stalled file command has a bounded deadline");

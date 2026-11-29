@@ -26,6 +26,35 @@ class Review(unittest.TestCase):
     def fields(self,items,**extra):
         self.fixture.pages['ai:general']={'ok':True,'title':'合成回归','fields':items,**extra};self.open('ai:general')
     def writes(self):return [c for c in self.fixture.calls if c[1] in ('Set','Activate')]
+    def test_effects_page_orders_motion_before_backend_and_keeps_error_feedback(self):
+        controls=[('MagicLamp','boolean',True),('MagicDuration','number',0),('MagicReset','action',False),
+                  ('Maximize','boolean',True),('BackendInfo','note','当前后端：gl2'),
+                  ('BackendTrial','action',False),('BackendRestore','action',False),
+                  ('EffectsStatus','note','更改后立即生效并保存。')]
+        fields=[dict(name='liquidWindow'+name,id='runtime-'+name,kind=kind,value=value,
+                     label='试用 OpenGL' if name=='BackendTrial' else name,enabled=True)
+                for name,kind,value in controls]
+        fields[1].update(min=0,max=3000,step=50,suffix=' ms')
+        page={'ok':True,'fields':fields}
+        self.fixture.pages['panel:effects']=page
+        self.open('panel:effects')
+        self.assertEqual(self.window._normalized['layout'],'window-effects')
+        details=self.window.findChild(QtWidgets.QWidget,'windowBackendDetails')
+        self.assertFalse(details.content.isVisible())
+        self.assertFalse(self.window.fields['runtime-MagicReset']['control'].isVisible())
+        self.assertEqual(self.window.fields['runtime-MagicDuration']['readout'].text(),'系统默认')
+        self.window.search.setText('OpenGL')
+        self.assertTrue(details.content.isVisible())
+        self.window.search.clear()
+        self.assertFalse(details.content.isVisible())
+        page['fields'][1]['value']=200
+        page['fields'][-1]['value']='无法读取窗口动画状态。'
+        self.window.receive_page(copy.deepcopy(page))
+        self.assertTrue(self.window.fields['runtime-EffectsStatus']['control'].isVisible())
+        self.window.fields['runtime-MagicReset']['control'].click()
+        self.wait()
+        self.assertEqual(self.writes(),[('panel','Activate',['effects','runtime-MagicReset'])])
+
     def test_search_survives_navigation_and_filters_restored_page(self):
         self.window.search.setText('玻璃');self.open('fences:activity');self.assertEqual(self.window.search.text(),'')
         self.open('fences:appearance');self.assertEqual(self.window.search.text(),'玻璃')

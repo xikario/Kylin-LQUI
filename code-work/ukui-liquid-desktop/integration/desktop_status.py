@@ -38,15 +38,25 @@ def processes(catalog):
 
 def snapshot(source_root=None):
     catalog=json.loads((ROOT/'integration/components.json').read_text())
-    current=processes(catalog['components'])
+    current=None
     try:
         from gi.repository import Gio,GLib
         bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
-        def owner(name):
-            try:return bus.call_sync('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus','NameHasOwner',GLib.Variant('(s)',(name,)),None,Gio.DBusCallFlags.NO_AUTO_START,500,None).unpack()[0]
-            except GLib.Error:return None
+        reply=bus.call_sync('org.ukui.fences','/org/kylin/Lqui/ProcessResources','org.kylin.Lqui.ProcessResources','Processes',
+                            None,GLib.VariantType.new('(s)'),Gio.DBusCallFlags.NO_AUTO_START,2500,None)
+        records=json.loads(reply.unpack()[0])
+        if isinstance(records,list):current=records
+    except (ImportError,ValueError,TypeError,RuntimeError):pass
+    except Exception as error:
+        if error.__class__.__name__ not in ('Error','GError'):raise
+    if current is None:current=processes(catalog['components'])
+    try:
+        from gi.repository import Gio,GLib
+        bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
+        names=set(bus.call_sync('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus',
+                                'ListNames',None,None,Gio.DBusCallFlags.NO_AUTO_START,500,None).unpack()[0])
     except Exception:
-        owner=lambda name:None
+        names=None
     output=[]
     for component in catalog['components']:
         suffix=component.get('scriptSuffix')
@@ -57,7 +67,7 @@ def snapshot(source_root=None):
             processes=[{k:p[k] for k in ('pid','name','pssKiB','rssKiB','swapPssKiB')} for p in matches],
             pssKiB=sum(p['pssKiB'] for p in matches) if matches and all(p['pssKiB'] is not None for p in matches) else None,
             swapPssKiB=sum(p['swapPssKiB'] for p in matches) if matches and all(p['swapPssKiB'] is not None for p in matches) else None,
-            services={name:owner(name) for name in component.get('services',[])},
+            services={name:(name in names if names is not None else None) for name in component.get('services',[])},
             configuration=[{'path':str(Path(path).expanduser()),'exists':Path(path).expanduser().exists()} for path in component.get('configuration',[])])
         output.append(entry)
     return {'schemaVersion':1,'measuredAt':datetime.datetime.now().astimezone().isoformat(),'components':output,

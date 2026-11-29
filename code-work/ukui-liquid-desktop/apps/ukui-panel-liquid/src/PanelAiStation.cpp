@@ -1,3 +1,4 @@
+#include "ResourceHub.h"
 #include "PanelAiStation.h"
 #include "CalendarPlacement.h"
 #include "CalendarLauncher.h"
@@ -335,6 +336,8 @@ private:
     int frame=0;
 };
 class Orb final : public QAbstractButton, public QAbstractNativeEventFilter {
+    QFileSystemWatcher petWatch;QString watchedPetPath;
+    enum class Launch { Open, Toggle, Settings };
 public:
     explicit Orb(QWidget *parent):QAbstractButton(parent) {
         setObjectName("aiStationOrb");setAccessibleName("AI小站");setToolTip("AI小站 · 右键截图与设置");
@@ -356,6 +359,10 @@ public:
             if(role!=petId||!idleAllowed())return;
             if(!QApplication::activePopupWidget()&&QApplication::mouseButtons()==Qt::NoButton)beginGreeting(true);
         });
+        connect(&petWatch,&QFileSystemWatcher::fileChanged,this,[this]{refreshPet();});
+        connect(&petWatch,&QFileSystemWatcher::directoryChanged,this,[this]{
+            if(!petWatch.files().contains(PetEntry::path()))refreshPet();
+        });
         refreshPet();
         singleClick.setSingleShot(true);
         connect(&singleClick,&QTimer::timeout,this,[this]{
@@ -373,11 +380,20 @@ public:
         });
         connect(this,&QAbstractButton::clicked,this,[this]{
             refreshPet();
-            if(petId.isEmpty()){launch(false);return;}
+            if(petId.isEmpty()){launch(Launch::Toggle);return;}
             singleClick.start(QApplication::doubleClickInterval());
         });
     }
     void refreshPet() {
+        const auto path=PetEntry::path();
+        if(path!=watchedPetPath){
+            if(!petWatch.files().isEmpty())petWatch.removePaths(petWatch.files());
+            if(!petWatch.directories().isEmpty())petWatch.removePaths(petWatch.directories());
+            watchedPetPath=path;
+            const auto dir=QFileInfo(path).absolutePath();
+            if(QDir().mkpath(dir))petWatch.addPath(dir);
+        }
+        if(!petWatch.files().contains(path)&&QFileInfo::exists(path))petWatch.addPath(path);
         QSettings cfg(PetEntry::path(),QSettings::IniFormat);
         const QString next=PetEntry::activeCharacter(cfg);
         idleEnabled=cfg.value(PetEntry::idleMotionKey,false).toBool();
@@ -467,8 +483,10 @@ protected:
     }
     void contextMenuEvent(QContextMenuEvent *e) override {
         auto *m=new QMenu(this);m->setAttribute(Qt::WA_DeleteOnClose);
-        m->addAction("打开 AI小站",this,[this]{launch(false);});
-        m->addAction("AI小站设置…",this,[this]{launch(true);});
+        refreshPet();
+        const QString title=petId.isEmpty()?QStringLiteral("打开 AI小站"):QStringLiteral("和%1聊天").arg(PetEntry::label(petId));
+        m->addAction(title,this,[this]{launch(Launch::Open);})->setObjectName("aiStationOpenChat");
+        m->addAction(petId.isEmpty()?QStringLiteral("AI小站设置…"):QStringLiteral("任务栏 AI 助手设置…"),this,[this]{launch(Launch::Settings);});
         m->addSeparator();
         auto addCapture=[this,m](const QString &label,const QString &name,int delay){
             auto *action=m->addAction(label,m,[this,m,delay]{
@@ -673,14 +691,14 @@ private:
             else setToolTip("AI小站未能接收内容，请重新拖入");
         });
     }
-    void launch(bool settings) {
+    void launch(Launch action) {
         if(launching)return;
         const QRect anchor(mapToGlobal(QPoint()),this->size());
-        const auto method=settings?"PreferencesAt":"ToggleAt";
+        const auto method=action==Launch::Settings?"PreferencesAt":action==Launch::Open?"ShowAt":"ToggleAt";
         auto call=QDBusMessage::createMethodCall("org.ukui.LiquidCli","/Cli","org.ukui.LiquidCli",method);
         call.setArguments({anchor.x(),anchor.y(),anchor.width(),anchor.height()});
         launching=true;auto *watcher=new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call,1200),this);
-        connect(watcher,&QDBusPendingCallWatcher::finished,this,[this,settings,anchor](QDBusPendingCallWatcher *w){
+        connect(watcher,&QDBusPendingCallWatcher::finished,this,[this,action,anchor](QDBusPendingCallWatcher *w){
             const QDBusPendingReply<> reply=*w;w->deleteLater();
             if(reply.isError()) {
                 const auto name=reply.error().name();
@@ -688,7 +706,8 @@ private:
                     const QString path=launcher();
                     if(QFileInfo(path).isExecutable()) {
                         const QString a=QString("%1,%2,%3,%4").arg(anchor.x()).arg(anchor.y()).arg(anchor.width()).arg(anchor.height());
-                        QProcess::startDetached(path,settings?QStringList{"--settings","--anchor",a}:QStringList{"--show","--anchor",a});
+                        const QString flag=action==Launch::Settings?"--settings":action==Launch::Open?"--show":"--toggle";
+                        QProcess::startDetached(path,{flag,"--anchor",a});
                     }else setToolTip("尚未安装 AI小站");
                 }
                 // NoReply must not spawn another instance: the live UI may be busy.
@@ -761,8 +780,16 @@ public:
         labelWidth=normal.horizontalAdvance("TEMP");valueWidth=number.horizontalAdvance("150°C");
         thermalWidth=qMax(labelWidth+4+valueWidth,small.horizontalAdvance("PEAK 150°C"));
         numberWidth=normal.horizontalAdvance("9999");unitWidth=normal.horizontalAdvance("MB/s");
-        networkX=thermalWidth+17;setFixedWidth(networkX+11+numberWidth+3+unitWidth+16);
+        setChannels(true,true);
         setProperty("stationStyle","minimal");setMouseTracking(true);
+    }
+    void setChannels(bool temperature,bool bandwidth){
+        showHeat=temperature;showNet=bandwidth;
+        networkX=showHeat?thermalWidth+17:0;
+        setFixedWidth((showHeat?thermalWidth+17:0)+(showNet?11+numberWidth+3+unitWidth+16:0));
+        setVisible(showHeat||showNet);
+        setToolTip(showHeat&&showNet?"温度、峰值与上下行网速":showHeat?"当前温度与近 5 分钟峰值":"实时上下行网速");
+        update();
     }
     void setValues(const StationMetrics::Thermal &t,const StationMetrics::Rates &r) {
         const QStringList next{t.current>=0?QString::number(qRound(t.current))+"°C":"—",
@@ -774,11 +801,13 @@ protected:
     void paintEvent(QPaintEvent *) override {
         if(lines.size()!=4)return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
         const int top=(height()-28)/2;
+        if(showHeat){
         p.setFont(metricFont(11));p.setPen(QColor("#94a3b8"));p.drawText(QRect(0,top,labelWidth,15),Qt::AlignLeft|Qt::AlignVCenter,"TEMP");
         p.setFont(metricFont(11,true));p.setPen(QColor("#fcd34d"));p.drawText(QRect(labelWidth+4,top,valueWidth,15),Qt::AlignRight|Qt::AlignVCenter,lines[0]);
         p.setFont(metricFont(10));p.setPen(QColor("#64748b"));p.drawText(QRect(0,top+15,thermalWidth,13),Qt::AlignLeft|Qt::AlignVCenter,lines[1]);
-        p.setPen(QColor("#334155"));p.drawLine(thermalWidth+8,(height()-20)/2,thermalWidth+8,(height()+20)/2);
-        for(int i=0;i<2;++i) {
+        if(showNet){p.setPen(QColor("#334155"));p.drawLine(thermalWidth+8,(height()-20)/2,thermalWidth+8,(height()+20)/2);}
+        }
+        for(int i=0;showNet&&i<2;++i) {
             const QColor ink(i==0?"#22d3ee":"#94a3b8");const qreal cy=top+(i==0?7.5:21.5),cx=networkX+3,dir=i==0?1:-1;
             p.setPen(QPen(ink,1.15,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
             p.drawLine(QPointF(cx,cy-dir*3),QPointF(cx,cy+dir*3));
@@ -790,7 +819,7 @@ protected:
         }
         p.setPen(QColor("#334155"));p.drawLine(width()-8,(height()-20)/2,width()-8,(height()+20)/2);
     }
-private:QStringList lines;int labelWidth=0,valueWidth=0,thermalWidth=0,numberWidth=0,unitWidth=0,networkX=0;
+private:bool showHeat=true,showNet=true;QStringList lines;int labelWidth=0,valueWidth=0,thermalWidth=0,numberWidth=0,unitWidth=0,networkX=0;
 };
 class Cluster final : public QWidget {
 public:
@@ -801,7 +830,26 @@ public:
         layout->addWidget(date,0,Qt::AlignVCenter);date->show();layout->addSpacing(18);
         orb=new Orb(this);layout->addWidget(orb,0,Qt::AlignVCenter);
         readout->installEventFilter(this);date->installEventFilter(this);
-        clock.start();timer.setTimerType(Qt::CoarseTimer);timer.setInterval(2000);connect(&timer,&QTimer::timeout,this,[this]{sample();});
+        minute.setSingleShot(true);minute.setTimerType(Qt::PreciseTimer);
+        connect(&minute,&QTimer::timeout,this,[this]{refreshClock();});
+        connect(&ResourceHub::instance()->frames,&ResourceFrames::available,this,[this](const QJsonObject &v){
+            if(!isVisible()||readout->isHidden())return;
+            StationMetrics::Thermal heat;heat.current=v["temperature"].toDouble(-1);heat.peak=v["peak"].toDouble(-1);
+            heat.label=v["thermalLabel"].toString();
+            StationMetrics::Rates net;net.down=v["down"].toDouble(-1);net.up=v["up"].toDouble(-1);net.valid=net.down>=0&&net.up>=0;
+            readout->setValues(heat,net);++samples;
+        });
+    }
+    void syncChannels(){
+        auto enabled=[](const char *key){const auto v=qApp->property(key);return !v.isValid()||v.toBool();};
+        const bool heat=enabled("liquidDockTemperature"),net=enabled("liquidDockBandwidth");
+        readout->setChannels(heat,net);
+        ResourceHub::instance()->demand(this,isVisible()?((heat?ResourceHub::Thermal:0)|(net?ResourceHub::Network:0)):0);
+        updateGeometry();
+    }
+    void refreshClock(){
+        face->refresh();
+        if(isVisible())minute.start(int(60000-QDateTime::currentMSecsSinceEpoch()%60000));
     }
     void restoreCalendar() {
         face->restore();if(!calendar||!parentWidget()||!parentWidget()->layout())return;
@@ -815,8 +863,11 @@ public:
     }
     int samples=0;
 protected:
-    void showEvent(QShowEvent *) override {sample();timer.start();}
-    void hideEvent(QHideEvent *) override {timer.stop();}
+    void showEvent(QShowEvent *) override {
+        orb->refreshPet();
+        refreshClock();syncChannels();
+    }
+    void hideEvent(QHideEvent *) override {minute.stop();ResourceHub::instance()->demand(this,0);}
     void enterEvent(QEvent *event) override {update();QWidget::enterEvent(event);}
     void leaveEvent(QEvent *event) override {update();QWidget::leaveEvent(event);}
     bool eventFilter(QObject *,QEvent *event) override {if(event->type()==QEvent::Enter||event->type()==QEvent::Leave||event->type()==QEvent::MouseMove)update();return false;}
@@ -827,14 +878,8 @@ protected:
         p.setPen(QPen(hover?QColor("#475569"):QColor(51,65,85,180),1));p.drawRoundedRect(r,10,10);
     }
 private:
-    void sample() {
-        orb->refreshPet();
-        const qint64 ms=clock.elapsed();const auto net=metrics.network();const auto rates=metrics.updateNetwork(net,ms);
-        if(lastThermal<0||ms-lastThermal>=10000){thermal=metrics.temperature(ms);lastThermal=ms;}
-        readout->setValues(thermal,rates);face->refresh();++samples;
-    }
     QPointer<QWidget> calendar;Orb *orb=nullptr;MinimalClock *face=nullptr;
-    StationMetrics metrics;StationMetrics::Thermal thermal;Readout *readout;QTimer timer;QElapsedTimer clock;qint64 lastThermal=-1;
+    Readout *readout;QTimer minute;
 };
 class DesktopCorner final : public QAbstractButton {
 public:
@@ -1030,6 +1075,11 @@ void PanelAiStation::queueCalendarEdit(QWidget *calendar,const QString &id) {
     });
 }
 bool PanelAiStation::eventFilter(QObject *o,QEvent *e) {
+    if(o==qApp && e->type()==QEvent::DynamicPropertyChange){
+        const auto key=static_cast<QDynamicPropertyChangeEvent*>(e)->propertyName();
+        if(key=="liquidDockTemperature" || key=="liquidDockBandwidth")
+            for(auto w:widgets)if(w)static_cast<Cluster*>(w.data())->syncChannels();
+    }
     auto *calendar=qobject_cast<QWidget*>(o);
     if(calendar&&calendar->inherits("schedule_item")){
         if(e->type()==QEvent::Show||e->type()==QEvent::Polish||e->type()==QEvent::MouseButtonPress){

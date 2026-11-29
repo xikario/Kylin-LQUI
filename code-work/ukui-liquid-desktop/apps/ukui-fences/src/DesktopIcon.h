@@ -30,6 +30,8 @@ public:
     void setCut(bool cut);
     bool isCut() const { return m_cut; }
     void setVisualScale(qreal scale);
+    // 列表视图紧凑绘制：横向布局（小图标 + 单行省略文本），尺寸由 fence 指定
+    void setListMode(bool on);
 
     void setIconAppearance(IconVisualStyle style, IconSurface surface, const QColor &accent, qreal strength);
     IconVisualStyle visualStyle() const { return m_visualStyle; }
@@ -113,6 +115,7 @@ private:
     QPoint      m_widgetStart;
     bool        m_systemDragging = false;
     qreal       m_scale     = 1.0;
+    bool        m_listMode  = false;
     int         m_iconSize  = 48;
     int         m_cellW     = 80;
     int         m_cellH     = 104;

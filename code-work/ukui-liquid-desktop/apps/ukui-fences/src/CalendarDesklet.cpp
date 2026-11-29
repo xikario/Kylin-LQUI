@@ -210,14 +210,16 @@ CalendarDesklet::CalendarDesklet(DesktopCanvas *canvas):LiquidDesklet(canvas,"ca
         }
         rewatch();updateList();updateSummary();if(isVisible())update();
         if(!m_workPoll.isActive())refreshWorkStatus();
-        if(m_again){m_again=false;m_debounce.start();}
+        if(m_again){m_again=false;if(exposed())m_debounce.start();}
     });
     connect(m_reader,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){
         if(e!=QProcess::FailedToStart)return;
         m_timeout.stop();m_again=false;++m_readFailures;m_lastReadFailure.start();
         m_warning="无法启动日历读取程序";updateList();updateSummary();update();
     });
-    m_refreshTimer.setInterval(1000);connect(&m_refreshTimer,&QTimer::timeout,this,&CalendarDesklet::refreshIfNeeded);
+    connect(canvas,&DesktopCanvas::desktopCoveredChanged,this,[this]{syncVisibility();});
+    m_refreshTimer.setTimerType(Qt::CoarseTimer);
+    m_refreshTimer.setInterval(2000);connect(&m_refreshTimer,&QTimer::timeout,this,&CalendarDesklet::refreshIfNeeded);
     m_workPoll.setParent(this);m_workPoll.setObjectName("calendarWorkPoll");m_workPoll.setSingleShot(true);m_workPoll.setInterval(30000);
     connect(&m_workPoll,&QTimer::timeout,this,&CalendarDesklet::refreshWorkStatus);
     QSettings settings;
@@ -230,7 +232,7 @@ CalendarDesklet::CalendarDesklet(DesktopCanvas *canvas):LiquidDesklet(canvas,"ca
     const bool collapsed=settings.value("desklets/calendar/agendaCollapsed",true).toBool();
     m_expandedHeight=qBound(ExpandedHeight,(collapsed?settings.value("desklets/calendar/expandedHeight",ExpandedHeight).toInt():height()),700);
     m_agendaCollapsed=collapsed;setAgendaCollapsed(collapsed);
-    updateDateButtons();updateList();updateSummary();rewatch();arrangeControls();reload();
+    updateDateButtons();updateList();updateSummary();arrangeControls();
 }
 CalendarDesklet::~CalendarDesklet(){
     if(!m_agendaCollapsed)QSettings().setValue("desklets/calendar/expandedHeight",height());
@@ -240,6 +242,7 @@ CalendarDesklet::~CalendarDesklet(){
     }
 }
 void CalendarDesklet::rewatch(){
+    if(!exposed())return;
     auto paths=databaseFiles(m_database);
     paths.prepend(QFileInfo(m_database).absolutePath());
     const auto existing=m_watcher->files()+m_watcher->directories();
@@ -264,6 +267,7 @@ void CalendarDesklet::refreshIfNeeded(){
     reload();
 }
 void CalendarDesklet::reload(){
+    if(!exposed())return;
     if(m_reader->state()!=QProcess::NotRunning){m_again=true;return;}
     const auto revision=databaseRevision(m_database);
     if(revision!=m_requestedRevision)m_readFailures=0;
@@ -482,7 +486,7 @@ void CalendarDesklet::mergeWorkAgenda(){
     }
 }
 void CalendarDesklet::refreshWorkStatus(){
-    if(isVisible() && !m_workSlots.isEmpty() && !m_workRequest && !m_workPromptOpen)requestWork();
+    if(exposed() && !m_workSlots.isEmpty() && !m_workRequest && !m_workPromptOpen)requestWork();
 }
 void CalendarDesklet::requestWork(const QString &taskId,const QString &note){
     if(m_workRequest)return;
@@ -506,7 +510,7 @@ void CalendarDesklet::requestWork(const QString &taskId,const QString &note){
             notice->setAttribute(Qt::WA_DeleteOnClose);notice->open();
         }
         process->deleteLater();
-        if(isVisible())m_workPoll.start(submit&&!received?1000:30000);
+        if(exposed())m_workPoll.start(submit&&!received?1000:30000);
     };
     if(submit)connect(process,&QProcess::started,this,[process,note]{process->write(note.toUtf8());process->closeWriteChannel();});
     connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[finish](int code,QProcess::ExitStatus status){finish(code==0&&status==QProcess::NormalExit);});
@@ -526,7 +530,7 @@ void CalendarDesklet::toggleComplete(){
                                                 QLineEdit::Normal,"提交验收",&ok).trimmed();
         m_workPromptOpen=false;
         if(ok&&!note.isEmpty())requestWork(taskId,note);
-        else if(isVisible())m_workPoll.start(30000);
+        else if(exposed())m_workPoll.start(30000);
         return;
     }
     const QString key=item.value("completionKey").toString();
@@ -693,12 +697,18 @@ void CalendarDesklet::mouseMoveEvent(QMouseEvent *e){
     }
     if(toolTip()!=tip)setToolTip(tip);
 }
-void CalendarDesklet::showEvent(QShowEvent *e){
-    LiquidDesklet::showEvent(e);m_refreshTimer.start();
-    if(QDate::currentDate()!=m_today)refreshIfNeeded();else reload();
-    refreshWorkStatus();
+bool CalendarDesklet::exposed() const {return isVisible() && !m_canvas->desktopCovered();}
+void CalendarDesklet::syncVisibility(){
+    if(exposed()){
+        rewatch();refreshIfNeeded();m_refreshTimer.start();refreshWorkStatus();
+    }else{
+        m_refreshTimer.stop();m_workPoll.stop();m_debounce.stop();
+        const auto paths=m_watcher->files()+m_watcher->directories();
+        if(!paths.isEmpty())m_watcher->removePaths(paths);
+    }
 }
-void CalendarDesklet::hideEvent(QHideEvent *e){m_refreshTimer.stop();m_workPoll.stop();LiquidDesklet::hideEvent(e);}
+void CalendarDesklet::showEvent(QShowEvent *e){LiquidDesklet::showEvent(e);syncVisibility();}
+void CalendarDesklet::hideEvent(QHideEvent *e){LiquidDesklet::hideEvent(e);syncVisibility();}
 void CalendarDesklet::openSystemCalendar(QDate d){
     auto msg=QDBusMessage::createMethodCall("org.ukui.calendar.Notifications","/org/ukui/calendar/Notifications","org.ukui.calendar.Notifications","OpenSchedule");msg<<d.day()<<d.month()<<d.year();
     auto *w=new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(msg,1500),this);

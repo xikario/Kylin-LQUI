@@ -7,7 +7,7 @@
 namespace ProcessMetrics {
 struct Process {
     int pid=0,parentPid=0;quint64 startTicks=0,ticks=0;
-    double rssMb=0;QString name,executable;
+    double rssMb=0;QString name,executable;int uid=-1;QString state;
 };
 struct Snapshot {
     QHash<int,Process> processes;
@@ -24,4 +24,19 @@ Snapshot read(const QString &procRoot=QStringLiteral("/proc"));
 // application cannot both own the same process. PID reuse resets its baseline.
 QMap<QString,Group> aggregate(const Snapshot &current,const Snapshot &previous,
     const QHash<int,QString> &windowRoots,const QStringList &selected,qint64 maxIntervalMs);
+}
+
+#include <QObject>
+#include <QDBusContext>
+#include <QVariantMap>
+namespace ProcessMetrics {
+bool isCurrent(int pid,quint64 startTicks);
+QVariantMap memory(int pid,quint64 startTicks);
+class Inventory final:public QObject,protected QDBusContext{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface","org.kylin.Lqui.ProcessResources")
+public:
+    explicit Inventory(QObject *parent);
+    Q_SCRIPTABLE QString Processes();
+};
 }

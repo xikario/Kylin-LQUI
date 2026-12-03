@@ -31,6 +31,7 @@ class QDropEvent;
 typedef struct _XDisplay Display;
 class NextKdeGlassView;
 class QSocketNotifier;
+class ClipboardHistory;
 class QAction;
 
 class StartMenu : public QWidget {
@@ -128,7 +129,8 @@ private:
     void removeRailApp(int index);
     int railAppIndexAt(const QPoint &pos) const;
     int railDropIndexAt(const QPoint &pos) const;
-    void setupClipboardHistory();
+    void verifyClipboardIdentity(std::function<void()> accepted);
+    void openClipboardList();
     void showClipboardHistoryMenu();
     void updateRailTooltip();
     void refreshUserAvatar();
@@ -248,13 +250,9 @@ private:
     QList<AppEntry> m_filteredApps;
     QList<AppEntry> m_railApps;
     QList<RecentFileEntry> m_recentFiles;
-    struct ClipboardHistoryItem {
-        QString text;
-        QImage image;
-
-        bool isImage() const { return !image.isNull(); }
-    };
-    QList<ClipboardHistoryItem> m_clipboardHistory;
+    ClipboardHistory *m_clipboard = nullptr;
+    QPointer<QMenu> m_clipboardPopup;
+    bool m_verifyingClipboard = false;
     QPixmap m_userAvatar;
     QImage m_userAvatarSource;
     bool m_avatarPending = false;

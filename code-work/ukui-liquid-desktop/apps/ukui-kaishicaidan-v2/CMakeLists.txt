@@ -55,6 +55,8 @@ if(NOT KAISHICAIDAN_GL_INCLUDE_DIR)
 endif()
 
 set(LAUNCHER_SOURCES
+    src/ClipboardHistory.cpp
+    src/clipboard.qrc
     src/DesktopAppLaunch.cpp
     src/StartMenu.cpp
     src/StartButton.cpp
@@ -150,6 +152,18 @@ if(BUILD_TESTING AND XVFB_RUN_EXECUTABLE AND DBUS_RUN_SESSION_EXECUTABLE)
         ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/async-work/tests/delayed_services.py $<TARGET_FILE:launcher-pointer-test> --ipc-stall)
     set_tests_properties(launcher-ipc-responsive PROPERTIES TIMEOUT 12
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;UKUI_LIQUID_GLASS_NO_GL=1")
+    add_test(NAME launcher-clipboard-history
+        COMMAND ${XVFB_RUN_EXECUTABLE} -a ${DBUS_RUN_SESSION_EXECUTABLE} -- $<TARGET_FILE:launcher-pointer-test> --clipboard-history)
+    set_tests_properties(launcher-clipboard-history PROPERTIES TIMEOUT 15
+        ENVIRONMENT "UKUI_LIQUID_GLASS_NO_GL=1")
+    find_program(GNOME_KEYRING_DAEMON gnome-keyring-daemon)
+    if(GNOME_KEYRING_DAEMON)
+        add_test(NAME launcher-clipboard-persistence
+            COMMAND ${XVFB_RUN_EXECUTABLE} -a /usr/bin/python3
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/clipboard_archive_test.py $<TARGET_FILE:launcher-pointer-test>)
+        set_tests_properties(launcher-clipboard-persistence PROPERTIES TIMEOUT 75
+            ENVIRONMENT "UKUI_LIQUID_GLASS_NO_GL=1")
+    endif()
     foreach(SCALE 1 1.5 2)
         add_test(NAME launcher-pointer-${SCALE}
             COMMAND ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 2880x1800x24"

@@ -25,7 +25,9 @@
 #include <QLinearGradient>
 #include <QRadialGradient>
 #include <QApplication>
+#include "ClipboardHistory.h"
 #include <QClipboard>
+#include <QInputDialog>
 #include <QScreen>
 #include <QKeyEvent>
 #include <QFocusEvent>
@@ -49,7 +51,7 @@
 #include <QCursor>
 #include <QMenu>
 #include <QAction>
-#include <QToolButton>
+#include <QListWidget>
 #include <QToolTip>
 #include <QWidgetAction>
 #include <QDesktopServices>
@@ -1553,7 +1555,7 @@ StartMenu::StartMenu(QWidget *parent)
     qApp->installEventFilter(this);
     // Global effects (settings overview) changed: drop the pointer light at once.
     LquiEffects::onChanged(this,[this]{if(!LquiEffects::pointerLight()&&m_glassLightTimer){m_glassLightTimer->stop();update();}update();});
-    setupClipboardHistory();
+    m_clipboard = new ClipboardHistory(this);
     applyFontToChildren();
     setupAppWatcher();
     rebuildAppList();
@@ -3056,122 +3058,138 @@ void StartMenu::openDocuments()
     hideMenu();
 }
 
-void StartMenu::setupClipboardHistory()
+void StartMenu::verifyClipboardIdentity(std::function<void()> accepted)
 {
-    QClipboard *clipboard = QApplication::clipboard();
-    if (!clipboard)
-        return;
-
-    const auto captureClipboard = [this, clipboard] {
-        const QMimeData *mime = clipboard->mimeData(QClipboard::Clipboard);
-        if (!mime)
-            return;
-
-        ClipboardHistoryItem item;
-        if (mime->hasImage()) {
-            const QVariant imageData = mime->imageData();
-            if (imageData.canConvert<QImage>())
-                item.image = qvariant_cast<QImage>(imageData);
-            else if (imageData.canConvert<QPixmap>())
-                item.image = qvariant_cast<QPixmap>(imageData).toImage();
-            if (item.image.isNull())
-                return;
-        } else {
-            item.text = mime->text();
-            if (item.text.trimmed().isEmpty())
-                return;
-            if (item.text.size() > 20000)
-                item.text.truncate(20000);
-        }
-
-        for (int i = m_clipboardHistory.size() - 1; i >= 0; --i) {
-            const ClipboardHistoryItem &old = m_clipboardHistory[i];
-            const bool duplicate = item.isImage()
-                ? old.isImage() && old.image == item.image
-                : !old.isImage() && old.text == item.text;
-            if (duplicate)
-                m_clipboardHistory.removeAt(i);
-        }
-        m_clipboardHistory.prepend(item);
-        while (m_clipboardHistory.size() > 20)
-            m_clipboardHistory.removeLast();
-    };
-
-    connect(clipboard, &QClipboard::dataChanged, this, captureClipboard);
-    captureClipboard();
+    if (m_verifyingClipboard) return;
+    m_verifyingClipboard = true;
+    auto *dialog = new QInputDialog(nullptr, Qt::Dialog | Qt::WindowStaysOnTopHint);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(tr("验证系统账户身份"));
+    dialog->setLabelText(tr("请输入当前系统账户的密码"));
+    dialog->setTextEchoMode(QLineEdit::Password);
+    dialog->setInputMethodHints(Qt::ImhSensitiveData | Qt::ImhNoPredictiveText);
+    dialog->setWindowModality(Qt::ApplicationModal);
+    connect(dialog, &QDialog::rejected, this, [this] { m_verifyingClipboard = false; });
+    connect(dialog, &QDialog::accepted, this, [this, dialog, accepted] {
+        QByteArray password = dialog->textValue().toUtf8();
+        dialog->setTextValue({});
+        if (password.isEmpty()) { m_verifyingClipboard = false; return; }
+        auto *process = new QProcess(this);
+        auto finish = [this, process, accepted](bool verified) {
+            if (process->property("handled").toBool()) return;
+            process->setProperty("handled", true);
+            process->deleteLater();
+            m_verifyingClipboard = false;
+            if (verified) accepted();
+            else QMessageBox::warning(nullptr, tr("验证系统账户身份"), tr("身份验证未通过。"));
+        };
+        connect(process, QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [finish](int code, QProcess::ExitStatus status) { finish(status == QProcess::NormalExit && code == 0); });
+        connect(process, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) finish(false);
+        });
+        // PAM verifies the real uid. Credentials are sent only through the child's private stdin.
+        process->start("/usr/bin/python3", {"-I", "-c",
+            "import os,pwd,sys,pam\np=sys.stdin.buffer.read()\n"
+            "sys.exit(0 if p and pam.pam().authenticate(pwd.getpwuid(os.getuid()).pw_name,p,"
+            "service='common-auth',resetcreds=False) else 1)"});
+        process->write(password);
+        password.fill(0);
+        process->closeWriteChannel();
+        QTimer::singleShot(45000, process, [process] { if (process->state() != QProcess::NotRunning) process->kill(); });
+    });
+    dialog->open();
 }
 
 void StartMenu::showClipboardHistoryMenu()
 {
+    if (m_verifyingClipboard || m_clipboardPopup) return;
+    if (m_clipboard->protectedView()) verifyClipboardIdentity([this] {
+        if (m_visible) openClipboardList();
+    });
+    else openClipboardList();
+}
+
+void StartMenu::openClipboardList()
+{
     QMenu menu(this);
     StartMenuTheme::applySharedMenuStyle(&menu);
 
-    QAction *heading = menu.addAction(QString::fromUtf8("剪贴板历史（仅当前会话）"));
+    m_clipboardPopup = &menu;
+    // The clipboard can change while the menu is open. Keep its rows tied to
+    // the entries the user actually sees until they make a selection.
+    const auto history = m_clipboard->entries();
+    const QPoint anchor = mapToGlobal(QPoint(StartMenuTheme::kRailWidth + 6, railClipboardY()));
+    QAction *heading = menu.addAction(QStringLiteral("剪贴板历史（%1/%2）").arg(history.size()).arg(ClipboardHistory::limit));
     heading->setEnabled(false);
     menu.addSeparator();
 
-    const int shownCount = qMin(10, m_clipboardHistory.size());
-    for (int i = 0; i < shownCount; ++i) {
-        const ClipboardHistoryItem item = m_clipboardHistory[i];
+    int selectedRow = -1;
+    if (history.isEmpty()) {
+        menu.addAction(QStringLiteral("暂无文本或图片记录"))->setEnabled(false);
+    } else {
         auto *widgetAction = new QWidgetAction(&menu);
-        auto *button = new QToolButton(&menu);
-        button->setAutoRaise(true);
-        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        button->setFixedWidth(420);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setStyleSheet(QStringLiteral(
-            "QToolButton { color: rgb(241,245,249); background: transparent;"
-            " border: 0; border-radius: 7px; padding: 6px 10px; text-align: left; }"
-            "QToolButton:hover { background: rgb(55,105,190); color: white; }"));
+        auto *list = new QListWidget(&menu);
+        list->setAccessibleName(QStringLiteral("剪贴板历史"));
+        list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        list->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        list->viewport()->setCursor(Qt::PointingHandCursor);
+        list->setStyleSheet(QStringLiteral(
+            "QListWidget { color: rgb(241,245,249); background: transparent; border: 0; }"
+            "QListWidget::item { padding: 0 8px; border-radius: 6px; }"
+            "QListWidget::item:hover, QListWidget::item:selected { background: rgb(55,105,190); color: white; }"
+            "QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }"
+            "QScrollBar::handle:vertical { background: rgba(182,215,233,160); border-radius: 5px; min-height: 24px; }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
+            "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }"));
 
-        if (item.isImage()) {
-            const QPixmap preview = QPixmap::fromImage(item.image).scaled(
-                QSize(112, 70), Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            button->setIcon(QIcon(preview));
-            button->setIconSize(QSize(112, 70));
-            button->setMinimumHeight(82);
-            button->setText(QString::fromUtf8("图片  %1 × %2")
-                                .arg(item.image.width()).arg(item.image.height()));
-        } else {
-            QString label = item.text;
-            label.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" "));
-            label = label.trimmed();
-            if (label.size() > 46)
-                label = label.left(45) + QString::fromUtf8("…");
-            button->setIcon(themedIcon({"edit-paste", "edit-copy"}));
-            button->setIconSize(QSize(20, 20));
-            button->setMinimumHeight(36);
-            button->setText(label);
+        const QPixmap textIcon = themedIcon({"edit-paste", "edit-copy"}).pixmap(20, 20);
+        int contentHeight = 0;
+        for (const auto &item : history) {
+            auto *row = new QListWidgetItem(list);
+            const int rowHeight = item.isImage() ? 82 : qMax(36, list->fontMetrics().height() + 8);
+            row->setSizeHint(QSize(1, rowHeight));
+            contentHeight += rowHeight;
+            if (item.isImage()) {
+                row->setData(Qt::DecorationRole, QPixmap::fromImage(item.thumbnail));
+                row->setText(QStringLiteral("图片  %1 × %2").arg(item.image.width()).arg(item.image.height()));
+            } else {
+                row->setData(Qt::DecorationRole, textIcon);
+                row->setText(item.text.simplified());
+            }
         }
-
-        connect(button, &QToolButton::clicked, &menu, [this, item, &menu] {
-            QClipboard *clipboard = QApplication::clipboard();
-            if (item.isImage())
-                clipboard->setImage(item.image, QClipboard::Clipboard);
-            else
-                clipboard->setText(item.text, QClipboard::Clipboard);
+        auto *screen = QGuiApplication::screenAt(anchor);
+        const QSize available = (screen ? screen : QGuiApplication::primaryScreen())->availableGeometry().size();
+        list->setFixedSize(qMin(420, available.width() - 24),
+                           qMin(contentHeight, qMin(360, available.height() / 2)));
+        const auto selectRow = [list, &selectedRow, &menu](QListWidgetItem *row) {
+            selectedRow = list->row(row);
             menu.close();
-        });
-        widgetAction->setDefaultWidget(button);
+        };
+        connect(list, &QListWidget::itemClicked, &menu, selectRow);
+        connect(list, &QListWidget::itemActivated, &menu, selectRow);
+        widgetAction->setDefaultWidget(list);
         menu.addAction(widgetAction);
-    }
-
-    QAction *emptyAction = nullptr;
-    if (m_clipboardHistory.isEmpty()) {
-        emptyAction = menu.addAction(QString::fromUtf8("暂无文本或图片记录"));
-        emptyAction->setEnabled(false);
     }
 
     menu.addSeparator();
     QAction *clearAction = menu.addAction(
         themedIcon({"edit-clear-history", "edit-clear", "user-trash"}),
         QString::fromUtf8("清空历史"));
-    clearAction->setEnabled(!m_clipboardHistory.isEmpty());
+    clearAction->setEnabled(!history.isEmpty() || m_clipboard->persistent());
 
-    QAction *chosen = menu.exec(mapToGlobal(
-        QPoint(StartMenuTheme::kRailWidth + 6, railClipboardY())));
-    if (chosen == clearAction)
-        m_clipboardHistory.clear();
+    QAction *chosen = menu.exec(anchor);
+    if (chosen == clearAction) {
+        m_clipboard->clear();
+    } else if (selectedRow >= 0) {
+        const auto &item = history.at(selectedRow);
+        QClipboard *clipboard = QApplication::clipboard();
+        if (item.isImage())
+            clipboard->setImage(item.image);
+        else
+            clipboard->setText(item.text);
+    }
 }
 
 void StartMenu::updateRailTooltip()
@@ -4100,7 +4118,7 @@ void StartMenu::startOutsideWatch()
         m_outsideTimer = new QTimer(this);
         m_outsideTimer->setInterval(160);
         connect(m_outsideTimer, &QTimer::timeout, this, [this] {
-            if (!m_visible || m_settingsOpen) return;
+            if (!m_visible || m_settingsOpen || m_verifyingClipboard) return;
             if (QApplication::activePopupWidget()) return;
             if (m_showTime.isValid() && m_showTime.elapsed() < 450)
                 return;

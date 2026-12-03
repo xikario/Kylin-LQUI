@@ -1,4 +1,5 @@
 #include "StartMenu.h"
+#include "ClipboardHistory.h"
 #include "StartButton.h"
 #include "TaskbarDetector.h"
 #include "SettingsDialog.h"
@@ -10,13 +11,19 @@
 #include "BackgroundTask.h"
 #include "LiquidPopup.h"
 #include <QApplication>
+#include <QClipboard>
+#include <QCheckBox>
+#include <QInputDialog>
+#include <QMessageBox>
 #include <QCursor>
 #include <QFile>
 #include <QKeyEvent>
+#include <QListWidget>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPushButton>
 #include <QScreen>
+#include <QScrollBar>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QDebug>
@@ -62,6 +69,141 @@ protected:
 
 class StartMenuPointerTest {
 public:
+    static int clipboardPersistence() {
+        auto until = [](const std::function<bool()> &condition) {
+            QElapsedTimer timer;
+            timer.start();
+            while (!condition() && timer.elapsed() < 5000) settle(10);
+            return condition();
+        };
+        auto *clip = QApplication::clipboard();
+        const QString marker = QStringLiteral("private clipboard fixture 只能在解密后读取");
+        const QString path = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                             + "/ukui-kaishicaidan-v2/clipboard/history.sqlite3";
+        QImage image(37, 26, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        {
+            StartMenu launcher;
+            SettingsDialog settings(&launcher);
+            auto *persist = settings.findChild<QCheckBox *>("clipboardPersistence");
+            auto *verify = settings.findChild<QCheckBox *>("clipboardVerifyIdentity");
+            if (!persist || !verify || persist->isChecked() || verify->isChecked()) return 1;
+            clip->setText("before enabling");
+            persist->click();
+            clip->setImage(image);
+            clip->setText(marker);
+            verify->click();
+            // Normal shutdown must finish copies accepted immediately after enabling.
+        }
+        QFile disk(path);
+        if (!disk.open(QIODevice::ReadOnly) || disk.readAll().contains(marker.toUtf8())) return 2;
+        disk.close();
+        {
+            StartMenu launcher;
+            auto *history = launcher.m_clipboard;
+            if (!until([&] { return history->entries().size() == 2; })) return 3;
+            if (history->entries()[0].text != marker || history->entries()[1].image != image) return 4;
+            launcher.showClipboardHistoryMenu();
+            auto *auth = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+            if (!auth || auth->textEchoMode() != QLineEdit::Password || launcher.m_clipboardPopup) return 5;
+            auth->reject();
+            SettingsDialog settings(&launcher);
+            auto *verify = settings.findChild<QCheckBox *>("clipboardVerifyIdentity");
+            verify->click();
+            auth = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+            if (!auth) return 6;
+            auth->reject();
+            if (!history->protectedView() || !verify->isChecked()) return 7;
+            auto *persist = settings.findChild<QCheckBox *>("clipboardPersistence");
+            persist->click();
+            auto *confirm = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!confirm) return 8;
+            confirm->done(QMessageBox::Cancel);
+            if (!until([] { return !QApplication::activeModalWidget(); })) return 8;
+            if (!history->persistent()) return 9;
+            history->clear();
+            if (!history->entries().isEmpty() || clip->text() != marker) return 10;
+            clip->setText("copied immediately after clear");
+        }
+        {
+            StartMenu launcher;
+            auto *history = launcher.m_clipboard;
+            if (!until([&] { return history->entries().size() == 1; })
+                || history->entries()[0].text != "copied immediately after clear") return 11;
+            SettingsDialog settings(&launcher);
+            settings.findChild<QCheckBox *>("clipboardPersistence")->click();
+            auto *confirm = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!confirm) return 12;
+            confirm->done(QMessageBox::Yes);
+            if (!until([&] { return !history->persistent() && !history->removingKey(); })
+                || QFile::exists(path)) return 13;
+        }
+        return 0;
+    }
+
+    static int clipboardHistory() {
+        StartMenu launcher;
+        QClipboard *clipboard = QApplication::clipboard();
+        const QString oldest = QStringLiteral("两行原文\n  第二行");
+        clipboard->setText("expired");
+        clipboard->setText(oldest);
+        for (int i = 0; i < 98; ++i)
+            clipboard->setText(QString::number(i));
+        QImage image(320, 200, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        clipboard->setImage(image);
+        clipboard->setText("97"); // Move an existing entry to the front.
+
+        const auto click = [](QWidget *target, QPoint point) {
+            QMouseEvent press(QEvent::MouseButtonPress, point, target->mapToGlobal(point),
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(target, &press);
+            QMouseEvent release(QEvent::MouseButtonRelease, point, target->mapToGlobal(point),
+                                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(target, &release);
+        };
+        bool scrolled = false;
+        QTimer::singleShot(0, &launcher, [&] {
+            auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            auto *list = popup ? popup->findChild<QListWidget *>() : nullptr;
+            if (list && list->count() == 100 && list->item(0)->text() == "97"
+                && list->item(99)->text() == oldest.simplified()) {
+                auto *bar = list->verticalScrollBar();
+                const QPoint point = list->viewport()->rect().center();
+                QWheelEvent wheel(point, list->viewport()->mapToGlobal(point), QPoint(), QPoint(0, -120),
+                                  Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                QApplication::sendEvent(list->viewport(), &wheel);
+                scrolled = bar->isVisible() && bar->value() > 0;
+                bar->setValue(bar->maximum());
+                // A new copy evicts the oldest entry while the popup is open.
+                clipboard->setText("incoming");
+                click(list->viewport(), list->visualItemRect(list->item(99)).center());
+            }
+            if (popup) popup->close();
+        });
+        launcher.showClipboardHistoryMenu();
+        if (!scrolled || clipboard->text() != oldest) {
+            qCritical() << "Failed to scroll through 100 entries and restore the displayed original";
+            return 1;
+        }
+        QTimer::singleShot(0, &launcher, [&] {
+            auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            auto *list = popup ? popup->findChild<QListWidget *>() : nullptr;
+            if (list) {
+                const auto matches = list->findItems(QStringLiteral("图片  320 × 200"), Qt::MatchExactly);
+                if (matches.size() == 1)
+                    click(list->viewport(), list->visualItemRect(matches.first()).center());
+            }
+            if (popup) popup->close();
+        });
+        launcher.showClipboardHistoryMenu();
+        if (clipboard->image() != image) {
+            qCritical() << "Failed to restore the full-size image";
+            return 1;
+        }
+        return 0;
+    }
+
     static int run() {
         int failures = 0;
         auto check = [&](bool ok, const char *message) {
@@ -378,6 +520,10 @@ int main(int argc, char **argv)
     app.setOrganizationName("kylin"); app.setApplicationName("ukui-kaishicaidan-v2");
     BackgroundTask::ApplicationScope tasks;
     LiquidPopup::install(app); LiquidPopup::installMenuGlyphStyle(app);
+    if (app.arguments().contains("--clipboard-history"))
+        return StartMenuPointerTest::clipboardHistory();
+    if (app.arguments().contains("--clipboard-persistence"))
+        return StartMenuPointerTest::clipboardPersistence();
     if(app.arguments().contains("--ipc-stall")) {
         QElapsedTimer elapsed;elapsed.start();
         StartButton button(nullptr,true);TaskbarDetector::detect();

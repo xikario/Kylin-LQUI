@@ -1,5 +1,6 @@
 #include "SettingsDialog.h"
 #include "StartMenu.h"
+#include "ClipboardHistory.h"
 
 #include <QVBoxLayout>
 #include <QFormLayout>
@@ -7,6 +8,8 @@
 #include <QLabel>
 #include <QGroupBox>
 #include <QSignalBlocker>
+#include <QCheckBox>
+#include <QMessageBox>
 
 SettingsDialog::SettingsDialog(StartMenu *menu, QWidget *parent)
     : LiquidDialog::Dialog(parent, Qt::Window|Qt::WindowMinimizeButtonHint|Qt::WindowCloseButtonHint), m_menu(menu)
@@ -40,6 +43,60 @@ void SettingsDialog::buildUi()
     fontForm->addRow(QString::fromUtf8("字体"), m_fontCombo);
     fontForm->addRow(QString::fromUtf8("字号"), m_sizeSpin);
     root->addWidget(fontBox);
+
+    auto *clipBox = new QGroupBox(tr("剪贴板历史"), this);
+    auto *clipLayout = new QVBoxLayout(clipBox);
+    auto *persist = new QCheckBox(tr("加密保存最近 100 条记录"), clipBox);
+    persist->setObjectName("clipboardPersistence");
+    persist->setToolTip(tr("从开启后的下一次复制起保存文本和图片，重启后仍可查看。"));
+    auto *verify = new QCheckBox(tr("查看历史前验证身份"), clipBox);
+    verify->setObjectName("clipboardVerifyIdentity");
+    verify->setToolTip(tr("每次打开剪贴板历史或关闭此保护时，验证当前系统账户密码。"));
+    auto *status = new QLabel(clipBox);
+    status->setObjectName("clipboardStorageStatus");
+    status->setWordWrap(true);
+    clipLayout->addWidget(persist);
+    clipLayout->addWidget(verify);
+    clipLayout->addWidget(status);
+    root->addWidget(clipBox);
+
+    auto *history = m_menu->m_clipboard;
+    const auto refresh = [history, persist, verify, status] {
+        persist->setChecked(history->persistent());
+        persist->setEnabled(!history->removingKey());
+        verify->setChecked(history->protectedView());
+        status->setText(history->status().isEmpty()
+            ? (history->persistent() ? tr("正在连接系统密钥环…") : tr("仅保存本次会话。开启加密保存后，重启仍可查看新复制的内容。"))
+            : history->status());
+    };
+    connect(history, &ClipboardHistory::stateChanged, this, refresh);
+    refresh();
+    connect(persist, &QCheckBox::clicked, this, [this, history, refresh](bool enabled) {
+        if (enabled) { history->setPersistent(true); return; }
+        refresh();
+        auto *confirm = LiquidDialog::createMessage(isVisible() ? this : nullptr, tr("关闭加密保存"),
+            tr("关闭后将删除本机已保存的剪贴板历史和对应密钥。要继续吗？"),
+            QMessageBox::Question, QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+        for (auto *button : confirm->findChildren<QPushButton *>())
+            if (button->property("messageChoice").toInt() == QMessageBox::Yes)
+                button->setText(tr("关闭并删除"));
+        confirm->setAttribute(Qt::WA_DeleteOnClose);
+        confirm->setWindowFlag(Qt::WindowStaysOnTopHint);
+        confirm->setWindowModality(Qt::ApplicationModal);
+        connect(confirm, &QDialog::finished, history, [history](int answer) {
+            if (answer == QMessageBox::Yes) history->setPersistent(false);
+        });
+        confirm->open();
+    });
+    connect(verify, &QCheckBox::clicked, this, [this, history, refresh](bool enabled) {
+        if (enabled) {
+            if (m_menu->m_clipboardPopup) m_menu->m_clipboardPopup->close();
+            history->setProtectedView(true);
+        } else {
+            refresh();
+            m_menu->verifyClipboardIdentity([history] { history->setProtectedView(false); });
+        }
+    });
 
     root->addStretch();
 

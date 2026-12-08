@@ -227,6 +227,9 @@ class FusionView:
             label.setText(label.fontMetrics().elidedText(text,QtCore.Qt.ElideRight,100));label.setToolTip(text)
         brightness=self.data.get('brightness',{});self.brightness.setEnabled(bool(brightness.get('available')))
         if not self.brightness.isSliderDown() and not self.is_busy('brightness') and 'brightness' not in self.pending_actions:blocker=QtCore.QSignalBlocker(self.brightness);self.brightness.setValue(brightness.get('value',5));del blocker;self.brightness_label.setText(str(brightness['value'])+'%' if brightness.get('available') else '未支持')
+        if not self.controls_ready and self.controls_reading:
+            self.brightness.setEnabled(False)
+            self.brightness_label.setText('读取中…')
         notify=self.data.get('notifications',{});blocker=QtCore.QSignalBlocker(self.dnd);self.dnd.setChecked(bool(notify.get('dnd')));del blocker;self.dnd.setEnabled(bool(notify.get('dndAvailable')) and not self.is_busy('notifications'));self.dnd.setText('勿扰已开启' if notify.get('dnd') else '勿扰模式');self.dnd_card.set_active(bool(notify.get('dnd')))
         self.update_notifications();player=self.data.get('media',{}).get('player',{});self.media_title.setText(player.get('title') or '暂无播放');self.media_artist.setText(player.get('artist') or '打开播放器即可控制');self.media_card.set_active(bool(player.get('playing')))
         for method,button in self.media_buttons.items():button.setEnabled(bool(player.get('canControl')) and (method=='PlayPause' or player.get('can'+method)) and not self.is_busy('media'))

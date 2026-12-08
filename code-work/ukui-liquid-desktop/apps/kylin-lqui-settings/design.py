@@ -1,6 +1,7 @@
 """Light native settings vocabulary, inspired by the NextKde reference layout."""
 import re
 from PyQt5 import QtCore,QtGui,QtWidgets
+from ui_tokens import widget_colors
 
 COLORS={'overview':'#5e70dd','fences':'#aa5ae3','panel':'#328bf0','launcher':'#fa9b37','ai':'#8067dc','input':'#45b8d1','space':'#32ad9a','peony':'#4d9adc','integration':'#42bc78'}
 DESCRIPTIONS={'panel:material':'挑选材质，让任务栏融入桌面。','panel:layout':'调整图标、托盘与任务栏布局。','panel:effects':'设置窗口的运动方式。','fences:appearance':'透明、光感与可读性，找到适合你的平衡。','ai:general':'模型、截图与对话，都在这里。','input:general':'字体、候选词与输入体验。','space:general':'管理本地知识库与检索偏好。','peony:general':'让文件管理更顺手。'}
@@ -79,15 +80,23 @@ class NavigationDelegate(QtWidgets.QStyledItemDelegate):
         painter.save();painter.setRenderHint(QtGui.QPainter.Antialiasing)
         rect=option.rect.adjusted(2,2,-2,-2);key=index.data(QtCore.Qt.UserRole) or '';module=key.split(':')[0];child=index.data(QtCore.Qt.UserRole+1);group=index.data(QtCore.Qt.UserRole+2) or index.data(QtCore.Qt.UserRole+5)
         selected=bool(option.state&QtWidgets.QStyle.State_Selected);hover=bool(option.state&QtWidgets.QStyle.State_MouseOver)
-        if selected or hover:painter.setPen(QtCore.Qt.NoPen);painter.setBrush(QtGui.QColor('#DCEBFF' if selected else '#F0F3F8'));painter.drawRoundedRect(rect,6,6)
+        colors = widget_colors(option.widget)
+        if selected or hover:
+            painter.setPen(QtCore.Qt.NoPen)
+            painter.setBrush(QtGui.QColor(colors['selected' if selected else 'hover']))
+            painter.drawRoundedRect(rect, 10, 10)
+        if option.state & QtWidgets.QStyle.State_HasFocus:
+            painter.setPen(QtGui.QPen(QtGui.QColor(colors['accent']), 2))
+            painter.setBrush(QtCore.Qt.NoBrush)
+            painter.drawRoundedRect(rect, 10, 10)
         left=rect.left()+10
         if not child:icon(module).paint(painter,QtCore.QRect(left,rect.center().y()-11,22,22));left+=31
         else:left+=46 if index.data(QtCore.Qt.UserRole+4)==2 else 30
         text=navigation_text(index.data())
-        font=option.font;font.setBold(selected);painter.setFont(font);painter.setPen(QtGui.QColor('#095DB5' if selected else '#1D1D1F'))
+        font=option.font;font.setBold(selected);painter.setFont(font);painter.setPen(QtGui.QColor(colors['selectedText' if selected else 'text']))
         painter.drawText(QtCore.QRect(left,rect.top(),rect.right()-left-(17 if group else 8),rect.height()),QtCore.Qt.AlignVCenter|QtCore.Qt.TextWordWrap,text)
         if group:
-            painter.setPen(QtGui.QPen(QtGui.QColor('#9aa1ad'),1.3));x=rect.right()-11;y=rect.center().y()
+            painter.setPen(QtGui.QPen(QtGui.QColor(colors['secondary']),1.3));x=rect.right()-11;y=rect.center().y()
             if str(index.data()).startswith('▾'):painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x-3,y-2),QtCore.QPointF(x,y+1),QtCore.QPointF(x+3,y-2)]))
             else:painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x-2,y-3),QtCore.QPointF(x+1,y),QtCore.QPointF(x-2,y+3)]))
         painter.restore()
@@ -99,9 +108,10 @@ class Switch(QtWidgets.QCheckBox):
     def hitButton(self,position):return self.rect().contains(position)
     def paintEvent(self,event):
         p=QtGui.QPainter(self);p.setRenderHint(QtGui.QPainter.Antialiasing)
-        rect=QtCore.QRectF(5,(self.height()-22)/2,38,22);p.setPen(QtCore.Qt.NoPen);p.setOpacity(1 if self.isEnabled() else .45);p.setBrush(QtGui.QColor('#007AFF' if self.isChecked() else '#B8BDC7'));p.drawRoundedRect(rect,11,11)
-        p.setBrush(QtCore.Qt.white);p.drawEllipse(QtCore.QRectF(rect.left()+(18 if self.isChecked() else 2),rect.top()+2,18,18))
-        if self.hasFocus():p.setOpacity(1);p.setPen(QtGui.QPen(QtGui.QColor('#007AFF'),2));p.setBrush(QtCore.Qt.NoBrush);p.drawRoundedRect(rect.adjusted(-3,-3,3,3),13,13)
+        colors = widget_colors(self)
+        rect=QtCore.QRectF(5,(self.height()-22)/2,38,22);p.setPen(QtCore.Qt.NoPen);p.setOpacity(1 if self.isEnabled() else .45);p.setBrush(QtGui.QColor(colors['accent' if self.isChecked() else 'switchOff']));p.drawRoundedRect(rect,11,11)
+        p.setBrush(QtGui.QColor(colors['switchThumb']));p.drawEllipse(QtCore.QRectF(rect.left()+(18 if self.isChecked() else 2),rect.top()+2,18,18))
+        if self.hasFocus():p.setOpacity(1);p.setPen(QtGui.QPen(QtGui.QColor(colors['accent']),2));p.setBrush(QtCore.Qt.NoBrush);p.drawRoundedRect(rect.adjusted(-3,-3,3,3),13,13)
 
 class MaterialPreview(QtWidgets.QAbstractButton):
     def __init__(self,label,variant,parent=None):
@@ -197,19 +207,66 @@ class WindowHeader(DragHeader):
         row=QtWidgets.QHBoxLayout(self);row.setContentsMargins(12,0,8,0);row.setSpacing(4)
         logo=QtWidgets.QLabel();logo.setPixmap(window.windowIcon().pixmap(22,22));row.addWidget(logo)
         brand=QtWidgets.QLabel('Kylin-LQUI 设置');brand.setObjectName('integratedBrand');row.addWidget(brand)
-        home=QtWidgets.QToolButton();home.setProperty('windowControl',True);home.setIcon(window_symbol('home'));home.setFixedSize(34,32);home.setToolTip('总览');home.clicked.connect(lambda:window.open_page('overview'));row.addWidget(home)
-        row.addStretch();search.setMaximumWidth(360);search.setMinimumWidth(120);row.addWidget(search,2);row.addStretch()
-        for name,icon_name,callback in [('minimize',QtWidgets.QStyle.SP_TitleBarMinButton,window.showMinimized),('maximize',QtWidgets.QStyle.SP_TitleBarMaxButton,lambda:window.showNormal() if window.isMaximized() else window.showMaximized()),('close',QtWidgets.QStyle.SP_TitleBarCloseButton,window.close)]:
-            button=QtWidgets.QToolButton();button.setObjectName('window_'+name);button.setProperty('windowControl',True);button.setIcon(window_symbol(name));button.setIconSize(QtCore.QSize(17,17));button.setFixedSize(32,32);button.setToolTip({'minimize':'最小化','maximize':'最大化 / 还原','close':'关闭'}[name]);button.clicked.connect(callback);row.addWidget(button)
-            if name=='maximize':self.maximize=button
+        home = QtWidgets.QToolButton()
+        home.setProperty('windowControl', True)
+        home.setFixedSize(34, 32)
+        home.setToolTip('总览')
+        home.clicked.connect(lambda: window.open_page('overview'))
+        row.addWidget(home)
+        self.controls = {'home': home}
+
+        row.addStretch()
+        search.setMaximumWidth(360)
+        search.setMinimumWidth(120)
+        row.addWidget(search, 2)
+        row.addStretch()
+        self.theme_button = QtWidgets.QToolButton()
+        self.theme_button.setObjectName('themeToggle')
+        # Mouse activation should leave an in-progress field edit focused.
+        self.theme_button.setFocusPolicy(QtCore.Qt.TabFocus)
+        self.theme_button.setCursor(QtCore.Qt.PointingHandCursor)
+        row.addWidget(self.theme_button)
+
+        def toggle_maximized():
+            if window.isMaximized():
+                window.showNormal()
+            else:
+                window.showMaximized()
+
+        for name, label, callback in [('minimize', '最小化', window.showMinimized),
+                                      ('maximize', '最大化 / 还原', toggle_maximized),
+                                      ('close', '关闭', window.close)]:
+            button = QtWidgets.QToolButton()
+            button.setObjectName('window_' + name)
+            button.setProperty('windowControl', True)
+            button.setIconSize(QtCore.QSize(17, 17))
+            button.setFixedSize(32, 32)
+            button.setToolTip(label)
+            button.clicked.connect(callback)
+            row.addWidget(button)
+            self.controls[name] = button
         window.installEventFilter(self)
+    def update_theme(self, theme, ink):
+        self.symbol_color = ink
+        for name, button in self.controls.items():
+            symbol = 'restore' if name == 'maximize' and self.window().isMaximized() else name
+            button.setIcon(window_symbol(symbol, ink))
+        target = '浅色简约' if theme == 'dark' else '深色液态'
+        action = '切换到' + target
+        self.theme_button.setText(target)
+        self.theme_button.setAccessibleName(action)
+        self.theme_button.setToolTip(action)
+        self.theme_button.setProperty('helpText', action)
+
     def eventFilter(self,obj,event):
-        if event.type()==QtCore.QEvent.WindowStateChange:self.maximize.setIcon(window_symbol('restore' if self.window().isMaximized() else 'maximize'))
+        if event.type()==QtCore.QEvent.WindowStateChange:
+            symbol = 'restore' if self.window().isMaximized() else 'maximize'
+            self.controls['maximize'].setIcon(window_symbol(symbol, self.symbol_color))
         return super().eventFilter(obj,event)
 
 
-def window_symbol(name):
-    pixmap=QtGui.QPixmap(36,36);pixmap.fill(QtCore.Qt.transparent);p=QtGui.QPainter(pixmap);p.setRenderHint(QtGui.QPainter.Antialiasing);p.scale(2,2);p.setPen(QtGui.QPen(QtGui.QColor('#30343b'),1.1,QtCore.Qt.SolidLine,QtCore.Qt.RoundCap,QtCore.Qt.RoundJoin));p.setBrush(QtCore.Qt.NoBrush)
+def window_symbol(name, color='#30343b'):
+    pixmap=QtGui.QPixmap(36,36);pixmap.fill(QtCore.Qt.transparent);p=QtGui.QPainter(pixmap);p.setRenderHint(QtGui.QPainter.Antialiasing);p.scale(2,2);p.setPen(QtGui.QPen(QtGui.QColor(color),1.1,QtCore.Qt.SolidLine,QtCore.Qt.RoundCap,QtCore.Qt.RoundJoin));p.setBrush(QtCore.Qt.NoBrush)
     if name=='close':p.drawLine(4,4,14,14);p.drawLine(14,4,4,14)
     elif name=='minimize':p.drawLine(4,10,14,10)
     elif name=='maximize':p.drawRoundedRect(QtCore.QRectF(3.5,3.5,11,11),1,1)

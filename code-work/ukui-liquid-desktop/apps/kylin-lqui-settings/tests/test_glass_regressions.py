@@ -4,11 +4,39 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from PyQt5 import QtCore,QtGui,QtWidgets
 from gi.repository import Gio,GLib
+import popup_style
 from glass_widgets import diffuse_backdrop,GlassCard
 from system_backend import SystemBackend,NM,NMP,service_error
 
 app=QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 class GlassRegression(unittest.TestCase):
+    def test_popup_squircle_and_cached_directional_rim(self):
+        rect = QtCore.QRectF(0, 0, 160, 80)
+        outline = popup_style.shape(rect)
+        self.assertFalse(outline.contains(QtCore.QPointF(4, 11)))
+        self.assertTrue(outline.contains(QtCore.QPointF(4, 13)))
+        for dpr in (1., 1.5, 2.):
+            image = QtGui.QImage(round(160*dpr), round(80*dpr), QtGui.QImage.Format_ARGB32_Premultiplied)
+            image.setDevicePixelRatio(dpr)
+            image.fill(QtCore.Qt.transparent)
+            painter = QtGui.QPainter(image)
+            popup_style.paint_edge(painter, rect)
+            painter.end()
+            middle = image.pixelColor(int(90*dpr), 0).alpha()
+            self.assertGreater(image.pixelColor(int(40*dpr), 0).alpha(), middle+10)
+            self.assertGreater(image.pixelColor(int(120*dpr), image.height()-1).alpha(), middle)
+            self.assertEqual(image.pixelColor(int(80*dpr), int(40*dpr)).alpha(), 0)
+            painter = QtGui.QPainter(image)
+            popup_style.paint_fallback(painter, rect)
+            painter.end()
+            self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+            self.assertEqual(image.pixelColor(int(80*dpr), int(40*dpr)).alpha(), popup_style.fallback_fill().alpha())
+            with patch.object(popup_style, 'shape', side_effect=AssertionError('reshaped cached surface')):
+                painter = QtGui.QPainter(image)
+                popup_style.paint_fallback(painter, rect)
+                popup_style.paint_edge(painter, rect)
+                painter.end()
+
     def test_capture_is_opaque_at_every_dpr_and_screen_edge(self):
         for dpr in (1,1.25,1.5,2):
             pix=QtGui.QPixmap(800,600);pix.fill(QtGui.QColor('#94a9be'));pix.setDevicePixelRatio(dpr)

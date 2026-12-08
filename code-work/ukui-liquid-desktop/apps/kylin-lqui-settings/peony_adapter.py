@@ -52,12 +52,15 @@ def page(name):
         fields.append(annotate(field('terminal-note','','note','设置立即保存。终端仍由用户点击时加载，关闭文件管理窗口时一起退出。'),'terminal',99,'help'))
         fields.append(annotate(field('restore-terminal-defaults','恢复终端外观默认值','action',confirm='恢复终端宽度、字体、留白和滚动历史上限？保留启动命令、名称、模型偏好及启用状态。'),'terminal',100,'action'))
         group('model','新会话默认模型',5)
-        model=data.get('model','');effort=data.get('reasoningEffort','')
-        fields.append(annotate(field('cli:model','默认模型','choice',MODEL_VALUES.index(model) if model in MODEL_VALUES else -1,
-            options=['跟随 Codex 设置']+MODEL_VALUES[1:],editable=True,text=model or '跟随 Codex 设置'),'model',0))
-        fields.append(annotate(field('cli:reasoningEffort','推理强度','choice',EFFORT_VALUES.index(effort),
-            options=['跟随 Codex 设置','不推理','最低','低','中','高','很高（xhigh）','最大（max）','超高（ultra）']),'model',1))
-        fields.append(annotate(field('model-note','','note','文件夹 CLI 的模型和推理强度会单独记住，不影响 Codex 桌面端。在 CLI 输入 /model，选好后按 Enter 保存；按 s 仅用于本次会话。选择“跟随 Codex 设置”则使用公共默认值。自定义启动命令不受此设置影响，可用模型由当前账号和 CLI 决定。'),'model',2,'help'))
+        if data['command'].startswith('LQUI_FOLDER_CLI=1 exec '):
+            fields.append(annotate(field('model-note','','note','新打开的文件夹 CLI 跟随 AI 小站当前的工具和模型。请在 AI 小站调整。'),'model',0,'help'))
+        else:
+            model=data.get('model','');effort=data.get('reasoningEffort','')
+            fields.append(annotate(field('cli:model','默认模型','choice',MODEL_VALUES.index(model) if model in MODEL_VALUES else -1,
+                options=['跟随 Codex 设置']+MODEL_VALUES[1:],editable=True,text=model or '跟随 Codex 设置'),'model',0))
+            fields.append(annotate(field('cli:reasoningEffort','推理强度','choice',EFFORT_VALUES.index(effort),
+                options=['跟随 Codex 设置','不推理','最低','低','中','高','很高（xhigh）','最大（max）','超高（ultra）']),'model',1))
+            fields.append(annotate(field('model-note','','note','文件夹 CLI 的模型和推理强度会单独记住，不影响 Codex 桌面端。在 CLI 输入 /model，选好后按 Enter 保存；按 s 仅用于本次会话。选择“跟随 Codex 设置”则使用公共默认值。自定义启动命令不受此设置影响，可用模型由当前账号和 CLI 决定。'),'model',2,'help'))
     elif name=='plugins':
         group('intro','',0);group('plugins','已发现的扩展',10);group('maintenance','扩展维护',20)
         fields.append(annotate(field('open-manager','打开 Peony 插件管理器','action'),'intro',0,'action'))

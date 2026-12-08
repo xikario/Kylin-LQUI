@@ -12,7 +12,7 @@ FILES={
 'fences':['ukui-fences.desktop'], 'launcher':['ukui-kaishicaidan.desktop'],
 'panel':['ukui-panel-liquid-session.desktop'], 'ai-station':['kylin-lqui-ai-station.desktop'],
 'input-ui':['fcitx-liquid-panel.desktop'], 'ai-space':['ai-space.desktop'],
-'native-desktop':['peony-desktop.desktop'],
+'native-desktop':['peony-desktop.desktop'], 'resource-bar':['kylin-lqui-resource-bar.desktop'],
 }
 
 def startup(component):
@@ -30,9 +30,9 @@ def startup(component):
         except (OSError,configparser.Error,KeyError):return '配置不可读取'
     return '已启用' if enabled else '已关闭' if found else '未设置'
 
-def main():
+def collect():
     data=snapshot(source_root=ROOT)
-    states={'control-center':'随任务栏控制区开关启用','panel':'随原生 Panel 宿主加载','fences':'桌面与小组件分别配置','launcher':'独立菜单，无总开关','ai-station':'按需连接模型','input-ui':'候选前端；保留 Fcitx 引擎','peony-manager':'扩展分别启用','ai-space':'索引与启动分别配置','native-desktop':'备用桌面提供者','compositor':'系统必需服务','input-engine':'系统必需服务'}
+    states={'resource-bar':'在桌面小组件中启用','control-center':'随任务栏控制区开关启用','panel':'随原生 Panel 宿主加载','fences':'桌面与小组件分别配置','launcher':'独立菜单，无总开关','ai-station':'按需连接模型','input-ui':'候选前端；保留 Fcitx 引擎','peony-manager':'扩展分别启用','ai-space':'索引与启动分别配置','native-desktop':'备用桌面提供者','compositor':'系统必需服务','input-engine':'系统必需服务'}
     for component in data['components']:
         component['startupState']=startup(component['id']);component['enabledState']=states.get(component['id'],'未确认')
     try:
@@ -42,5 +42,7 @@ def main():
         for component in data['components']:
             if component['id']=='fences':component['features']=json.loads(result)
     except Exception:pass
-    print(json.dumps(data,ensure_ascii=False))
-if __name__=='__main__':main()
+    return data
+
+if __name__=='__main__':
+    print(json.dumps(collect(),ensure_ascii=False))

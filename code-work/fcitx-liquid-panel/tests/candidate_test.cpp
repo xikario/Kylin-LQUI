@@ -2,6 +2,7 @@
 #include "PinyinTones.h"
 #include "LiquidPopup.h"
 #include <QtTest>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QPainter>
 #include "SettingsDialog.h"
@@ -17,6 +18,38 @@ class CandidateTest : public QObject {
     Q_OBJECT
 private slots:
     void initTestCase() { LiquidPopup::install(*qApp); }
+    void flatCandidateTier() {
+        // Keep policy changes inside this fixture, including early QVERIFY returns.
+        QTemporaryDir config;
+        QVERIFY(config.isValid());
+        const QByteArray previousConfig = qgetenv("XDG_CONFIG_HOME");
+        const auto restore = qScopeGuard([&] {
+            if (previousConfig.isNull()) qunsetenv("XDG_CONFIG_HOME");
+            else qputenv("XDG_CONFIG_HOME", previousConfig);
+            LquiEffects::invalidate();
+        });
+        qputenv("XDG_CONFIG_HOME", config.path().toUtf8());
+        QVERIFY(LquiEffects::setLevel(LquiEffects::Level::Off));
+        CandidateWindow window(nullptr,true);
+        CandidateConfig cfg; cfg.shadowSize=0; cfg.windowWidth=220; cfg.windowHeight=240;
+        cfg.cornerRadius=24; cfg.tintColor=Qt::white;
+        window.setConfiguration(cfg);
+        window.showPreview();
+        const int builds=window.renderCount();
+        QCOMPARE(window.captureCount(),0);
+        QVERIFY(!window.usedGpu());
+        const auto flat=window.grab().toImage();
+        QCOMPARE(flat.pixelColor(0,0).alpha(),0);
+        QCOMPARE(flat.pixelColor(110,220),QColor(23,33,44));
+        QCOMPARE(flat.pixelColor(75,220),flat.pixelColor(110,220));
+        window.state.caret++; window.refresh();
+        QCOMPARE(window.renderCount(),builds);
+        QCOMPARE(window.readableColor(cfg.textColor,QRect(90,205,30,20)),cfg.textColor);
+        QVERIFY(LquiEffects::setLevel(LquiEffects::Level::Lite));
+        window.refresh();
+        QCOMPARE(window.captureCount(),0);
+        QCOMPARE(window.grab().toImage().pixelColor(110,220),QColor(Qt::white));
+    }
     void configurationAndPreview() {
         QTemporaryDir dir; QVERIFY(dir.isValid());
         const QString path=dir.path()+"/panel.ini";

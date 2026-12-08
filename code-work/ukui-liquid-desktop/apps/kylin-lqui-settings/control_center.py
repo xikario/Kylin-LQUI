@@ -50,9 +50,19 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
         self.preload_expiry=QtCore.QTimer(self);self.preload_expiry.setSingleShot(True);self.preload_expiry.timeout.connect(self.hide)
         self.material_loading=False;self.material_pending=None
         self.opening_pending=False;self.warmup_cards=[];self.snapshot_pending=False;self.auto_scan_pending=False
+        self.opening_deadline=QtCore.QTimer(self)
+        self.opening_deadline.setSingleShot(True)
+        self.opening_deadline.setInterval(450)
+        self.opening_deadline.timeout.connect(self.finish_slow_open)
+        self.focus_loss_timer=QtCore.QTimer(self)
+        self.focus_loss_timer.setSingleShot(True)
+        self.focus_loss_timer.setInterval(100)
+        self.focus_loss_timer.timeout.connect(self.dismiss_if_inactive)
         self.warmup_timer=QtCore.QTimer(self);self.warmup_timer.setSingleShot(True);self.warmup_timer.timeout.connect(self.warm_opening_card)
         self.material_pool=QtCore.QThreadPool(self);self.material_pool.setMaxThreadCount(1);self.material_pool.setExpiryTimeout(0)
         self.popup_motion=QtCore.QVariantAnimation(self);self.popup_progress=0.;self.closing=False;self.popup_target=QtCore.QRect()
+        self.popup_background=None
+        self.popup_edge=3
         self.popup_motion.valueChanged.connect(self.popup_frame);self.popup_motion.finished.connect(self.popup_finished)
         self.navigation_active=False;self.navigation_overlay=PageTransition(self)
         self.navigation_motion=QtCore.QVariantAnimation(self);self.navigation_motion.setDuration(round(190*effects_policy.motion_scale()));self.navigation_motion.setEasingCurve(QtCore.QEasingCurve.InOutCubic)
@@ -122,9 +132,9 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
             origin=card.mapToGlobal(QtCore.QPoint())+self.material_origin-self.mapToGlobal(QtCore.QPoint())
             self.native_glass.render(QtCore.QRect(origin,card.size()),card.devicePixelRatioF(),card.radius)
             self.warmup_timer.start(0);return
-        if not self.controls_ready:return # its completion resumes this step
+        if not self.controls_ready and (self.preloading or self.opening_deadline.isActive()):return
         if self.preloading:self.preload_ready=True;return
-        # Apply the fast, current slider values before any visible frame.
+        self.opening_deadline.stop()
         self.apply_snapshot(force=True);self.layout().activate()
         self.opening_pending=False
         # Repaint without the native clip while opacity is still zero. Painting
@@ -133,11 +143,20 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
         self.popup_target=self.geometry();self.popup_frame(0.)
         self.animate_popup(True);self.poll.start()
         if self.backend_factory is SystemBackend:self.audio_events.start()
+    def finish_slow_open(self):
+        if not self.opening_pending or self.preloading or not self.isVisible():return
+        # Keep fully warmed glass. If its worker or card bakes are still
+        # pending, use the flat cards for this opening and discard late glass.
+        if self.material_loading or self.warmup_cards:
+            self.release_material()
+            self.warmup_cards.clear()
+        self.warm_opening_card()
     def event(self,event):
-        if event.type()==QtCore.QEvent.WindowDeactivate:QtCore.QTimer.singleShot(100,self.dismiss_if_inactive)
+        if event.type()==QtCore.QEvent.WindowDeactivate and self.isVisible() and not self.preloading:
+            self.focus_loss_timer.start()
         return super().event(event)
     def eventFilter(self,obj,event):
-        if event.type()==QtCore.QEvent.MouseButtonPress and event.button()==QtCore.Qt.LeftButton and self.page!='home' and not self.navigation_active and isinstance(obj,QtWidgets.QWidget) and obj.window() is self:
+        if event.type()==QtCore.QEvent.MouseButtonPress and event.button()==QtCore.Qt.LeftButton and not self.navigation_active and isinstance(obj,QtWidgets.QWidget) and obj.window() is self:
             point=event.globalPos()
             surfaces=self.findChildren((GlassCard,GlassStatusLabel,QtWidgets.QScrollBar))
             if not any(surface.isVisible() and surface.rect().contains(surface.mapFromGlobal(point)) for surface in surfaces):
@@ -153,7 +172,9 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
         self.finish_navigation(apply=False)
         self.preloading=False;self.preload_ready=False;self.preload_expiry.stop()
         self.opening_pending=False;self.warmup_timer.stop();self.warmup_cards=[];self.auto_scan_pending=False
-        self.popup_motion.stop();self.popup_progress=0.;self.closing=False;self.clearMask();self.setWindowOpacity(1)
+        self.opening_deadline.stop()
+        self.focus_loss_timer.stop()
+        self.popup_motion.stop();self.popup_background=None;self.popup_progress=0.;self.closing=False;self.clearMask();self.setWindowOpacity(1)
         self.release_material();self.backdrop=QtGui.QImage();self.poll.stop()
         if self.resident:self.idle.stop()
         else:self.idle.start(60000)
@@ -212,9 +233,14 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
         entry=page
         page='calendar' if page=='calendar' else 'home'
         anchor=QtCore.QRect(x,y,width,height)
+        if preload and not effects_policy.live_capture():return
+        if not preload:
+            self.focus_loss_timer.stop()
+            if self.isVisible() and self.anchor!=anchor:self.hide()
         if self.preloading and not preload:
             if self.page==page and self.anchor==anchor and self.preload_expiry.isActive():
                 self.preloading=False;self.preload_expiry.stop();self.entry=entry
+                self.opening_deadline.start()
                 if not self.controls_ready or time.monotonic()-self.controls_read_at>.75:
                     self.controls_ready=False;self.refresh_controls()
                 self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating,False);self.raise_();self.activateWindow()
@@ -236,11 +262,13 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
             elif switched:
                 self.raise_();self.activateWindow()
                 if not self.opening_pending:self.poll.start()
-            else:self.dismiss()
+            elif not self.opening_pending and self.popup_motion.state()!=QtCore.QAbstractAnimation.Running:
+                self.dismiss()
             return
         if self.isVisible():self.hide()
         self.entry=entry;self.anchor=anchor;self.idle.stop()
         if self.page!=page:self.show_page(page)
+        if not preload and effects_policy.live_capture():self.opening_deadline.start()
         self.controls_ready=False;self.refresh_controls()
         self.set_position();self.release_material();self.opening_pending=True;self.capture_backdrop();self.popup_target=self.geometry();self.popup_progress=0.
         # Map at its final geometry without exposing a temporary flat surface.
@@ -250,12 +278,43 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
         if not preload:self.raise_();self.activateWindow()
         self.refresh();self.refresh_microphone()
         if not self.material_loading and self.material_pending is None:self.prepare_opening_frame()
+    def cache_popup_background(self):
+        # The gaps between cards are transparent. Composite their prepared
+        # surfaces once so they can move together across widget boundaries.
+        dpr=self.devicePixelRatioF()
+        image=QtGui.QImage(self.size()*dpr,QtGui.QImage.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(dpr);image.fill(QtCore.Qt.transparent)
+        p=QtGui.QPainter(image)
+        viewport=self.scroll.viewport()
+        clip=QtCore.QRect(viewport.mapTo(self,QtCore.QPoint()),viewport.size())
+        for card in self.findChildren((GlassCard,GlassStatusLabel)):
+            if not card.isVisible():continue
+            p.save()
+            if viewport.isAncestorOf(card):p.setClipRect(clip)
+            p.translate(card.mapTo(self,QtCore.QPoint()))
+            if not GlassCard.paint_background(card,p,cached_only=True):
+                popup_style.paint_fallback(p,card.rect(),card.radius)
+            p.restore()
+        p.end()
+        return image
+
+    def paintEvent(self,event):
+        if self.popup_background is None:
+            super().paintEvent(event)
+            return
+        p=QtGui.QPainter(self)
+        p.setCompositionMode(QtGui.QPainter.CompositionMode_Source)
+        p.fillRect(self.rect(),QtCore.Qt.transparent)
+        popup_style.apply_paint_transform(p,self.rect(),self.popup_edge,self.popup_progress)
+        p.drawImage(QtCore.QPointF(),self.popup_background)
+        p.end()
+
     def popup_frame(self,value):
-        self.popup_progress=float(value);target=self.popup_target
-        if not target.isValid():return
-        if (self.pos()-target.topLeft()).manhattanLength()>2:self.move(target.topLeft())
-        self.clearMask();self.setWindowOpacity(max(0.,min(1.,self.popup_progress)))
+        self.popup_progress=float(value)
+        self.setWindowOpacity(max(0.,min(1.,self.popup_progress)))
+        if self.popup_background is not None:self.update()
     def popup_finished(self):
+        self.popup_background=None
         if self.closing:QtWidgets.QWidget.hide(self)
         else:
             # A material completion during motion can repaint only the masked
@@ -266,6 +325,9 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
     def animate_popup(self,opening):
         self.popup_motion.stop();end=1. if opening else 0.
         if self.reduced_motion():self.popup_frame(end);self.popup_finished();return
+        if effects_policy.level()=='full' and self.popup_background is None:
+            self.popup_edge=2 if self.anchor.center().y()<self.geometry().center().y() else 3
+            self.popup_background=self.cache_popup_background()
         duration=popup_style.fade_duration(opening,end-self.popup_progress);self.popup_motion.setDuration(max(40,duration) if duration else 0)
         self.popup_motion.setEasingCurve(QtCore.QEasingCurve.OutCubic if opening else QtCore.QEasingCurve.InCubic)
         self.popup_motion.setStartValue(self.popup_progress);self.popup_motion.setEndValue(end);self.popup_motion.start()
@@ -311,7 +373,7 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
         if page==self.page:return
         animate=self.isVisible() and not self.opening_pending and not self.closing and not self.reduced_motion()
         if self.popup_motion.state()==QtCore.QAbstractAnimation.Running:
-            self.popup_motion.stop();self.popup_frame(1.)
+            self.popup_motion.stop();self.popup_background=None;self.popup_frame(1.)
         before=self.grab() if animate else QtGui.QPixmap()
         self.finish_navigation(apply=False)
         self.setUpdatesEnabled(False)
@@ -441,6 +503,10 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
             if not self.volume.isSliderDown() and not self.is_busy('audio') and 'audio' not in self.pending_actions:
                 blocker=QtCore.QSignalBlocker(self.volume);self.volume.setValue(min(100,selected.get('volume',0)));del blocker;self.volume_label.setText(str(selected.get('volume',0))+'%' if audio.get('available') else '音频未就绪')
             self.mute.setText('取消静音' if selected.get('muted') else '静音')
+            if not self.controls_ready and self.controls_reading:
+                self.volume.setEnabled(False)
+                self.mute.setEnabled(False)
+                self.volume_label.setText('读取中…')
         self.update_audio_devices('output',audio.get('outputs',[]),selected.get('id'),self.is_busy('audio'),'audio' not in self.data)
         microphone=self.data.get('microphone',{});current=microphone.get('selected') or {}
         if self.page=='sound':
@@ -550,14 +616,28 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
 
 class Adaptor(QtDBus.QDBusAbstractAdaptor):
     QtCore.Q_CLASSINFO('D-Bus Interface','org.kylin.Lqui.ControlCenter')
+    def __init__(self,window):
+        super().__init__(window)
+        self.last_open=None
+        self.last_open_at=0.
     @QtCore.pyqtSlot(str,int,int,int,int)
-    def Open(self,page,x,y,w,h):self.parent().open_at(page,x,y,w,h)
+    def Open(self,page,x,y,w,h):
+        request=(page,x,y,w,h)
+        now=time.monotonic()
+        # Queued tray clicks can arrive together when a desktop stall ends.
+        # Apply a burst once, including when reduced motion closes immediately.
+        repeat=request==self.last_open and now-self.last_open_at<.12
+        self.last_open=request
+        self.last_open_at=now
+        if not repeat:self.parent().open_at(*request)
     @QtCore.pyqtSlot(str,int,int,int,int)
     def Prepare(self,page,x,y,w,h):self.parent().open_at(page,x,y,w,h,preload=True)
     @QtCore.pyqtSlot(result=str)
     def State(self):return json.dumps(self.parent().state())
     @QtCore.pyqtSlot()
-    def Dismiss(self):self.parent().dismiss()
+    def Dismiss(self):
+        self.last_open=None
+        self.parent().dismiss()
 
 def main():
     QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling);QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_UseHighDpiPixmaps);app=QtWidgets.QApplication(sys.argv);app.setApplicationName('kylin-lqui-control-center');app.setWindowIcon(QtGui.QIcon(str(Path(__file__).with_name('icon.svg'))));app.setDesktopFileName('kylin-lqui-control-center');app.setQuitOnLastWindowClosed(False)

@@ -120,6 +120,7 @@ class GlassCard(QtWidgets.QFrame):
         image=getattr(self.owner,'backdrop',QtGui.QImage());start=getattr(self.owner,'backdrop_origin',QtCore.QPoint())
         return ('fallback',image.cacheKey(),origin.x()-start.x(),origin.y()-start.y(),self.width(),self.height())
     def paintEvent(self,event):
+        if getattr(self.owner,'popup_background',None) is not None:return
         painter=QtGui.QPainter(self)
         try:GlassCard.paint_background(self,painter)
         finally:painter.end()

@@ -58,6 +58,12 @@ class TestPeony(unittest.TestCase):
         with patch.object(adapter.gsettings_store,'get_all',return_value={'settings':keys,'errors':None}),patch.object(adapter.gsettings_store,'reset_boolean_defaults') as reset:
             adapter.activate('general','restore-file-defaults');reset.assert_called_once_with(['show-hidden-file'])
         with self.assertRaises(ValueError):adapter.activate('plugins','restore-file-defaults')
+    def test_station_link_replaces_independent_model_controls(self):
+        adapter.cli_settings.update({'command':'LQUI_FOLDER_CLI=1 exec cmd'})
+        items={f['id']:f for f in adapter.page('terminal')['fields']}
+        self.assertIn('AI 小站',items['model-note']['value'])
+        self.assertNotIn('cli:model',items)
+        self.assertNotIn('cli:reasoningEffort',items)
     def test_model_preferences_roundtrip_and_survive_appearance_reset(self):
         adapter.set_value('terminal','cli:model',json.dumps({'value':1}))
         adapter.set_value('terminal','cli:reasoningEffort',json.dumps({'value':6}))

@@ -55,7 +55,7 @@ class GlobalEffectsCard(SettingsGroup):
         self.casting_switch = Switch('投屏时自动轻量')
         self.casting_switch.clicked.connect(lambda checked: self.save(effects_policy.set_casting_lite, checked))
         self.add_row(SettingRow('投屏时自动轻量', self.casting_switch,
-            '检测到投屏程序（如 MAXHUB 传屏 ExceedShare）运行时，临时切到轻量；投屏结束自动恢复。', boolean=True))
+            '使用 DP / HDMI 外接大屏或启动传屏助手时，临时关闭截屏取景和动画。结束后恢复原档位。', boolean=True))
 
         # Session status: automatic degradation or casting cap, with a way back.
         self.health_row = QtWidgets.QWidget(); line = QtWidgets.QHBoxLayout(self.health_row)

@@ -67,7 +67,10 @@ class MappedSurface(unittest.TestCase):
         def defer(work,done,pool=None):
             if pool is self.window.material_pool:pending.append((work,done))
             else:job(work,done,pool=pool)
-        self.window.job=defer;self.open();self.assertEqual(len(pending),1)
+        self.window.job=defer
+        self.window.open_at('home',self.anchor.x(),self.anchor.y(),40,40)
+        QtTest.QTest.qWait(100)
+        self.assertEqual(len(pending),1)
         self.assertTrue(self.window.opening_pending);self.assertEqual(self.window.windowOpacity(),0)
         self.assertEqual(self.window.popup_progress,0);self.assertFalse(self.window.state()['motionRunning'])
         work,done=pending.pop();done({'ok':True,'data':work()})

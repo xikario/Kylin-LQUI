@@ -1,4 +1,5 @@
 #include "CandidateWindow.h"
+#include "PopupStyle.h"
 #include "PinyinTones.h"
 #include <QApplication>
 #include <QScreen>
@@ -55,7 +56,12 @@ CandidateWindow::CandidateWindow(QWidget *parent, bool preview)
     setConfiguration(loadCandidateConfig());
     m_update.setSingleShot(true);
     connect(&m_update,&QTimer::timeout,this,&CandidateWindow::refresh);
-    m_optics.setOptics(m_config.refraction,m_config.shade,m_config.highlight,m_config.chroma);
+    m_optics.setCornerExponent(3.0);
+    m_optics.setGrain(true);
+    LquiEffects::onChanged(this, [this] {
+        m_material = {};
+        if (isVisible()) schedule();
+    });
     capture=[](const QRect &rect) {
         // High-DPI auto scaling is disabled: the protocol and root coordinates
         // are physical X11 pixels. Fonts still respect the screen's Xft DPI.
@@ -177,6 +183,7 @@ void CandidateWindow::schedule() {
     if (!m_update.isActive()) m_update.start(0);
 }
 void CandidateWindow::warmUp() {
+    if (!LquiEffects::glassMaterial()) return;
     QImage sample(64,40,QImage::Format_RGB32); sample.fill(QColor(72,88,105));
     m_optics.setWallpaper(sample); m_optics.renderPanel(sample.rect(),12);
     qInfo()<<"[liquid-candidate] warmed material backend:"<<(m_optics.usedGpu()?"GPU Snell refraction":"CPU blur fallback");
@@ -330,7 +337,7 @@ void CandidateWindow::refresh() {
     const QRect target=place(size,state.spot,available,px(4));
     const bool opening=!isVisible();
     if (m_preview) setFixedSize(target.size()); else setGeometry(target);
-    prepareMaterial(opening || (m_preview && m_backdrop.isNull()));
+    prepareMaterial(opening || (m_preview && m_backdrop.isNull() && LquiEffects::liveCapture()));
     updateReadability();
     if (opening) { m_pressed=-1; m_wheel=0; show(); }
     update();
@@ -339,7 +346,14 @@ void CandidateWindow::refresh() {
 void CandidateWindow::prepareMaterial(bool opening) {
     const int shadow=px(m_config.shadowSize);
     const QRect body=geometry().adjusted(shadow,shadow,-shadow,-shadow);
-    if (opening) {
+    const auto level = LquiEffects::level();
+    if (level != m_materialLevel) {
+        m_material = {};
+        m_materialLevel = level;
+    }
+    if (!LquiEffects::liveCapture()) {
+        m_backdrop = {};
+    } else if (opening) {
         QScreen *screen=QGuiApplication::screenAt(body.center());
         if (screen) {
             m_backdropRect=body.adjusted(-px(160),-px(100),px(400),px(160)).intersected(screen->geometry());
@@ -353,7 +367,54 @@ void CandidateWindow::prepareMaterial(bool opening) {
         }
         m_material={};
     }
-    if (!m_material.isNull() && m_materialGeometry==body) return;
+    if (!m_material.isNull() && m_materialGeometry.size()==body.size()
+        && (!LquiEffects::liveCapture() || m_materialGeometry.topLeft()==body.topLeft())) return;
+    const qreal radius = px(m_config.cornerRadius);
+    const QRectF local(QPointF(), body.size());
+    QImage card;
+    if (!LquiEffects::glassMaterial()) {
+        m_optics.setWallpaper({});
+        card = QImage(body.size(), QImage::Format_ARGB32_Premultiplied);
+        card.fill(Qt::transparent);
+        QPainter painter(&card);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.fillPath(PopupStyle::shape(local, radius), QColor(23,33,44));
+    } else {
+        card = renderGlass(body);
+    }
+    {
+        QPainter painter(&card);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceAtop);
+        if (level != LquiEffects::Level::Off && m_config.tintColor.alpha() > 0)
+            painter.fillRect(local, m_config.tintColor);
+        const bool light = luminance(sample(card,card.rect())) > .35;
+        const QColor border = m_config.autoContrast && light ? QColor(66,87,110,80) : m_config.borderColor;
+        const qreal width = qMax(1., m_scale*.65);
+        painter.setPen(QPen(border,width));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(PopupStyle::shape(local.adjusted(width/2,width/2,-width/2,-width/2), radius-width/2));
+    }
+    if (shadow == 0) {
+        m_material = card;
+    } else {
+        m_material = QImage(size(), QImage::Format_ARGB32_Premultiplied);
+        m_material.fill(Qt::transparent);
+        QPainter frame(&m_material);
+        frame.setRenderHint(QPainter::Antialiasing);
+        frame.translate(shadow, shadow);
+        if (level != LquiEffects::Level::Off) {
+            for (int i=shadow; i>0; --i) {
+                frame.fillPath(PopupStyle::shape(local.adjusted(-i/2.,0,i/2.,i), radius+i/2.),
+                               QColor(0,0,0,qMax(1,12-i)));
+            }
+        }
+        frame.drawImage(0,0,card);
+    }
+    m_materialGeometry=body; ++m_renders;
+}
+
+QImage CandidateWindow::renderGlass(const QRect &body) {
     // Never sample while the panel is visible: it would capture its own text.
     // A move/growth beyond this composition's cache uses a neutral continuation.
     QImage source(body.size(),QImage::Format_RGB32);
@@ -370,22 +431,21 @@ void CandidateWindow::prepareMaterial(bool opening) {
     light=light*light*(3-2*light);
     m_optics.setLightSurface(light);
     m_optics.setWallpaper(source);
-    m_material=m_optics.renderPanel(QRect(QPoint(),body.size()),px(m_config.cornerRadius));
-    m_materialGeometry=body; ++m_renders;
-    m_light=luminance(backdropColor(rect()))>.35;
-    if (m_renders==1) qInfo()<<"[liquid-candidate] material backend:"<<(m_optics.usedGpu()?"GPU Snell refraction":"CPU blur fallback");
+    const QImage card=m_optics.renderPanel(QRect(QPoint(),body.size()),px(m_config.cornerRadius));
+    if (m_renders==0) qInfo()<<"[liquid-candidate] material backend:"<<(m_optics.usedGpu()?"GPU Snell refraction":"CPU blur fallback");
+    return card;
 }
 
 QColor CandidateWindow::backdropColor(const QRect &area,QColor overlay) const {
-    const int shadow=px(m_config.shadowSize);
-    const QColor base=sample(m_material,area.translated(-shadow,-shadow));
-    return composite(overlay,composite(m_config.tintColor,base));
+    const int shadow = px(m_config.shadowSize);
+    const QRect body = m_material.rect().adjusted(shadow,shadow,-shadow,-shadow);
+    return composite(overlay,sample(m_material,area.intersected(body)));
 }
 QColor CandidateWindow::readableColor(QColor preferred,const QRect &area,QColor overlay) const {
-    if(!m_config.autoContrast)return preferred;
+    if(!m_config.autoContrast && m_materialLevel != LquiEffects::Level::Off)return preferred;
     const QColor bg=backdropColor(area,overlay);
-    if(contrast(preferred,bg)>=4.5)return preferred;
-    if(preferred==m_config.accentColor && contrast(QColor(16,70,122),bg)>=4.5)return QColor(16,70,122);
+    if(contrast(preferred,bg)>=7.0)return preferred;
+    if(preferred==m_config.accentColor && contrast(QColor(16,70,122),bg)>=7.0)return QColor(16,70,122);
     const QColor dark(17,25,35),light(245,248,253);
     return contrast(dark,bg)>contrast(light,bg)?dark:light;
 }
@@ -414,21 +474,7 @@ void CandidateWindow::updateReadability() {
 
 void CandidateWindow::paintEvent(QPaintEvent *) {
     QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
-    const int shadow=px(m_config.shadowSize);
-    QRectF body=rect().adjusted(shadow,shadow,-shadow,-shadow);
-    p.setPen(Qt::NoPen);
-    for (int i=shadow;i>0;--i) {
-        p.setBrush(QColor(0,0,0,qMax(1,12-i)));
-        p.drawRoundedRect(body.adjusted(-i/2.,0,i/2.,i),px(m_config.cornerRadius)+i/2.,px(m_config.cornerRadius)+i/2.);
-    }
-    p.drawImage(QPoint(shadow,shadow),m_material);
-    if (m_config.tintColor.alpha()>0) {
-        p.setPen(Qt::NoPen); p.setBrush(m_config.tintColor);
-        p.drawRoundedRect(body,px(m_config.cornerRadius),px(m_config.cornerRadius));
-    }
-    p.setBrush(Qt::NoBrush); p.setPen(QPen(m_config.autoContrast && m_light?QColor(66,87,110,80):m_config.borderColor,qMax(1.,m_scale*.65)));
-    p.drawRoundedRect(body.adjusted(.7,.7,-.7,-.7),px(m_config.cornerRadius),px(m_config.cornerRadius));
-
+    p.drawImage(0,0,m_material);
     if (!m_header.isEmpty()) {
         const QString header=m_drawHeader;
         const QFont headerFont=fontForText(header);

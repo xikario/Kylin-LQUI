@@ -1,6 +1,7 @@
 #pragma once
 #include "LiquidOpticsRenderer.h"
 #include "CandidateConfig.h"
+#include "../../ukui-liquid-desktop/shared/effects/EffectsPolicy.h"
 #include <QWidget>
 #include <QTimer>
 #include <QFont>
@@ -34,7 +35,7 @@ public:
     void warmUp();
     int captureCount() const { return m_captures; }
     int renderCount() const { return m_renders; }
-    bool usedGpu() const { return m_optics.usedGpu(); }
+    bool usedGpu() const { return m_materialLevel != LquiEffects::Level::Off && m_optics.usedGpu(); }
     const CandidateConfig &config() const { return m_config; }
     QVector<QRect> candidateRects() const { return m_items; }
     QVector<QRect> candidateTextRects(int index) const { return m_mainRects.value(index); }
@@ -64,6 +65,7 @@ private:
     void dismissComposition();
     QSize layoutContent(int maxWidth);
     void prepareMaterial(bool opening);
+    QImage renderGlass(const QRect &body);
     QTimer m_update;
     LiquidOpticsRenderer m_optics;
     QImage m_backdrop, m_material;
@@ -76,7 +78,7 @@ private:
     qreal m_scale=1;
     int m_captures=0, m_renders=0, m_pressed=-1, m_wheel=0;
     QColor backdropColor(const QRect &area, QColor overlay=Qt::transparent) const;
-    bool m_light=false;
+    LquiEffects::Level m_materialLevel = LquiEffects::Level::Full;
     bool m_preview=false;
     int m_previewWidth=0;
     CandidateConfig m_config;

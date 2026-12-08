@@ -33,7 +33,7 @@ def navigation_pages(module,pages):
         key=page['id'];parent=''
         if module=='fences':
             if key.startswith('fence:') or page.get('group')=='分区':parent='layout'
-            elif key in ('monitor','clock','activity','music','calendar','sync'):parent='widgets'
+            elif key in ('topbar','monitor','clock','activity','music','calendar','sync'):parent='widgets'
         parents[key]=parent if parent in available and parent!=key else ''
     ordered=[]
     for page in pages:
@@ -44,7 +44,7 @@ def navigation_pages(module,pages):
     return ordered
 
 ROLES = {'control', 'label', 'help', 'detail', 'warning', 'status', 'heading', 'preview', 'action'}
-COMPONENTS = {'auto', 'file-picker', 'preview', 'plugin-row'}
+COMPONENTS = {'auto', 'file-picker', 'preview', 'plugin-row', 'guide-topic'}
 KINDS = {'boolean', 'number', 'text', 'multiline', 'choice', 'tabs', 'list', 'action', 'toggle', 'note', 'heading', 'preview'}
 
 
@@ -135,6 +135,9 @@ def normalize_page(data, module='', page='', instance=0):
     known_groups = {g['key'] for g in definitions}
     for index, field in enumerate(fields):
         field['help']=plain_help(field.get('help',''))
+        if field.get('kind')=='preview' and field.get('previewRect'):
+            field.setdefault('previewScale',1.0)
+            if module=='fences' and page=='topbar':field['previewStatus']='示例读数'
         # Tooltip authors often repeat the already-visible field caption.
         lines=field['help'].splitlines()
         if len(lines)>1 and lines[0].strip()==str(field.get('label','')).strip():field['help']='\n'.join(lines[1:])
@@ -159,7 +162,38 @@ def normalize_page(data, module='', page='', instance=0):
         normalized['layout'] = 'grouped'
     normalized['groups'] = build_groups(normalized)
     if module=='ai' and page=='general':normalized['groups']=reply_profile_groups(normalized)
+    if module=='panel' and page=='effects' and not valid:
+        motion=window_effect_groups(fields)
+        if motion:
+            normalized['layout']='window-effects'
+            normalized['groups']=motion
     return normalized
+
+
+def window_effect_groups(fields):
+    """Arrange the existing UKUI controls; their owners still validate every change."""
+    named={f['name']:f for f in fields if f['_stable']}
+    required={'liquidWindowMagicLamp':'boolean', 'liquidWindowMagicDuration':'number',
+              'liquidWindowMagicReset':'action', 'liquidWindowMaximize':'boolean',
+              'liquidWindowBackendInfo':'note', 'liquidWindowBackendTrial':'action',
+              'liquidWindowBackendRestore':'action', 'liquidWindowEffectsStatus':'note'}
+    if any(named.get(name,{}).get('kind')!=kind for name,kind in required.items()):
+        return []
+    remaining=[f for f in fields if f['name'] not in required]
+    if any(f['kind']!='note' for f in remaining):
+        return []
+
+    def row(part,items):
+        return {'key':part, 'effectPart':part, 'actions':False, 'entity':'', 'order':0,
+                'fields':items, 'attachments':[]}
+
+    rows=[row('minimize',[named['liquidWindowMagicLamp']]),
+          row('duration',[named['liquidWindowMagicDuration'],named['liquidWindowMagicReset']]),
+          row('maximize',[named['liquidWindowMaximize']]),
+          row('feedback',[named['liquidWindowEffectsStatus']])]
+    advanced=[named['liquidWindowBackendInfo'],*remaining,named['liquidWindowBackendTrial'],named['liquidWindowBackendRestore']]
+    return [{'key':'motion','title':'','columns':1,'rows':rows,'sourceHeadings':[]},
+            {'key':'backend','title':'','columns':1,'rows':[row('backend',advanced)],'sourceHeadings':[]}]
 
 
 def reply_profile_groups(page):
@@ -263,6 +297,10 @@ def build_groups(page):
 
 def presentation_rows(row):
     """Unknown row combinations fall back to one visible field per row."""
+    if any(f['_ui'].get('component')=='guide-topic' for f in row['fields']):
+        if sum(f['kind']=='note' for f in row['fields'])==1 and all(f['kind'] in ('note','action') for f in row['fields']):
+            return [row]
+    if row.get('effectPart'):return [row]
     fields=row['fields'];kinds=[f['kind'] for f in fields]
     if row.get('entity'):
         plugin=kinds.count('heading')==1 and kinds.count('boolean')<=1 and all(f['kind'] in {'heading','boolean'} or f['kind']=='note' and (f['_role']=='detail' or str(f.get('name','')).startswith(('state:','unknown:'))) for f in fields)

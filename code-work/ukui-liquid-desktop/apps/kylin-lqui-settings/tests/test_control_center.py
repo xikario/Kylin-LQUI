@@ -5,9 +5,10 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from PyQt5 import QtCore,QtGui,QtWidgets,QtTest
 from system_backend import SystemBackend,NM,NMP,calendar_data
-from control_center import ControlCenter
+from control_center import Adaptor,ControlCenter
 from audio_events import AudioEvents
 from volume_feedback import VolumeFeedback
+import popup_style
 
 SAMPLE={'audio':{'available':True,'selected':{'id':'speaker','volume':42,'muted':False},'outputs':[{'id':'speaker','name':'内置扬声器'},{'id':'headset','name':'USB 耳机'}]},'wifi':{'available':True,'hardwareEnabled':True,'enabled':True,'devices':['/device'],'networks':[{'id':'/ap','ssid':'测试无线网络','strength':88,'connected':True,'profile':'/profile','security':'psk'},{'id':'/other','ssid':'访客网络','strength':60,'connected':False,'profile':'','security':'open'}]},'power':{'available':True,'present':True,'percentage':76,'state':2,'onBattery':True,'timeToEmpty':7200,'capacity':95,'profiles':['balanced','power-saver'],'activeProfile':'balanced'}}
 SAMPLE.update(bluetooth={'available':True,'enabled':True,'devices':[{'id':'/device1','name':'蓝牙耳机','paired':True,'connected':False}]},brightness={'available':True,'value':80,'maximum':512},media={'available':True,'player':{'title':'测试曲目','artist':'测试播放器','canControl':True,'canPrevious':True,'canNext':True,'playing':True,'service':'org.mpris.MediaPlayer2.fixture'},'players':[]},notifications={'available':True,'dndAvailable':True,'dnd':False,'entries':[],'systemCount':0},session={'actions':{key:True for key in ('lock','suspend','hibernate','logout','reboot','poweroff')}})
@@ -20,6 +21,31 @@ configuration=tempfile.TemporaryDirectory(prefix='lqui-control-test-')
 os.environ['XDG_CONFIG_HOME']=configuration.name
 app=QtWidgets.QApplication([])
 app.setQuitOnLastWindowClosed(False)
+
+class PopupMotion(unittest.TestCase):
+    def test_transform_policy_and_endpoints(self):
+        rect=QtCore.QRectF(12,18,240,120)
+        canvas=QtGui.QImage(300,200,QtGui.QImage.Format_ARGB32_Premultiplied)
+        p=QtGui.QPainter(canvas)
+        try:
+            p.translate(7,11)
+            original=p.worldTransform()
+            for tier,reduced in [('balanced',False),('lite',False),('off',False),('full',True),('full',False)]:
+                with patch('effects_policy.level',return_value=tier),patch('effects_policy.reduced_motion',return_value=reduced):
+                    for progress in (-.1,0.,.999,1.,1.1,.5):
+                        for edge in (2,3):
+                            p.setWorldTransform(original)
+                            popup_style.apply_paint_transform(p,rect,edge,progress)
+                            transform=p.worldTransform()
+                            if tier=='full' and not reduced and progress==.5:
+                                self.assertAlmostEqual(transform.m11(),.99725)
+                                self.assertAlmostEqual(transform.m22(),.99725)
+                                center=original.map(rect.center())
+                                self.assertAlmostEqual(transform.map(rect.center()).x(),center.x())
+                                self.assertAlmostEqual(transform.map(rect.center()).y(),center.y()+(-.5 if edge==2 else .5))
+                            else:self.assertEqual(transform,original)
+        finally:p.end()
+
 class ControlUi(unittest.TestCase):
     def setUp(self):
         self.window=ControlCenter(Fixture);self.window.open_at('home',1500,1030,40,40)
@@ -28,6 +54,26 @@ class ControlUi(unittest.TestCase):
         self.assertTrue(self.window.data);self.assertFalse(self.window.reading)
     def tearDown(self):
         self.window.hide();self.window.poll.stop();self.window.material_pool.waitForDone(5000);QtCore.QThreadPool.globalInstance().waitForDone(5000);QtTest.QTest.qWait(10);self.window.hide();self.window.deleteLater();QtTest.QTest.qWait(10)
+    def test_popup_frames_composite_cached_cards_in_place(self):
+        w=self.window
+        with patch('effects_policy.level',return_value='full'),patch('effects_policy.reduced_motion',return_value=False):
+            before=w.grab().toImage()
+            w.animate_popup(False);w.popup_motion.pause()
+            surface=w.popup_background
+            self.assertIsNotNone(surface)
+            window_rect=w.geometry()
+            with patch.object(w,'cache_popup_background',side_effect=AssertionError('rebuilt surface during fade')):
+                w.popup_frame(1.);at_rest=w.grab().toImage()
+                w.popup_frame(.2);moving=w.grab().toImage()
+                self.assertEqual(w.geometry(),window_rect)
+                self.assertIs(w.popup_background,surface)
+                self.assertNotEqual(at_rest,moving)
+                # At rest the flat card edges and gaps keep their live positions.
+                y=w.media_card.mapTo(w,QtCore.QPoint(0,22)).y()
+                dpr=w.devicePixelRatioF()
+                for x in range(w.width()):
+                    self.assertAlmostEqual(before.pixelColor(int(x*dpr),int(y*dpr)).alpha(),
+                                           at_rest.pixelColor(int(x*dpr),int(y*dpr)).alpha(),delta=2)
     def test_pages_fit_screen_and_have_content(self):
         root=Path(os.environ.get('LQUI_CENTER_ARTIFACT','/tmp/lqui-control-center'));root.mkdir(exist_ok=True,parents=True)
         for page in ('home','wifi','bluetooth','sound','power','calendar'):
@@ -257,6 +303,81 @@ class ControlUi(unittest.TestCase):
         self.assertIsNone(self.window.native_glass)
         with patch.object(QtWidgets.QApplication,'quit') as quit:
             self.window.quit_if_idle();quit.assert_not_called()
+    def test_slow_controls_allow_one_open_and_escape_while_reading(self):
+        w=self.window
+        w.hide()
+        saved=[]
+        original_job=w.job
+        def defer_controls(work,done,pool=None):
+            if work.__name__=='read':
+                saved.append(done)
+            else:
+                original_job(work,done,pool=pool)
+        w.job=defer_controls
+        anchor=(1500,1030,175,48)
+        w.open_at('sound',*anchor,preload=True)
+        QtTest.QTest.qWait(120)
+        for _ in range(4):
+            w.open_at('sound',*anchor)
+        self.assertTrue(w.isVisible())
+        QtTest.QTest.qWait(850)
+        self.assertEqual(w.popup_progress,1.)
+        self.assertFalse(w.volume.isEnabled())
+        self.assertFalse(w.brightness.isEnabled())
+        self.assertIn('读取',w.volume_label.text())
+        self.assertEqual(len(saved),1)
+        QtTest.QTest.keyClick(w,QtCore.Qt.Key_Escape)
+        QtTest.QTest.qWait(300)
+        saved.pop()({'ok':True,'data':copy.deepcopy(SAMPLE)})
+        QtTest.QTest.qWait(80)
+        self.assertFalse(w.isVisible())
+        self.assertFalse(w.poll.isActive())
+
+    def test_delayed_material_and_controls_recover_after_opening_deadline(self):
+        w=self.window
+        w.hide()
+        pending=[]
+        w.job=lambda work,done,**kwargs:pending.append((work,done))
+        w.open_at('sound',1500,1030,175,48)
+        QtTest.QTest.qWait(850)
+        self.assertEqual(w.popup_progress,1.)
+        self.assertFalse(w.volume.isEnabled())
+        controls=next(done for work,done in pending if work.__name__=='read')
+        controls({'ok':True,'data':copy.deepcopy(SAMPLE)})
+        self.assertTrue(w.volume.isEnabled())
+        self.assertEqual(w.volume_label.text(),'42%')
+        self.assertEqual(w.brightness_label.text(),'80%')
+        class LateGlass:
+            def close(self):self.closed=True
+        glass=LateGlass()
+        material=next(done for work,done in pending if work.__name__=='prepare')
+        material({'ok':True,'data':glass})
+        self.assertTrue(glass.closed)
+        self.assertIsNone(w.native_glass)
+        self.assertEqual(w.popup_progress,1.)
+
+    def test_home_margin_click_dismisses_the_cards_together(self):
+        w=self.window
+        QtTest.QTest.mouseClick(w,QtCore.Qt.LeftButton,pos=QtCore.QPoint(2,2))
+        QtTest.QTest.qWait(300)
+        self.assertFalse(w.isVisible())
+
+    def test_queued_tray_toggles_close_once_with_reduced_motion(self):
+        w=self.window
+        adaptor=Adaptor(w)
+        anchor=(1500,1030,40,40)
+        with patch.object(w,'reduced_motion',return_value=True):
+            for _ in range(6):
+                adaptor.Open('home',*anchor)
+            self.assertFalse(w.isVisible())
+            QtTest.QTest.qWait(160)
+            adaptor.Open('home',*anchor)
+            self.assertTrue(w.isVisible())
+            adaptor.Dismiss()
+            self.assertFalse(w.isVisible())
+            adaptor.Open('wifi',*anchor)
+            adaptor.Open('sound',*anchor)
+            self.assertEqual(w.entry,'sound')
     def test_hover_preload_is_invisible_then_click_reuses_the_material(self):
         self.window.hide();self.window.open_at('home',1500,1030,40,40,preload=True)
         QtTest.QTest.qWait(500)
@@ -272,6 +393,33 @@ class ControlUi(unittest.TestCase):
         self.window.preload_expiry.start(20);QtTest.QTest.qWait(250)
         self.assertFalse(self.window.isVisible());self.assertFalse(self.window.preloading)
         self.assertIsNone(self.window.native_glass);self.assertFalse(self.window.poll.isActive())
+    def test_lite_opens_without_hover_work_or_waiting_for_controls(self):
+        w=self.window
+        w.hide()
+        pending=[]
+        with patch('effects_policy.live_capture',return_value=False), patch.object(w,'reduced_motion',return_value=True), patch.object(w,'job',side_effect=lambda method,done,pool=None:pending.append(done)):
+            w.open_at('sound',1500,1030,40,40,preload=True)
+            self.assertFalse(w.isVisible())
+            self.assertFalse(pending)
+            w.open_at('sound',1500,1030,40,40)
+            QtTest.QTest.qWait(70)
+            self.assertTrue(w.isVisible())
+            self.assertEqual(w.popup_progress,1.)
+            self.assertFalse(w.volume.isEnabled())
+            self.assertIsNone(w.native_glass)
+
+    def test_open_on_another_panel_reanchors_an_already_visible_page(self):
+        w=self.window
+        anchor=(1150,700,90,40)
+        w.open_at('home',*anchor)
+        QtTest.QTest.qWait(900)
+        self.assertTrue(w.isVisible())
+        self.assertEqual(w.anchor,QtCore.QRect(*anchor))
+        self.assertEqual(w.popup_progress,1.)
+        w.open_at('home',*anchor)
+        QtTest.QTest.qWait(350)
+        self.assertFalse(w.isVisible())
+
     def test_switching_tray_entries_keeps_the_shared_popup_open(self):
         self.window.dialog_open=True;self.window.hide()
         anchor=(1500,1030,175,48)

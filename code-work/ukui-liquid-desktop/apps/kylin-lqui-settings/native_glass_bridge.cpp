@@ -77,14 +77,11 @@ int lqui_glass_render(void *handle,int x,int y,int width,int height,double dpr,d
             }
             activeContext=context;session->dpr=dpr;
         }
-        session->renderer.setAdaptiveSmoke(context->adaptiveSmoke);
-        QImage image=session->renderer.renderPanel(rect.translated(-context->region.topLeft()),radius);
+        QImage image = CohesiveGlass::renderPopup(session->renderer, rect.translated(-context->region.topLeft()),
+                                                  radius, context->adaptiveSmoke);
         context->usedGpu=session->renderer.usedGpu();
         if(image.isNull()||image.size()!=expected)return 0;
-        QPainterPath shape;shape.addRoundedRect(QRectF(0,0,width,height),radius,radius);
-        // Adaptive smoke already includes its reading veil. Applying the old
-        // wide veil again would recreate a bright embossed band on white.
-        image=LiquidMaterial::bodyTone(image,.34*(1-session->renderer.adaptiveSmokeAmount()),shape).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        image=image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
         for(int row=0;row<image.height();++row){
             std::memcpy(out+row*stride,image.constScanLine(row),outWidth*4);
         }

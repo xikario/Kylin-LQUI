@@ -1,4 +1,7 @@
 import importlib.util
+import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 import sqlite3
@@ -9,6 +12,60 @@ sys.path.insert(0,str(Path(__file__).parents[1]/'scripts'))
 spec=importlib.util.spec_from_file_location('reader',Path(__file__).parents[1]/'scripts/calendar_snapshot.py')
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 class CalendarTests(unittest.TestCase):
+    def test_personal_task_cli_round_trip_and_version_conflicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root/'data/lqui-calendar/tasks.sqlite'
+            env = dict(os.environ, XDG_DATA_HOME=str(root/'data'))
+            args = ['--database', str(root/'absent.db'), '--begin', '2026-12-08', '--end', '2026-12-08']
+
+            def run(flags, change=None, status=0):
+                result = subprocess.run([sys.executable, m.__file__, *flags], env=env, text=True,
+                                        input=json.dumps(change), capture_output=True)
+                self.assertEqual(result.returncode, status, result.stderr or result.stdout)
+                return json.loads(result.stdout)
+
+            def write(status=0, **change):
+                return run(['--tasks-db', str(db), '--mutate-task'], change, status)
+
+            self.assertEqual(run(args)['tasks'], [])
+            self.assertFalse(db.parent.exists())
+            override = ['--tasks-db', str(root/'other.sqlite')]
+            self.assertEqual(run([*override, '--mutate-task'], dict(action='add', title='另一个库', date='2026-12-08')), {})
+            self.assertEqual(run([*args, *override])['tasks'][0]['title'], '另一个库')
+            self.assertFalse(db.exists())
+            self.assertEqual(write(action='add', title='  原标题  ', date='2026-12-08'), {})
+            original, = run(args)['tasks']
+            key = original['id']
+            self.assertEqual(original, dict(id=key, title='原标题', date='2026-12-08', completed=0, version=1))
+            self.assertEqual(write(action='complete', id=key, version=1, completed=True), {})
+            for change in [dict(action='complete', completed=False), dict(action='delete'),
+                           dict(action='edit', title='旧编辑', date='2026-12-09')]:
+                self.assertIn('已变化', write(1, id=key, version=1, **change)['error'])
+            self.assertEqual(write(action='edit', id=key, version=2, title='改名', date='2026-12-09'), {})
+            self.assertEqual(run(args)['tasks'], [dict(id=key, title='改名', date='2026-12-09', completed=1, version=3)])
+            self.assertEqual(write(action='delete', id=key, version=3), {})
+            self.assertEqual(run(args)['tasks'], [])
+            self.assertFalse((root/'absent.db').exists())
+
+    def test_bad_task_database_does_not_hide_native_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bad = root/'tasks.sqlite'
+            bad.write_bytes(b'not a database')
+            native = root/'native.db'
+            with sqlite3.connect(native) as conn:
+                conn.execute('CREATE TABLE Schedule(id,descript,start_date,end_date,start_hour,start_minute)')
+                conn.execute("INSERT INTO Schedule VALUES ('one','会议','2026-12-08','2026-12-08',9,0)")
+            result = subprocess.run([sys.executable, m.__file__, '--tasks-db', str(bad), '--database',
+                                     str(native), '--begin', '2026-12-08', '--end', '2026-12-08'],
+                                    text=True, capture_output=True, check=True)
+            snapshot = json.loads(result.stdout)
+            self.assertEqual([item['title'] for item in snapshot['items']], ['会议'])
+            self.assertEqual(snapshot['tasks'], [])
+            self.assertTrue(snapshot['taskError'])
+            self.assertEqual(bad.read_bytes(), b'not a database')
+
     def test_native_dates_spans_and_repeats_are_read_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             db=Path(tmp)/'calendar.db'

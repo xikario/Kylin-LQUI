@@ -349,7 +349,13 @@ static int runDeskletTest(const QString &root)
             const QRect original=activity->geometry();
             activity->move(icon->pos());settle(100);
             check(avoidsWidgets(icon),"moving a widget over an icon relocates the icon");
-            activity->setGeometry(original);settle(100);
+            if(activity->geometry()!=original){
+                const int builds=activity->materialBuilds();
+                activity->setGeometry(original);
+                QElapsedTimer reposition;reposition.start();
+                while(activity->materialBuilds()==builds && reposition.elapsed()<3000)settle(20);
+                check(activity->materialBuilds()>builds,"restoring the activity position finishes its wallpaper rebuild before sampling");
+            }
         }
         // Real X11 property changes on an isolated X server exercise the recorder.
         Display *display=XOpenDisplay(nullptr);check(display!=nullptr,"activity X11 connection opens");

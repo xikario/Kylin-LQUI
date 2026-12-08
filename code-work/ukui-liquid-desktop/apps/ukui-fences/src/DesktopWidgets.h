@@ -1,6 +1,8 @@
+#include "WeatherClock.h"
 #pragma once
 #include "DeskletModels.h"
 #include <QWidget>
+#include <QPointer>
 #include <QTimer>
 #include <QImage>
 #include <QPixmap>
@@ -18,7 +20,7 @@ namespace LiquidMaterial { class Preparation; struct Prepared; }
 class LiquidDesklet : public QWidget {
     Q_OBJECT
 public:
-    LiquidDesklet(DesktopCanvas *canvas, const QString &key, const QString &title, QSize size);
+    LiquidDesklet(DesktopCanvas *canvas, const QString &key, const QString &title, QSize minimum, QSize fallback = {});
     ~LiquidDesklet() override;
     static bool autoStartEnabled(const QString &key);
     static void setAutoStart(const QString &key, bool on);
@@ -49,7 +51,7 @@ protected:
     virtual void paintContent(QPainter &p) = 0;
     virtual void arrangeControls() = 0;
     virtual void extendMenu(class QMenu &) {}
-    QPushButton *button(const QString &text, const QString &name);
+    QPushButton *button(const QString &text, const QString &name, bool native=false);
     void text(QPainter &p, const QRectF &rect, const QString &value, int size,
               const QColor &color, bool bold = false, int align = Qt::AlignCenter) const;
     // Fence-style drawer between `shutHeight` and `openHeight`. The open card
@@ -95,6 +97,8 @@ class ClockDesklet final : public LiquidDesklet {
 public:
     explicit ClockDesklet(DesktopCanvas *canvas);
     ~ClockDesklet() override;
+    void reloadStyle();
+    static QPixmap preview(DesktopCanvas *canvas,const ClockStyle &options);
     const CountdownState &countdown() const { return m_countdown; }
     int faceMaterialBuilds() const { return m_faceBuilds; }
     int tickInterval() const { return m_tick.isActive() ? m_tick.interval() : 0; }
@@ -103,10 +107,16 @@ public slots:
     void tick();
 protected:
     void paintContent(QPainter &p) override;
+    void mouseDoubleClickEvent(QMouseEvent *) override;
+    void mouseMoveEvent(QMouseEvent *) override;
     void arrangeControls() override;
     void showEvent(QShowEvent *) override;
     void hideEvent(QHideEvent *) override;
 private:
+    ClockDesklet(DesktopCanvas *canvas,const ClockStyle &style);
+    bool overWeather(const QPoint &position) const;
+    ClockStyle m_style;
+    WeatherClock *m_weather=nullptr;
     void persist();
     void updateControls();
     void syncTick();
@@ -137,10 +147,11 @@ protected:
     void mouseMoveEvent(QMouseEvent *) override;
     void mousePressEvent(QMouseEvent *) override;
     void leaveEvent(QEvent *) override;
+    void showEvent(QShowEvent *) override;
     void hideEvent(QHideEvent *) override;
 private:
     QString hoverText(const QPoint &position,QString *key=nullptr) const;
-    ActivityRecorder *m_recorder;
+    QPointer<ActivityRecorder> m_recorder;
     QPushButton *m_pause = nullptr;
     QPushButton *m_details=nullptr;
     QList<QPair<QRectF, QDate>> m_cells;

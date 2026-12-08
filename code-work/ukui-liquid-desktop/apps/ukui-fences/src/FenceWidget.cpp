@@ -7,6 +7,7 @@
 #include <memory>
 #include "FenceWidget.h"
 #include "GlassFinish.h"
+#include "CohesiveGlass.h"
 #include "LiquidPopup.h"
 #include <QDebug>
 #include <QElapsedTimer>
@@ -17,6 +18,7 @@
 #include "VideoWallpaperRegion.h"
 
 #include <QPainter>
+#include <QPixmapCache>
 #include <QPainterPath>
 #include <QMouseEvent>
 #include <QContextMenuEvent>
@@ -30,6 +32,8 @@
 #include <QDrag>
 #include <QMenu>
 #include <QAction>
+#include <QActionGroup>
+#include <QScrollBar>
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -68,6 +72,32 @@ namespace {
 
 constexpr const char *kInternalFileDragMime =
     "application/x-ukui-fences-file-drag";
+
+QPixmap titleBadge(const QIcon &icon, const QString &name, int side, qreal dpr)
+{
+    const QString key = QStringLiteral("lqui-fence-title-art:%1:%2:%3:%4:%5")
+        .arg(icon.cacheKey()).arg(QIcon::themeName(), name).arg(side).arg(dpr);
+    QPixmap badge;
+    if (QPixmapCache::find(key, &badge)) return badge;
+    // Resolve again on a theme switch, including an icon missing in the old theme.
+    const auto art = name.isEmpty() ? icon : QIcon::fromTheme(name, QIcon(":/fence-icons/orbit.svg"));
+    const QRect tile(0, 0, side, side);
+    badge = QPixmap(QSize(qRound(side * dpr), qRound(side * dpr)));
+    badge.setDevicePixelRatio(dpr);
+    badge.fill(Qt::transparent);
+    QPainter p(&badge);
+    p.setRenderHint(QPainter::Antialiasing);
+    if (art.isNull()) {
+        p.setPen(QPen(QColor(255, 255, 255, 120), 1));
+        p.setBrush(QColor(255, 255, 255, 30));
+        p.drawRoundedRect(QRectF(tile).adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
+    } else {
+        art.paint(&p, tile);
+    }
+    p.end();
+    QPixmapCache::insert(key, badge);
+    return badge;
+}
 
 QString normalizedStoredPath(const QString &path)
 {
@@ -158,6 +188,17 @@ FenceWidget::FenceWidget(const QString &title,
     m_iconViewport->setMouseTracking(true);
     m_iconViewport->installEventFilter(this);
     m_iconViewport->show();
+    m_columnScroll = new QScrollBar(Qt::Horizontal, this);
+    m_columnScroll->setObjectName("fenceColumnScroll");
+    m_columnScroll->setAccessibleName("横向浏览分区文件");
+    m_columnScroll->setFocusPolicy(Qt::NoFocus);
+    m_columnScroll->setStyleSheet("QScrollBar:horizontal{background:transparent;height:12px;margin:0;}"
+        "QScrollBar::handle:horizontal{background:rgba(220,228,240,68);border-radius:3px;min-width:28px;margin:3px 0;}"
+        "QScrollBar::handle:horizontal:hover{background:rgba(235,242,252,175);}"
+        "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal{width:0;}"
+        "QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal{background:transparent;}");
+    m_columnScroll->hide();
+    connect(m_columnScroll, &QScrollBar::valueChanged, this, [this] { layoutIcons(); });
     m_expandedH = qMax(TITLE_H + 60, geo.height());
     m_glassPointerEffect = new PointerEffect(this, [this](const QPoint &pos, bool inside) {
         inside = inside && m_liquidGlassEnabled;
@@ -166,10 +207,7 @@ FenceWidget::FenceWidget(const QString &title,
         const qreal next = !isVisible() ? 0.0 : smoothToward(m_glassHover, target, step);
         if (next == target) m_glassHoverClock.invalidate();
         if (pos != m_glassPointer || next != m_glassHover) {
-            QPainterPath rim;
-            if (m_magneticEdge != MagneticEdge::None && m_magneticContour.size() >= 2)
-                rim = fenceShapePath();
-            else rim = GlassFinish::squirclePath(QRectF(rect()).adjusted(0.8,0.8,-0.8,-0.8),9.2);
+            const QPainterPath rim = fenceShapePath(true);
             QRegion damage;
             if (m_glassHover > 0) damage |= pointerRimDamage(rim, m_glassPointer, 110);
             if (next > 0) damage |= pointerRimDamage(rim, pos, 110);
@@ -345,6 +383,7 @@ void FenceWidget::setEmbeddedWidget(QWidget *widget)
         return;
     }
     widget->setParent(this);
+    m_columnScroll->hide();
     m_iconViewport->hide();
     for (DesktopIcon *icon : m_icons) icon->hide();
     widget->setGeometry(MARGIN, TITLE_H + 4,
@@ -402,6 +441,7 @@ void FenceWidget::setCollapsed(bool c)
             m_collapseContentPos = content->pos();
         }
         m_iconViewport->hide();
+        m_columnScroll->hide();
         if (m_embeddedWidget) m_embeddedWidget->hide();
         m_hideCollapseArrow = true;
         m_collapseSnapshot = grab();
@@ -410,6 +450,7 @@ void FenceWidget::setCollapsed(bool c)
     }
     m_collapsed = c;
     m_iconViewport->hide();
+    m_columnScroll->hide();
     if (m_embeddedWidget) m_embeddedWidget->hide();
     setGeometry(start);
     updateShapeMask();
@@ -738,8 +779,11 @@ void FenceWidget::insertItem(const DesktopItem &item, int index)
             this, [this, icon](const QString &oldPath, const QString &newPath) {
         emit fileRenamedForUndo(oldPath, newPath);
         DesktopItem item = DesktopItem::fromPath(newPath);
-        if (item.isValid())
+        if (item.isValid()) {
             icon->setItem(item);
+            applySort();
+            layoutIcons();
+        }
         emit geometryChanged();
     });
     connect(icon, &DesktopIcon::filesDroppedToTrash,
@@ -750,6 +794,7 @@ void FenceWidget::insertItem(const DesktopItem &item, int index)
         emit geometryChanged();
     });
     m_icons.insert(qBound(0, index, m_icons.size()), icon);
+    applySort();
     applyEffectiveIconFont(icon);
     if (item.isSystemIcon && item.filePath == QLatin1String("trash:///"))
         icon->refreshTrashIcon();
@@ -768,6 +813,16 @@ int FenceWidget::dropInsertionIndex(const QPoint &pos) const
     if (count == 0)
         return 0;
 
+    if (m_viewMode == ViewMode::Columns) {
+        const auto columns = columnLayout();
+        const int x = qMax(0, pos.x() - columns.left + m_columnScroll->value());
+        const int y = qMax(0, pos.y() - contentTop());
+        const int pitch = listRowHeight() + LIST_ROW_GAP;
+        const int column = x / (columns.cellWidth + ICON_GAP);
+        const int row = qMin(columns.rows, y / pitch + (y % pitch > listRowHeight() / 2));
+        return qMin(count, column * columns.rows + row);
+    }
+
     const int iconW = qRound(ICON_W * m_iconScale);
     const int iconH = qRound(ICON_H * m_iconScale);
     const int stepX = iconW + ICON_GAP;
@@ -778,6 +833,15 @@ int FenceWidget::dropInsertionIndex(const QPoint &pos) const
     const int contentY = pos.y() - contentTop() + m_scrollOffset;
     if (contentY < 0)
         return 0;
+
+    // 列表视图：按行高换算成行号，按行中点决定插在该行前还是后
+    if (m_viewMode == ViewMode::List) {
+        const int rowH = listRowHeight() + LIST_ROW_GAP;
+        const int row = contentY / rowH;
+        const int withinY = contentY % rowH;
+        const int index = row + (withinY > listRowHeight() / 2 ? 1 : 0);
+        return qBound(0, index, count);
+    }
 
     const int row = qMax(0, contentY / stepY);
     const int contentX = pos.x() - leftInset;
@@ -809,6 +873,7 @@ QList<DesktopIcon *> FenceWidget::reorderedIcons(const QStringList &paths,int ta
     }
     adjusted=qBound(0,adjusted,remaining.size());
     for(auto *icon:moving)remaining.insert(adjusted++,icon);
+    if (m_foldersFirst) std::stable_partition(remaining.begin(), remaining.end(), [](DesktopIcon *icon){return icon->item().isDir;});
     return remaining;
 }
 
@@ -816,7 +881,13 @@ bool FenceWidget::moveItemsToIndex(const QStringList &paths, int targetIndex)
 {
     const auto order=reorderedIcons(paths,targetIndex);
     if(order==m_icons)return false;
-    m_icons=order;layoutIcons();emit geometryChanged();return true;
+    m_icons=order;
+    const bool wasSorted = m_sortMode != SortMode::Manual;
+    m_sortMode = SortMode::Manual;
+    layoutIcons();
+    if (wasSorted) emit sortOptionsChanged();
+    else emit geometryChanged();
+    return true;
 }
 
 QStringList FenceWidget::reorderPaths(const QMimeData *mime) const
@@ -918,7 +989,8 @@ int FenceWidget::contentTop() const
 
 int FenceWidget::contentViewportHeight() const
 {
-    return qMax(0, height() - contentTop() - CONTENT_BOTTOM_GAP);
+    const int bottom = m_viewMode == ViewMode::Columns ? 14 : CONTENT_BOTTOM_GAP;
+    return qMax(0, height() - contentTop() - bottom);
 }
 
 int FenceWidget::contentRightInset() const
@@ -933,6 +1005,40 @@ int FenceWidget::iconColumnCount(int iconW) const
     return qMax(1, (usableW + ICON_GAP) / stepX);
 }
 
+int FenceWidget::listRowHeight() const
+{
+    return qMax(22, qRound(LIST_ROW_H * m_iconScale));
+}
+
+FenceWidget::ColumnLayout FenceWidget::columnLayout() const
+{
+    const int left = magneticContentInset() + 4;
+    const int available = qMax(1, width() - left - MARGIN);
+    const int gap = ICON_GAP;
+    const int visibleColumns = qMax(1, (available + gap) / (qRound(172 * m_iconScale) + gap));
+    const int cellWidth = (available + gap) / visibleColumns - gap;
+    const int pitch = listRowHeight() + LIST_ROW_GAP;
+    int rows = qMax(1, (contentViewportHeight() + LIST_ROW_GAP) / pitch);
+    if (m_icons.size() > rows * visibleColumns)
+        rows = qMax(1, (contentViewportHeight() - m_columnScroll->sizeHint().height() + LIST_ROW_GAP) / pitch);
+    const int count = (m_icons.size() + rows - 1) / rows;
+    const int extent = count * (cellWidth + gap) - gap;
+    return {left, available, cellWidth, rows, qMax(0, extent - available)};
+}
+
+void FenceWidget::setViewMode(ViewMode mode)
+{
+    if (m_viewMode == mode) return;
+    clearReorderPreview(false);
+    if (m_columnPanStart >= 0 && mouseGrabber() == this) releaseMouse();
+    m_columnPanStart = -1;
+    m_viewMode = mode;
+    m_scrollOffset = 0;
+    { const QSignalBlocker block(m_columnScroll); m_columnScroll->setValue(0); }
+    layoutIcons();
+    emit viewModeChanged();
+}
+
 bool FenceWidget::iconBelongsToThisFence(DesktopIcon *icon) const
 {
     return icon && (icon->parentWidget() == this ||
@@ -943,6 +1049,7 @@ void FenceWidget::layoutIcons()
 {
     if (!m_collapseSnapshot.isNull()) return;
     if (m_embeddedWidget) {
+        m_columnScroll->hide();
         m_iconViewport->hide();
         m_embeddedWidget->setGeometry(
             MARGIN, TITLE_H + 4,
@@ -952,31 +1059,46 @@ void FenceWidget::layoutIcons()
         update();
         return;
     }
-    const int iconW = qRound(ICON_W * m_iconScale);
-    const int iconH = qRound(ICON_H * m_iconScale);
-    const int leftInset = magneticContentInset();
-    const int cols = iconColumnCount(iconW);
-    const int rows = m_icons.isEmpty()
-        ? 0
-        : (m_icons.size() + cols - 1) / cols;
-    m_contentHeight = rows > 0
-        ? rows * iconH + (rows - 1) * ICON_GAP
-        : 0;
+    const bool horizontal = m_viewMode == ViewMode::Columns;
+    const bool list = m_viewMode != ViewMode::Grid;
+    const int leftInset = magneticContentInset() + (list ? 4 : 0);
+    const ColumnLayout columns = horizontal ? columnLayout() : ColumnLayout{};
+    const int gridWidth = qRound(ICON_W * m_iconScale);
+    const int cellWidth = horizontal ? columns.cellWidth : list
+        ? qMax(1, width() - leftInset - contentRightInset() - 4) : gridWidth;
+    const int cellHeight = list ? listRowHeight() : qRound(ICON_H * m_iconScale);
+    const int rowGap = list ? LIST_ROW_GAP : ICON_GAP;
+    const int cols = list ? 1 : iconColumnCount(cellWidth);
+    const int rows = horizontal ? columns.rows : (m_icons.size() + cols - 1) / cols;
+    m_contentHeight = horizontal ? 0 : qMax(0, rows * (cellHeight + rowGap) - rowGap);
     clampScrollOffset();
 
-    const int top = contentTop();
-    const int viewportH = contentViewportHeight();
-    if (m_iconViewport) {
-        m_iconViewport->setGeometry(0, top, width(), viewportH);
-        m_iconViewport->setVisible(!m_collapsed && viewportH > 0);
+    const bool showBar = horizontal && columns.scrollRange > 0 && !m_collapsed;
+    const int barHeight = showBar ? m_columnScroll->sizeHint().height() : 0;
+    const int viewportH = qMax(0, contentViewportHeight() - barHeight);
+    const int viewportW = horizontal ? columns.availableWidth : width();
+    m_iconViewport->setGeometry(horizontal ? columns.left : 0, contentTop(), viewportW, viewportH);
+    m_iconViewport->setVisible(!m_collapsed && viewportH > 0);
+    if (horizontal) {
+        const QSignalBlocker block(m_columnScroll);
+        m_columnScroll->setRange(0, columns.scrollRange);
+        m_columnScroll->setPageStep(columns.availableWidth);
+        m_columnScroll->setSingleStep(cellWidth + ICON_GAP);
+        const int left = qMax(14,columns.left);
+        m_columnScroll->setGeometry(left, contentTop()+viewportH, qMax(0,width()-left-14), barHeight);
     }
-
-    const QRect visibleRect(0, 0, width(), viewportH);
+    m_columnScroll->setVisible(showBar);
+    const QRect visibleRect(0, 0, viewportW, viewportH);
     const auto order=m_reorderPreview.isEmpty()?m_icons:m_reorderPreview;
     for (int i = 0; i < order.size(); ++i) {
         auto *icon=order[i];
-        const QPoint pos(leftInset + (i%cols)*(iconW+ICON_GAP),
-                         (i/cols)*(iconH+ICON_GAP)-m_scrollOffset);
+        icon->setListMode(list);
+        if (list && icon->size() != QSize(cellWidth, cellHeight))
+            icon->setFixedSize(cellWidth, cellHeight);
+        const int col = horizontal ? i / rows : i % cols;
+        const int row = horizontal ? i % rows : i / cols;
+        const QPoint pos(col * (cellWidth + ICON_GAP) + (horizontal ? -m_columnScroll->value() : leftInset),
+                         row * (cellHeight + rowGap) - m_scrollOffset);
         auto *animation=icon->findChild<QPropertyAnimation *>("fenceReorderAnimation",Qt::FindDirectChildrenOnly);
         if(animation)animation->stop();
         if(m_animateReorder && icon->isVisible() && icon->pos()!=pos) {
@@ -1085,6 +1207,14 @@ void FenceWidget::clampScrollOffset()
 
 void FenceWidget::wheelEvent(QWheelEvent *e)
 {
+    if (m_viewMode == ViewMode::Columns && !m_collapsed && m_columnScroll->maximum() > 0) {
+        const QPoint pixels = e->pixelDelta();
+        const QPoint delta = pixels.isNull() ? e->angleDelta() : pixels;
+        const int amount = qAbs(delta.x()) >= qAbs(delta.y()) ? delta.x() : delta.y();
+        m_columnScroll->setValue(m_columnScroll->value() - (pixels.isNull() ? amount/2 : amount));
+        e->accept();
+        return;
+    }
     if (m_collapsed || m_contentHeight <= contentViewportHeight()) {
         QWidget::wheelEvent(e);
         return;
@@ -1479,12 +1609,13 @@ void FenceWidget::refreshMagneticContour()
     update();
 }
 
-QPainterPath FenceWidget::fenceShapePath() const
+QPainterPath FenceWidget::fenceShapePath(bool glass) const
 {
     QPainterPath path;
     if (m_collapsed || m_magneticEdge == MagneticEdge::None ||
         m_magneticContour.size() < 2) {
-        return GlassFinish::squirclePath(QRectF(rect()), 18);
+        const qreal inset = glass ? CohesiveGlass::DesktopInset : 0.;
+        return GlassFinish::squirclePath(QRectF(rect()).adjusted(inset,inset,-inset,-inset), 18);
     }
 
     if (m_magneticEdge == MagneticEdge::Left) {
@@ -1526,7 +1657,7 @@ void FenceWidget::updateShapeMask()
 {
     // Reserve only the painted rounded/magnetic panel above the native video,
     // so the corners show live video rather than the canvas poster.
-    QRegion painted(fenceShapePath().toFillPolygon().toPolygon());
+    QRegion painted(fenceShapePath(m_liquidGlassEnabled).toFillPolygon().toPolygon());
     const QRegion core=painted;
     painted |= core.translated(1,0) | core.translated(-1,0)
                | core.translated(0,1) | core.translated(0,-1);
@@ -1536,7 +1667,7 @@ void FenceWidget::updateShapeMask()
         clearMask();
         return;
     }
-    QRegion region(fenceShapePath().toFillPolygon().toPolygon());
+    QRegion region=core;
     if (m_liquidGlassEnabled) {
         // Keep non-rectangular hit testing but let the smooth optical mask own
         // the last pixel of coverage instead of cutting it with integer QRegion.
@@ -1594,15 +1725,31 @@ void FenceWidget::drawSnapGuides(QPainter &p)
 void FenceWidget::prepareGlassCache()
 {
     if (!m_liquidGlassEnabled) return;
-    const QPainterPath bgPath = fenceShapePath();
-    const bool shaped = m_magneticEdge != MagneticEdge::None && m_magneticContour.size() >= 2;
+    const QPainterPath bgPath = fenceShapePath(true);
+    const bool shaped = !m_collapsed && m_magneticEdge != MagneticEdge::None && m_magneticContour.size() >= 2;
     // Stretch the last panel while the pointer drags; rebuild once on release.
     if (!m_glassImage.isNull() && (m_dragging || m_resizing)) return;
     if (m_glassImage.isNull() || m_glassGeometry != geometry() || m_glassShape != bgPath) {
         if (auto *canvas = qobject_cast<DesktopCanvas *>(parentWidget())) {
             QElapsedTimer timer; timer.start();
-            m_glassImage = GlassFinish::withEdge(GlassFinish::withGrain(GlassFinish::withScrim(canvas->renderLiquidGlass(
-                geometry(), 18.0, shaped ? bgPath : QPainterPath()), GlassFinish::scrim())), bgPath);
+            // Keep the analytic shader for ordinary fences. Magnetic contours use
+            // their original mask and extend to the widget edge.
+            const QRect body = shaped ? rect() : bgPath.boundingRect().toRect();
+            auto panel = canvas->renderLiquidGlass(body.translated(pos()),18.,
+                                                   shaped ? bgPath : QPainterPath(),true);
+            if (panel.isNull()) return;
+            panel = GlassFinish::withEdge(GlassFinish::withScrim(panel,GlassFinish::scrim()),
+                                          bgPath.translated(-body.topLeft()));
+            if (shaped) {
+                m_glassImage = panel;
+            } else {
+                const qreal dpr = panel.devicePixelRatioF();
+                QImage padded(size()*dpr,QImage::Format_ARGB32_Premultiplied);
+                padded.setDevicePixelRatio(dpr);
+                padded.fill(Qt::transparent);
+                { QPainter inset(&padded); inset.drawImage(body.topLeft(),panel); }
+                m_glassImage = GlassFinish::withElevation(padded,bgPath);
+            }
             qInfo().noquote() << QStringLiteral("[glass] fence %1x%2 rebuilt in %3 ms")
                 .arg(width()).arg(height()).arg(timer.elapsed());
             setProperty("glassBuilds", property("glassBuilds").toInt() + 1);
@@ -1685,33 +1832,29 @@ void FenceWidget::paintEvent(QPaintEvent *event)
     const QRectF r(rect());
 
     // 整体背景
-    const QPainterPath bgPath = fenceShapePath();
     bool glass = m_liquidGlassEnabled;
-    const bool shaped = m_magneticEdge != MagneticEdge::None && m_magneticContour.size() >= 2;
     if (glass) {
         prepareGlassCache();
         glass = !m_glassImage.isNull();
     }
+    const QPainterPath bgPath = fenceShapePath(glass);
     if (glass) {
         p.setRenderHint(QPainter::SmoothPixmapTransform);
         p.drawImage(QRectF(rect()), m_glassImage);
         if (m_glassHover > 0) {
             p.save();
             p.setClipPath(bgPath, Qt::IntersectClip);
-            QPainterPath rim;
-            if (shaped) rim = bgPath;
-            else rim = GlassFinish::squirclePath(QRectF(rect()).adjusted(0.8, 0.8, -0.8, -0.8), 17.2);
             QRadialGradient light(m_glassPointer, 110);
             light.setColorAt(0, QColor(230, 248, 255, qRound(210*m_glassHover)));
             light.setColorAt(0.42, QColor(196, 228, 255, qRound(70*m_glassHover)));
             light.setColorAt(1, Qt::transparent);
             p.setBrush(Qt::NoBrush);
             p.setPen(QPen(QBrush(light), 1.6));
-            p.drawPath(rim);
+            p.drawPath(bgPath);
             light.setColorAt(0, QColor(202, 231, 255, qRound(28*m_glassHover)));
             light.setColorAt(0.42, QColor(196, 228, 255, qRound(10*m_glassHover)));
             p.setPen(QPen(QBrush(light), 7));
-            p.drawPath(rim);
+            p.drawPath(bgPath);
             p.restore();
         }
     } else {
@@ -1739,23 +1882,11 @@ void FenceWidget::paintEvent(QPaintEvent *event)
     if (!glass || m_editMode) p.drawPath(bgPath);
 
     // ── 标题图标 + 标题文字 ────────────────────────────────────
-    int titleX = qMax(12, magneticContentInset());
-    const int iconSz = TITLE_H - 12;
-    // A temporarily missing theme icon can become available after a theme
-    // switch. Resolve by name here too, instead of keeping a file fallback.
-    const QIcon titleIcon = m_titleIconThemeName.isEmpty() ? m_titleIcon
-        : QIcon::fromTheme(m_titleIconThemeName, QIcon(":/fence-icons/orbit.svg"));
-    if (!titleIcon.isNull()) {
-        p.drawPixmap(QRect(titleX, (TITLE_H - iconSz) / 2, iconSz, iconSz),
-                     titleIcon.pixmap(iconSz, iconSz));
-        titleX += iconSz + 6;
-    } else {
-        // 默认白色小框
-        p.setPen(QPen(QColor(255, 255, 255, 120), 1));
-        p.setBrush(QColor(255, 255, 255, 30));
-        p.drawRoundedRect(titleX, (TITLE_H - iconSz) / 2, iconSz, iconSz, 3, 3);
-        titleX += iconSz + 6;
-    }
+    int titleX = qMax(glass ? 16 : 12, magneticContentInset());
+    const int iconSz = 16;
+    p.drawPixmap(titleX, (TITLE_H - iconSz) / 2,
+                 titleBadge(m_titleIcon, m_titleIconThemeName, iconSz, devicePixelRatioF()));
+    titleX += iconSz + 7;
     QFont fTitle;
     if (m_hasTitleFont && !m_titleFontFamily.isEmpty())
         fTitle.setFamily(m_titleFontFamily);
@@ -1862,6 +1993,18 @@ void FenceWidget::applyCursor(Edge e)
 
 void FenceWidget::mousePressEvent(QMouseEvent *e)
 {
+    if (!m_editMode && m_viewMode == ViewMode::Columns && m_columnScroll->isVisible()
+        && m_iconViewport->geometry().contains(e->pos()) && hitEdge(e->pos()) == None
+        && (e->button() == Qt::LeftButton || e->button() == Qt::MiddleButton)) {
+        setFocus(Qt::MouseFocusReason);
+        emit interactionStarted(this);
+        if (e->button() == Qt::LeftButton && !(e->modifiers() & Qt::ControlModifier)) clearIconSelection();
+        m_columnPanStart = m_columnScroll->value();
+        m_mouseStart = e->globalPos();
+        grabMouse(Qt::ClosedHandCursor);
+        e->accept();
+        return;
+    }
     if (e->button() != Qt::LeftButton) { e->ignore(); return; }
 
     setFocus(Qt::MouseFocusReason);
@@ -1918,6 +2061,11 @@ void FenceWidget::mousePressEvent(QMouseEvent *e)
 
 void FenceWidget::mouseMoveEvent(QMouseEvent *e)
 {
+    if (m_columnPanStart >= 0) {
+        m_columnScroll->setValue(m_columnPanStart + m_mouseStart.x() - e->globalX());
+        e->accept();
+        return;
+    }
     if (!m_dragging && !m_resizing) {
         applyCursor(hitEdge(e->pos()));
         return;
@@ -1951,6 +2099,7 @@ void FenceWidget::mouseMoveEvent(QMouseEvent *e)
 
 void FenceWidget::mouseReleaseEvent(QMouseEvent *e)
 {
+    m_columnPanStart = -1;
     if (m_dragging || m_resizing) {
         if (!m_collapsed) m_expandedH = height();
         emit geometryChanged();
@@ -1984,29 +2133,88 @@ void FenceWidget::showRenameDialog()
     if (ok && !t.isEmpty()) setTitle(t);
 }
 
-void FenceWidget::sortItems(SortMode mode)
+void FenceWidget::setSortMode(SortMode mode)
 {
+    // The existing date shortcut starts with the most recently modified file.
+    const auto order = m_sortMode == SortMode::Manual && mode == SortMode::ModifiedTime
+        ? Qt::DescendingOrder : m_sortOrder;
+    setSortOptions(mode, order, m_foldersFirst);
+}
+
+void FenceWidget::setSortOptions(SortMode mode, Qt::SortOrder order, bool foldersFirst)
+{
+    if (mode == m_sortMode && order == m_sortOrder && foldersFirst == m_foldersFirst) return;
     clearReorderPreview(false);
-    QHash<DesktopIcon*,QDateTime> modified;
-    if(mode==SortMode::ModifiedTime)for(auto *icon:m_icons)modified.insert(icon,QFileInfo(icon->item().filePath).lastModified());
-    std::sort(m_icons.begin(), m_icons.end(),
-        [mode,&modified](DesktopIcon *a, DesktopIcon *b) {
-            const DesktopItem &ia = a->item();
-            const DesktopItem &ib = b->item();
-            switch (mode) {
-            case SortMode::Type:
-                if (ia.mimeType != ib.mimeType)
-                    return ia.mimeType < ib.mimeType;
-                return ia.displayName.localeAwareCompare(ib.displayName) < 0;
-            case SortMode::ModifiedTime:
-                return modified.value(a)>modified.value(b);
-            case SortMode::Name:
-            default:
-                return ia.displayName.localeAwareCompare(ib.displayName) < 0;
-            }
-        });
+    m_sortMode = mode;
+    m_sortOrder = order;
+    m_foldersFirst = foldersFirst;
+    applySort();
     layoutIcons();
-    emit geometryChanged();
+    emit sortOptionsChanged();
+}
+
+void FenceWidget::applySort()
+{
+    if (m_sortMode == SortMode::Manual) {
+        if (m_foldersFirst)
+            std::stable_partition(m_icons.begin(), m_icons.end(), [](DesktopIcon *icon) { return icon->item().isDir; });
+        return;
+    }
+    QHash<DesktopIcon *, QDateTime> modified;
+    if (m_sortMode == SortMode::ModifiedTime)
+        for (auto *icon : m_icons)
+            modified.insert(icon, QFileInfo(icon->item().filePath).lastModified());
+    std::stable_sort(m_icons.begin(), m_icons.end(), [this,&modified](DesktopIcon *a, DesktopIcon *b) {
+        const auto &lhs = a->item();
+        const auto &rhs = b->item();
+        if (m_foldersFirst && lhs.isDir != rhs.isDir) return lhs.isDir;
+        int cmp = 0;
+        if (m_sortMode == SortMode::Type) cmp = lhs.mimeType.compare(rhs.mimeType);
+        if (m_sortMode == SortMode::ModifiedTime) {
+            const auto at = modified.value(a), bt = modified.value(b);
+            cmp = at < bt ? -1 : at > bt ? 1 : 0;
+        }
+        if (cmp == 0) cmp = lhs.displayName.localeAwareCompare(rhs.displayName);
+        if (cmp == 0) cmp = lhs.filePath.compare(rhs.filePath);
+        return m_sortOrder == Qt::AscendingOrder ? cmp < 0 : cmp > 0;
+    });
+}
+
+void FenceWidget::addArrangementMenus(QMenu &menu)
+{
+    if (m_embeddedWidget) return;
+    auto *sort = menu.addMenu("排序");
+    MenuStyle::applyVenturaContextMenu(sort);
+    auto *keys = new QActionGroup(sort);
+    const auto key = [&](const QString &label, SortMode mode) {
+        auto *a = sort->addAction(label);
+        keys->addAction(a); a->setCheckable(true); a->setChecked(m_sortMode == mode);
+        connect(a, &QAction::triggered, this, [this,mode] { setSortMode(mode); });
+    };
+    key("手动排列", SortMode::Manual); key("按名称", SortMode::Name);
+    key("按类型", SortMode::Type); key("按修改时间", SortMode::ModifiedTime);
+    sort->addSeparator();
+    auto *directions = new QActionGroup(sort);
+    for (auto order : {Qt::AscendingOrder,Qt::DescendingOrder}) {
+        auto *a = sort->addAction(order == Qt::AscendingOrder ? "升序" : "降序");
+        directions->addAction(a);a->setCheckable(true);a->setChecked(m_sortMode != SortMode::Manual && m_sortOrder == order);
+        connect(a,&QAction::triggered,this,[this,order] {
+            setSortOptions(m_sortMode == SortMode::Manual ? SortMode::Name : m_sortMode,order,m_foldersFirst);
+        });
+    }
+    sort->addSeparator();
+    auto *folders = sort->addAction("文件夹在前");
+    folders->setCheckable(true);folders->setChecked(m_foldersFirst);
+    connect(folders,&QAction::triggered,this,[this](bool on) { setSortOptions(m_sortMode,m_sortOrder,on); });
+
+    auto *view = menu.addMenu("视图");
+    MenuStyle::applyVenturaContextMenu(view);
+    auto *modes = new QActionGroup(view);
+    for (auto mode : {ViewMode::Grid,ViewMode::List,ViewMode::Columns}) {
+        auto *action = view->addAction(mode == ViewMode::Grid ? "网格视图" : mode == ViewMode::List ? "纵向列表" : "横向分栏");
+        modes->addAction(action);action->setCheckable(true);action->setChecked(mode == m_viewMode);
+        connect(action,&QAction::triggered,this,[this,mode] { setViewMode(mode); });
+    }
 }
 
 void FenceWidget::keyPressEvent(QKeyEvent *e)
@@ -2152,6 +2360,7 @@ void FenceWidget::contextMenuEvent(QContextMenuEvent *e)
                 [this] { copySelectedIcons(true); });
 
         menu.addSeparator();
+        addArrangementMenus(menu);
         auto *actSettings = menu.addAction("分区设置…");
         actSettings->setObjectName("fenceSettingsAction");
         connect(actSettings, &QAction::triggered, this, [this] {
@@ -2192,11 +2401,7 @@ void FenceWidget::contextMenuEvent(QContextMenuEvent *e)
 
     menu.addSeparator();
 
-    QMenu *sortMenu = menu.addMenu("排序");
-    MenuStyle::applyVenturaContextMenu(sortMenu);
-    sortMenu->addAction("按名称", [this] { sortItems(SortMode::Name); });
-    sortMenu->addAction("按类型", [this] { sortItems(SortMode::Type); });
-    sortMenu->addAction("按修改时间", [this] { sortItems(SortMode::ModifiedTime); });
+    addArrangementMenus(menu);
 
     menu.addSeparator();
     auto *actSettings = menu.addAction("分区设置…");

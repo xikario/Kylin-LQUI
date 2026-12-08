@@ -1,3 +1,4 @@
+#include "ResourceHub.h"
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include "../../../shared/desktop-launch/DesktopEntryFile.h"
@@ -29,7 +30,6 @@ struct ActivityRecorder::Native {
 };
 namespace {
 int ignoreDestroyedWindow(Display *, XErrorEvent *) { return 0; }
-QByteArray fileBytes(const QString &path) { QFile f(path); return f.open(QIODevice::ReadOnly) ? f.readAll().trimmed() : QByteArray(); }
 unsigned long xProperty(Display *d, Window w, Atom a, Atom requested) {
     Atom actual; int format; unsigned long count, rest; unsigned char *bytes = nullptr;
     unsigned long value = 0;
@@ -91,7 +91,7 @@ ActivityRecorder::ActivityRecorder(QObject *parent) : QObject(parent), m_native(
         connect(m_native->notifier,&QSocketNotifier::activated,this,[this,d] {
             bool changed = false;
             while (XPending(d)) { XEvent e; XNextEvent(d,&e); if (e.type==PropertyNotify && e.xproperty.atom==m_native->active) changed=true; }
-            if (changed) sample();
+            if (changed && m_recording && !m_locked){m_focusDirty=true;sample();}
         });
     }
     struct InitialLock {int pending=4;bool active=false,ukuiValid=false,ukuiLocked=false;};
@@ -122,29 +122,38 @@ ActivityRecorder::ActivityRecorder(QObject *parent) : QObject(parent), m_native(
     bus.connect("org.ukui.ScreenSaver", "/", "org.ukui.ScreenSaver", "unlock", this, SLOT(sessionUnlocked()));
     queryLock("org.ukui.ScreenSaver","/","GetLockState",true);
     m_elapsed.start(); m_lastWall = QDateTime::currentDateTime();
-    connect(&m_sampleTimer,&QTimer::timeout,this,&ActivityRecorder::sample); m_sampleTimer.start(5000);
-    connect(&m_saveTimer,&QTimer::timeout,this,&ActivityRecorder::flush); m_saveTimer.start(60000);
-    m_metricsTimer.setTimerType(Qt::CoarseTimer);connect(&m_metricsTimer,&QTimer::timeout,this,&ActivityRecorder::sampleResources);syncResourceSampling();
+    connect(&m_sampleTimer,&QTimer::timeout,this,&ActivityRecorder::sample);
+    connect(&m_saveTimer,&QTimer::timeout,this,[this]{
+        if(!m_sampleTimer.isActive() && m_elapsed.elapsed()>=1000)sample();
+        flush();
+    });
+    connect(&m_metricsTimer,&QTimer::timeout,this,[this]{
+        if(!m_sampleTimer.isActive())sample();
+        sampleResources();
+    });
+    syncResourceSampling();
     connect(qApp,&QCoreApplication::aboutToQuit,this,[this]{sample();flush();});
     sample(); flush();
 }
 ActivityRecorder::~ActivityRecorder() { ++m_metricsRevision;m_metricsTimer.stop();sample();flush(); }
 void ActivityRecorder::setRecording(bool enabled) {
-    sample(); m_recording=enabled; QSettings().setValue("desklets/activity/recording",enabled);
+    sample(); m_recording=enabled;m_focusDirty=true; QSettings().setValue("desklets/activity/recording",enabled);
     syncResourceSampling();sample(); flush(); emit changed();
 }
-void ActivityRecorder::setLocked(bool locked) { ++m_lockRevision;sample(); m_locked=locked;syncResourceSampling();sample();flush(); }
+void ActivityRecorder::setLocked(bool locked) { ++m_lockRevision;if(locked==m_locked)return;sample(); m_locked=locked;m_focusDirty=true;syncResourceSampling();sample();flush(); }
 void ActivityRecorder::sample() {
     const auto now = QDateTime::currentDateTime();
     const qint64 elapsed = m_elapsed.restart();
     const qint64 wall = m_lastWall.msecsTo(now); m_lastWall=now;
     // Never attribute suspend, event-loop stalls, or a clock jump to an app.
-    if (m_recording && !m_locked && !m_appId.isEmpty() && elapsed > 0 && elapsed <= 10000 && qAbs(wall-elapsed)<2000)
+    const qint64 maxGap=m_exposedViews.isEmpty()?(m_metricsEnabled?m_metricsInterval:60)*1000+2000:10000;
+    if (m_recording && !m_locked && !m_appId.isEmpty() && elapsed > 0 && elapsed <= maxGap && qAbs(wall-elapsed)<2000)
         m_ledger.addInterval(now,elapsed,m_appId,m_appName);
-    const QByteArray uptimeText = fileBytes("/proc/uptime").split(' ').value(0);
+    const QByteArray uptimeText = ResourceHub::proc("uptime").split(' ').value(0);
     bool ok=false; const double uptime=uptimeText.toDouble(&ok);
-    if(ok) m_ledger.observeBoot(QString::fromUtf8(fileBytes("/proc/sys/kernel/random/boot_id")),qint64(uptime*1000),now);
-    m_appId.clear(); m_appName.clear();
+    if(ok) m_ledger.observeBoot(QString::fromUtf8(ResourceHub::proc("sys/kernel/random/boot_id")),qint64(uptime*1000),now);
+    if(!m_focusDirty){emit changed();return;}
+    m_focusDirty=false;m_appId.clear(); m_appName.clear();
     if (m_recording && !m_locked && m_native->display) {
         auto *d=m_native->display;
         XSync(d,False); auto oldHandler=XSetErrorHandler(ignoreDestroyedWindow);
@@ -181,12 +190,36 @@ void ActivityRecorder::flush() {
     flushMetricLogs();pruneMetricLogs();
 }
 
+void ActivityRecorder::setViewExposed(QObject *view,bool exposed) {
+    if(m_exposedViews.contains(view)==exposed)return;
+    // Account through the transition using the previous heartbeat interval.
+    if(m_elapsed.isValid())sample();
+    if(exposed){
+        m_exposedViews.insert(view);
+        connect(view,&QObject::destroyed,this,&ActivityRecorder::forgetView,Qt::UniqueConnection);
+    }else m_exposedViews.remove(view);
+    syncPresentationTimer();
+}
+void ActivityRecorder::forgetView(QObject *view){
+    if(m_exposedViews.remove(view))syncPresentationTimer();
+}
+void ActivityRecorder::syncPresentationTimer(){
+    // Hidden records use focus events plus the existing metrics/save deadlines.
+    // A visible view needs a five-second heartbeat only if metrics don't supply it.
+    if(m_locked || !m_recording || m_exposedViews.isEmpty() || (m_metricsEnabled && m_metricsInterval==5))
+        m_sampleTimer.stop();
+    else if(!m_sampleTimer.isActive())m_sampleTimer.startAligned(5000);
+}
 void ActivityRecorder::syncResourceSampling() {
     ++m_metricsRevision;m_previousResources={};m_liveResources.clear();
     m_metricsTimer.stop();
-    if(m_recording&&m_metricsEnabled&&!m_locked)m_metricsTimer.start(m_metricsInterval*1000);
+    if(m_locked)m_saveTimer.stop();
+    else if(!m_saveTimer.isActive())m_saveTimer.startAligned(60000);
+    if(m_recording&&m_metricsEnabled&&!m_locked)m_metricsTimer.startAligned(m_metricsInterval*1000);
+    syncPresentationTimer();
 }
 void ActivityRecorder::configureMetrics(bool enabled,int intervalSeconds,int retentionDays) {
+    sample();
     m_metricsEnabled=enabled;m_metricsInterval=qBound(5,intervalSeconds,60);m_logRetention=qBound(1,retentionDays,30);
     QSettings settings;settings.setValue("desklets/activity/metricsEnabled",enabled);settings.setValue("desklets/activity/metricsInterval",m_metricsInterval);settings.setValue("desklets/activity/logRetentionDays",m_logRetention);settings.sync();
     syncResourceSampling();flush();emit changed();
@@ -214,7 +247,7 @@ void ActivityRecorder::sampleResources() {
     const auto apps=m_ledger.days.value(QDate::currentDate()).apps;
     QStringList selected=apps.keys();std::sort(selected.begin(),selected.end(),[&](const QString &a,const QString &b){return apps[a].ms==apps[b].ms?a<b:apps[a].ms>apps[b].ms;});
     while(selected.size()>5)selected.removeLast();
-    const auto roots=windowProcessRoots();
+    const auto roots=selected.isEmpty()?QHash<int,QString>{}:windowProcessRoots();
     if(selected.isEmpty()||roots.isEmpty()){m_previousResources={};m_liveResources.clear();emit changed();return;}
     QMap<QString,QString> names;for(const auto &id:selected)names[id]=apps.value(id).name;
     const auto previous=m_previousResources;const auto revision=m_metricsRevision;const int maxInterval=m_metricsInterval*3000;

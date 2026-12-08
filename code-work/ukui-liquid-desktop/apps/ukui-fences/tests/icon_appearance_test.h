@@ -9,6 +9,46 @@
 #include <QPushButton>
 #include <QSlider>
 
+static void checkIconLabelOnWhite()
+{
+    DesktopItem item;
+    item.displayName = QStringLiteral("桌面 H");
+    DesktopIcon icon(item);
+    icon.setFontSize(14);
+    const qreal dpr = icon.devicePixelRatioF();
+    const auto renderLabel = [&] {
+        QImage image(icon.size() * dpr, QImage::Format_RGB32);
+        image.setDevicePixelRatio(dpr);
+        image.fill(Qt::white);
+        icon.render(&image, QPoint(), QRegion(), QWidget::DrawChildren);
+        const int top = qCeil(icon.contentIconRect().bottom() * dpr);
+        return image.copy(0, top, image.width(), image.height() - top);
+    };
+    icon.setFontColor(Qt::black);
+    const auto ink = renderLabel(); // The dark label's white shadow blends into the background.
+    icon.setFontColor(Qt::white);
+    const auto light = renderLabel();
+    icon.setCut(true);
+    const auto cut = renderLabel();
+
+    int firstInk = ink.height(), firstHalo = light.height(), contactPixels = 0, brightStrokes = 0;
+    int darkestCut = 255;
+    for (int y = 0; y < ink.height(); ++y) {
+        for (int x = 0; x < ink.width(); ++x) {
+            const int glyph = qGray(ink.pixel(x, y));
+            const int label = qGray(light.pixel(x, y));
+            if (glyph < 235) firstInk = qMin(firstInk, y);
+            if (label < 245) firstHalo = qMin(firstHalo, y);
+            if (glyph > 230 && label < 115) ++contactPixels;
+            if (glyph < 25 && label > 230) ++brightStrokes;
+            darkestCut = qMin(darkestCut, qGray(cut.pixel(x, y)));
+        }
+    }
+    check(firstHalo < firstInk && contactPixels > 3 && brightStrokes > 3,
+          "white icon label on white has an upper halo, dark contact shadow and bright strokes");
+    check(darkestCut > 150 && darkestCut < 235, "cut label on white stays visible and subdued");
+}
+
 static void checkMatchingIconHover(const DesktopItem &item)
 {
     QWidget surface;
@@ -66,6 +106,7 @@ static void checkMatchingIconHover(const DesktopItem &item)
 
 static int runIconAppearanceTest(const QString &root)
 {
+    checkIconLabelOnWhite();
     QSettings s; s.setValue("smartSpace/autoStart",false);s.setValue("systemMonitor/autoStart",false);s.sync();
     const QString path=root+"/sample.txt";
     {QFile f(path); f.open(QIODevice::WriteOnly);f.write("sample");}

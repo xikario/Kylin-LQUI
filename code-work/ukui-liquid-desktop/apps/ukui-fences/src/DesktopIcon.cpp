@@ -12,6 +12,7 @@
 #include <QPainterPath>
 #include <QtMath>
 #include <QPixmapCache>
+#include <QTextLayout>
 #include <QMouseEvent>
 #include <QMoveEvent>
 #include <QContextMenuEvent>
@@ -52,6 +53,7 @@
 #include <QPointer>
 #include <QHelpEvent>
 #include <QToolTip>
+#include "../../../shared/desktop-launch/TaskbarShortcut.h"
 #include "../../../shared/async-work/BackgroundTask.h"
 
 namespace {
@@ -451,9 +453,18 @@ void DesktopIcon::setVisualScale(qreal scale)
     m_iconSize = qRound(ICON_SIZE * m_scale);
     m_cellW = qRound(CELL_W * m_scale);
     m_cellH = qRound(CELL_H * m_scale);
-    setFixedSize(m_cellW, m_cellH);
+    if (!m_listMode) setFixedSize(m_cellW, m_cellH);
     update();
 }
+
+void DesktopIcon::setListMode(bool on)
+{
+    if (m_listMode == on) return;
+    m_listMode = on;
+    if (!on) setVisualScale(m_scale);
+    else update();
+}
+
 
 void DesktopIcon::setIconAppearance(IconVisualStyle style, IconSurface surface,
     const QColor &accent, qreal strength)
@@ -471,6 +482,11 @@ QRectF DesktopIcon::plateRect() const
 }
 QRectF DesktopIcon::contentIconRect() const
 {
+    // 列表视图：行内左侧小图标，与 paintEvent 的列表分支保持一致
+    if (m_listMode) {
+        const int isz = qMin(height() - 6, 18);
+        return QRectF(6, (height() - isz) / 2., isz, isz);
+    }
     if (m_visualStyle==IconVisualStyle::Native || LquiIcon::uniform())
         return QRectF((width()-m_iconSize)/2.,6,m_iconSize,m_iconSize);
     const auto plate=plateRect(); const qreal size=m_iconSize*.82;
@@ -479,11 +495,11 @@ QRectF DesktopIcon::contentIconRect() const
 QPixmap DesktopIcon::dragPixmap() const
 {
     const qreal dpr=devicePixelRatioF();
-    const bool liquid=m_visualStyle==IconVisualStyle::LiquidPlate;
+    const bool liquid=!m_listMode && m_visualStyle==IconVisualStyle::LiquidPlate;
     const QRectF bounds=liquid ? plateRect().adjusted(-3,-3,3,3) : contentIconRect();
-    const QString key=QString("liquid-icon-unit:%1:%2:%3:%4:%5:%6:%7:%8:%9")
+    const QString key=QString("liquid-icon-unit:%1:%2:%3:%4:%5:%6:%7:%8:%9:%10")
         .arg(m_item.icon.cacheKey()).arg(m_iconSize).arg(bounds.width(),0,'f',2).arg(dpr,0,'f',3)
-        .arg(m_liquidAccent.rgba()).arg(qRound(m_liquidStrength*100)).arg(liquid).arg(m_cut).arg(LquiIcon::revision());
+        .arg(m_liquidAccent.rgba()).arg(qRound(m_liquidStrength*100)).arg(liquid).arg(m_cut).arg(LquiIcon::revision()).arg(m_item.folderOnGlass());
     QPixmap pix;
     if(QPixmapCache::find(key,&pix)) return pix;
     pix=QPixmap(qCeil(bounds.width()*dpr),qCeil(bounds.height()*dpr));
@@ -491,7 +507,7 @@ QPixmap DesktopIcon::dragPixmap() const
     QPainter p(&pix); p.setRenderHint(QPainter::Antialiasing);
     p.setRenderHint(QPainter::SmoothPixmapTransform); p.translate(-bounds.topLeft());
     if(liquid) LiquidIconRenderer::drawPlate(p,plateRect(),m_liquidAccent,m_liquidStrength,dpr,false,false);
-    LiquidIconRenderer::drawIcon(p,contentIconRect(),m_item.icon,dpr);
+    LiquidIconRenderer::drawIcon(p,contentIconRect(),m_item.icon,dpr,m_item.folderOnGlass());
     if(m_cut) { p.setCompositionMode(QPainter::CompositionMode_DestinationIn); p.fillRect(bounds,QColor(0,0,0,107)); }
     p.end(); QPixmapCache::insert(key,pix);
     return pix;
@@ -596,6 +612,10 @@ void DesktopIcon::requestFolderDetails()
 
 QRect DesktopIcon::labelRect() const
 {
+    if (m_listMode) {
+        const int left = contentIconRect().toAlignedRect().right() + 9;
+        return QRect(left, 0, qMax(0, width() - left - 6), height());
+    }
     QFont font;
     if (!m_fontFamily.isEmpty())
         font.setFamily(m_fontFamily);
@@ -610,6 +630,43 @@ QRect DesktopIcon::labelRect() const
                  width() - 4,
                  qMin(height() - iconRect.bottom() - 4,
                       fm.lineSpacing() * 3));
+}
+
+QString DesktopIcon::gridLabel(const QFont &font,const QSize &space)
+{
+    const QString &name=m_item.displayName;
+    if(name==m_labelSource && font==m_labelFont && space==m_labelSpace)return m_wrappedLabel;
+    m_labelSource=name;m_labelFont=font;m_labelSpace=space;
+    const QFontMetrics fm(font);
+    const int maxLines=qBound(1,space.height()/qMax(1,fm.lineSpacing()),3);
+    auto wrap=[&](int width){
+        QTextLayout layout(name,font);
+        QTextOption option;option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        layout.setTextOption(option);
+        QStringList lines;
+        layout.beginLayout();
+        for(int i=0;i<maxLines;++i){
+            auto line=layout.createLine();
+            if(!line.isValid())break;
+            line.setLineWidth(width);
+            const int start=line.textStart();
+            if(i+1==maxLines && start+line.textLength()<name.size())
+                lines<<fm.elidedText(name.mid(start),Qt::ElideRight,space.width());
+            else lines<<name.mid(start,line.textLength()).trimmed();
+        }
+        layout.endLayout();
+        return lines;
+    };
+    QStringList lines=wrap(space.width());
+    // Redistribute a short last line when all of the filename still fits.
+    if(lines.size()>1 && !lines.last().endsWith(QChar(0x2026))){
+        const int width=qMin(space.width(),qCeil(qreal(fm.horizontalAdvance(name))/lines.size())+fm.averageCharWidth());
+        const auto balanced=wrap(width);
+        if(balanced.size()==lines.size() && !balanced.last().endsWith(QChar(0x2026)))
+            lines=balanced;
+    }
+    m_wrappedLabel=lines.join('\n');
+    return m_wrappedLabel;
 }
 
 void DesktopIcon::startInlineRename()
@@ -732,10 +789,21 @@ void DesktopIcon::paintEvent(QPaintEvent *)
 
     const int w = width(), h = height();
 
+    if (m_listMode && (m_selected || m_hovered)) {
+        QColor background = m_selected ? QColor(160, 160, 160, 100) : QColor(255, 255, 255, 30);
+        if (m_visualStyle == IconVisualStyle::LiquidPlate) {
+            background = m_liquidAccent;
+            background.setAlpha(m_selected ? 42 : 16);
+        }
+        p.setPen(Qt::NoPen);
+        p.setBrush(background);
+        p.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 6, 6);
+    }
+
     // Hover keeps the same artwork size on the desktop and inside fences.
     // Click scaling remains independent from the shared compact outline.
     qreal drawScale = 1.0;
-    if (m_clickAnim) {
+    if (m_clickAnim && !m_listMode) {
         // 点击时先缩小再恢复（scale-90 效果）
         const qreal t = m_clickAnimProgress;
         drawScale = (t < 0.4) ? (1.0 - 0.1 * (t / 0.4))
@@ -749,7 +817,7 @@ void DesktopIcon::paintEvent(QPaintEvent *)
         p.translate(-pivot);
     }
 
-    const bool liquid=m_visualStyle==IconVisualStyle::LiquidPlate;
+    const bool liquid=!m_listMode && m_visualStyle==IconVisualStyle::LiquidPlate;
     const QRect iconRect=(liquid ? plateRect() : contentIconRect()).toAlignedRect();
     if (m_cut) {
         const QRectF bounds=liquid ? plateRect().adjusted(-3,-3,3,3) : contentIconRect();
@@ -757,12 +825,12 @@ void DesktopIcon::paintEvent(QPaintEvent *)
     } else {
         if(liquid) LiquidIconRenderer::drawPlate(p,plateRect(),m_liquidAccent,m_liquidStrength,
                                                devicePixelRatioF(),m_hovered,m_selected);
-        else LiquidIconRenderer::drawInteraction(p,plateRect(),m_liquidAccent,m_hovered,m_selected);
-        LiquidIconRenderer::drawIcon(p,contentIconRect(),m_item.icon,devicePixelRatioF());
+        else if (!m_listMode) LiquidIconRenderer::drawInteraction(p,plateRect(),m_liquidAccent,m_hovered,m_selected);
+        LiquidIconRenderer::drawIcon(p,contentIconRect(),m_item.icon,devicePixelRatioF(),m_item.folderOnGlass());
     }
 
     // ── 点击散出特效（参考特效文件 ping 动画）──
-    if (m_clickAnim) {
+    if (m_clickAnim && !m_listMode) {
         const qreal t = m_clickAnimProgress;
         const qreal expand = 1.0 + t * 0.5;
         const int alpha = qRound(100 * (1.0 - t));
@@ -792,31 +860,38 @@ void DesktopIcon::paintEvent(QPaintEvent *)
     p.setFont(font);
 
     const QFontMetrics fm(font);
-    const QRect textRect(2, iconRect.bottom() + 3,
-                         w - 4, qMin(h - iconRect.bottom() - 4,
-                                     fm.lineSpacing() * 3));
-    const int flags = Qt::AlignTop | Qt::AlignHCenter |
-                      Qt::TextWordWrap | Qt::TextWrapAnywhere;
+    const QRect textRect = labelRect();
+    const int flags = m_listMode ? Qt::AlignLeft | Qt::AlignVCenter
+                                 : Qt::AlignTop | Qt::AlignHCenter;
+    const QString text = m_listMode ? fm.elidedText(m_item.displayName, Qt::ElideMiddle, textRect.width())
+                                    : gridLabel(font,textRect.size());
 
     if (m_renameEdit)
         return;
 
-    if(m_selected) {
-        const QRect label=fm.boundingRect(textRect,flags,m_item.displayName).intersected(textRect).adjusted(-2,-1,2,1);
+    if(m_selected && !m_listMode) {
+        const QRect label=fm.boundingRect(textRect,flags,text).intersected(textRect).adjusted(-2,-1,2,1);
         p.setPen(Qt::NoPen);p.setBrush(QColor(42,100,178,185));p.drawRoundedRect(label,3,3);
     }
     const QColor textColor = m_cut
         ? QColor(210, 210, 210, 155)
         : m_fontColor;
 
-    // Use a contrasting halo: black shadows make dark text look doubled.
     const int luminance = (textColor.red()*299 + textColor.green()*587 + textColor.blue()*114)/1000;
-    p.setPen(m_cut ? QColor(0, 0, 0, 80)
-                  : luminance < 128 ? QColor(255, 255, 255, 150) : QColor(0, 0, 0, 160));
-    p.drawText(textRect.adjusted(1, 1, 1, 1), flags, m_item.displayName);
+    if (luminance >= 128 && !m_cut) {
+        p.setPen(QColor(0, 0, 0, 72));
+        for (const QPoint offset : {QPoint(-1, 0), QPoint(1, 0), QPoint(0, -1), QPoint(0, 2)})
+            p.drawText(textRect.translated(offset), flags, text);
+        p.setPen(QColor(0, 0, 0, 175));
+        p.drawText(textRect.translated(0, 1), flags, text);
+        p.drawText(textRect.translated(1, 1), flags, text);
+    } else {
+        p.setPen(m_cut ? QColor(0, 0, 0, 80) : QColor(255, 255, 255, 110));
+        p.drawText(textRect.translated(0, 1), flags, text);
+    }
     // 正文 — 使用配置颜色
     p.setPen(textColor);
-    p.drawText(textRect, flags, m_item.displayName);
+    p.drawText(textRect, flags, text);
 
     if (m_refreshFeedback.state() == QAbstractAnimation::Running || m_refreshPulse.isActive()) {
         p.setPen(Qt::NoPen);
@@ -925,7 +1000,7 @@ void DesktopIcon::mouseMoveEvent(QMouseEvent *e)
         drag->setMimeData(mime);
         const QPixmap preview=dragPixmap();
         drag->setPixmap(preview);
-        const QRectF bounds=m_visualStyle==IconVisualStyle::LiquidPlate?plateRect().adjusted(-3,-3,3,3):contentIconRect();
+        const QRectF bounds=!m_listMode && m_visualStyle==IconVisualStyle::LiquidPlate?plateRect().adjusted(-3,-3,3,3):contentIconRect();
         drag->setHotSpot(m_dragStart-bounds.topLeft().toPoint());
         const QPointer<DesktopIcon> guard(this);
         m_dragPreviewActive=true;update();
@@ -947,7 +1022,7 @@ void DesktopIcon::mouseMoveEvent(QMouseEvent *e)
     drag->setMimeData(mime);
     const QPixmap preview=dragPixmap();
     drag->setPixmap(preview);
-    const QRectF bounds=m_visualStyle==IconVisualStyle::LiquidPlate?plateRect().adjusted(-3,-3,3,3):contentIconRect();
+    const QRectF bounds=!m_listMode && m_visualStyle==IconVisualStyle::LiquidPlate?plateRect().adjusted(-3,-3,3,3):contentIconRect();
     drag->setHotSpot(m_dragStart-bounds.topLeft().toPoint());
     // An external move can remove this icon via the filesystem watcher while
     // QDrag runs its nested event loop. Do not access a deleted source afterwards.
@@ -1061,6 +1136,23 @@ void DesktopIcon::contextMenuEvent(QContextMenuEvent *e)
             QProcess::startDetached("gio",
                 QStringList() << "open"
                               << QFileInfo(m_item.filePath).absolutePath());
+        });
+    }
+
+    // 固定到任务栏：只对应用快捷方式显示，系统图标与普通文件不显示
+    if (!m_item.isSystemIcon && m_item.isDesktopEntry &&
+        TaskbarShortcut::isApplication(m_item.filePath)) {
+        menu.addSeparator();
+        auto *actPinTaskbar = menu.addAction(
+            QIcon::fromTheme(QStringLiteral("ukui-fixed-symbolic"),
+                             QIcon::fromTheme(QStringLiteral("list-add"))),
+            QStringLiteral("固定到任务栏"));
+        actPinTaskbar->setObjectName(QStringLiteral("desktopPinTaskbarAction"));
+        connect(actPinTaskbar, &QAction::triggered, this, [this] {
+            TaskbarShortcut::pin(m_item.filePath, this, [this] {
+                LiquidDialog::warning(this, QStringLiteral("固定到任务栏"),
+                    QStringLiteral("固定失败，请检查快捷方式及任务栏服务。"));
+            });
         });
     }
 

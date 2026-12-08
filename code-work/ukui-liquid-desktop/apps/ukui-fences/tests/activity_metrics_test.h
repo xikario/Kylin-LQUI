@@ -48,7 +48,17 @@ struct ActivityMetricsTestAccess {
         auto *recorder=canvas.findChild<ActivityRecorder *>();auto *activity=canvas.findChild<ActivityDesklet *>();check(recorder&&activity,"activity card and recorder are available");
         check(recorder->ledger().days.value(date).apps.value("editor").ms==1800000,"v1 ledger migration preserves the existing application duration");
         check(!QDir(QFileInfo(ledgerPath).absolutePath()).entryList({"activity.json.v1-*.bak"}).isEmpty(),"legacy ledger is backed up before writing schema v2");
-        recorder->configureMetrics(true,10,7);recorder->m_metricsTimer.stop();
+        // DesktopCanvas maps only after its asynchronous first wallpaper is ready.
+        QElapsedTimer ready;ready.start();
+        while(!activity->isVisible() && ready.elapsed()<6000)settle(30);
+        check(activity->isVisible(),"activity card is mapped before testing display deadlines");
+        recorder->setLocked(false);recorder->configureMetrics(true,10,7);
+        canvas.setDesktopCovered(true);
+        check(!recorder->m_sampleTimer.isActive() && recorder->m_metricsTimer.isActive() && recorder->m_saveTimer.isActive(),
+              "covered activity keeps accounting and metrics without a display heartbeat");
+        canvas.setDesktopCovered(false);
+        check(recorder->m_sampleTimer.isActive(),"exposed card resumes five-second presentation");
+        recorder->m_metricsTimer.stop();
         before.monotonicMs=1000;recorder->m_previousResources=before;after.monotonicMs=11000;after.at=now;after.bootTicks=11000;
         groups={{"editor",{26.,96.,2}}};recorder->acceptResources(after,groups,{{"editor","测试编辑器"}});
         const auto observed=recorder->ledger().days.value(date).apps.value("editor").resources;

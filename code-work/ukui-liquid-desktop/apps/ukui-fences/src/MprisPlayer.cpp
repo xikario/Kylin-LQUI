@@ -98,7 +98,7 @@ QString MprisPlayer::suggestedName(const QString &service) {
     if (name=="vlc") return "VLC";
     return name;
 }
-MprisPlayer::MprisPlayer(QObject *parent,bool playback):QObject(parent),m_network(new QNetworkAccessManager(this)),m_playback(playback) {
+MprisPlayer::MprisPlayer(QObject *parent,bool playback):QObject(parent),m_playback(playback) {
     m_profiles=loadProfiles();
     m_lastProfile=QSettings().value("desklets/music/lastClient").toString();
     auto bus=QDBusConnection::sessionBus();
@@ -109,6 +109,7 @@ MprisPlayer::MprisPlayer(QObject *parent,bool playback):QObject(parent),m_networ
     // lyrics parse and one artwork-palette pass.
     m_metadataTimer.setSingleShot(true);m_metadataTimer.setInterval(120);
     connect(&m_metadataTimer,&QTimer::timeout,this,[this]{
+        m_deferredMetadata=false;
         m_lyrics=Lyrics::parse(unwrap(metadata().value("xesam:asText")).toString());
         updateCover();
         if(m_trackPositionPending){m_trackPositionPending=false;requestPosition();}
@@ -384,7 +385,8 @@ bool MprisPlayer::noteMetadata() {
     const QString key=trackId()+'\x1f'+title()+'\x1f'+artist()+'\x1f'+QString::number(length())+'\x1f'
         +unwrap(m.value("mpris:artUrl")).toString()+'\x1f'+unwrap(m.value("xesam:asText")).toString();
     if(key==m_metadataKey)return false;
-    m_metadataKey=key;++m_metadataRevision;m_metadataTimer.start();
+    m_metadataKey=key;++m_metadataRevision;m_deferredMetadata=true;
+    if(m_visible)m_metadataTimer.start();
     // Cancel a stale cover immediately, but defer the replacement decode/fetch.
     const QString art=unwrap(m.value("mpris:artUrl")).toString();
     if(m_coverReply && art!=m_artUrl){
@@ -413,7 +415,20 @@ bool MprisPlayer::capability(const char *name) const {
     return m_connected && m_values.value("CanControl",false).toBool() && m_values.value(name,false).toBool();
 }
 void MprisPlayer::seeked(qlonglong p){if(!calledFromDBus() || message().service()!=m_owner)return;++m_revision;m_position=qMax<qint64>(0,p);m_elapsed.restart();emit changed();}
-void MprisPlayer::setVisible(bool visible){m_visible=visible;updateTimer();if(visible)refresh();}
+void MprisPlayer::setVisible(bool visible){
+    if(m_visible==visible)return;
+    m_visible=visible;updateTimer();
+    if(visible){
+        if(m_deferredMetadata)m_metadataTimer.start();
+        refresh();
+    }else{
+        m_metadataTimer.stop();
+        if(m_coverReply){
+            auto *reply=m_coverReply.data();m_coverReply=nullptr;m_artUrl.clear();
+            m_deferredMetadata=true;reply->abort();
+        }
+    }
+}
 void MprisPlayer::updateTimer(){if(m_visible && m_connected && playing()){if(!m_progress.isActive())m_progress.start();}else m_progress.stop();}
 void MprisPlayer::requestPosition(){
     if(m_owner.isEmpty() || !m_visible)return;
@@ -482,6 +497,7 @@ void MprisPlayer::updateCover(){
         QFile f(source.toLocalFile());if(f.size()<=maxCoverBytes && f.open(QIODevice::ReadOnly))decodeCover(f.read(maxCoverBytes));
     }else if(source.scheme()=="https" || source.scheme()=="http"){
         QNetworkRequest request(source);request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::NoLessSafeRedirectPolicy);
+        if(!m_network)m_network=new QNetworkAccessManager(this);
         auto *reply=m_network->get(request);m_coverReply=reply;reply->setReadBufferSize(maxCoverBytes+1);
         connect(reply,&QNetworkReply::downloadProgress,this,[reply](qint64 n,qint64 total){if(n>maxCoverBytes || total>maxCoverBytes)reply->abort();});
         connect(reply,&QIODevice::readyRead,this,[reply]{if(reply->bytesAvailable()>maxCoverBytes)reply->abort();});

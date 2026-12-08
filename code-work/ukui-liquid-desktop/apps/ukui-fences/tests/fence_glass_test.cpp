@@ -50,6 +50,7 @@ static QImage wallpaper(QSize logical, qreal dpr)
     return image;
 }
 
+#include "optional_desktop_test.h"
 #include "selection_drag_test.h"
 #include "file_interaction_test.h"
 #include "fence_features_test.h"
@@ -66,6 +67,7 @@ static QImage wallpaper(QSize logical, qreal dpr)
 #include "trash_benchmark_test.h"
 #include "folder_drop_undo_test.h"
 #include "fence_reorder_test.h"
+#include "fence_view_test.h"
 #include "icon_damage_test.h"
 #include "desktop_placement_test.h"
 #include "review_async_test.h"
@@ -77,6 +79,79 @@ static QImage wallpaper(QSize logical, qreal dpr)
 #include "video_trial_test.h"
 #include "menu_shortcut_test.h"
 #include "pointer_effect_test.h"
+
+static int desktopSurfacePolishTest(const QString &root)
+{
+    checkIconLabelOnWhite();
+    for(qreal dpr:{1.,1.5,2.}){
+        const QSize size(68,48);
+        const auto outline=GlassFinish::squirclePath(QRectF(4,4,60,40),9);
+        QImage rim(size*dpr,QImage::Format_ARGB32_Premultiplied);
+        rim.setDevicePixelRatio(dpr);rim.fill(Qt::transparent);
+        {QPainter p(&rim);p.setRenderHint(QPainter::Antialiasing);p.fillPath(outline,QColor(55,70,85,190));}
+        const auto raised=GlassFinish::withElevation(rim,outline);
+        const int x=raised.width()/2;
+        const int bottom=qRound(44*dpr);
+        check(raised.devicePixelRatioF()==dpr && raised.size()==rim.size() && raised.pixel(0,0)==0 &&
+              raised.pixel(x,raised.height()/2)==rim.pixel(x,rim.height()/2),"elevation preserves DPR, corner and translucent body");
+        const int inset = qRound(4*dpr), end = bottom + qRound(2*dpr);
+        bool marginsClear = true, bodyUnchanged = true;
+        for (int row = 0; row < raised.height(); ++row) {
+            for (int col = 0; col < raised.width(); ++col) {
+                if (row < inset || col < inset || col >= raised.width()-inset || row >= end)
+                    marginsClear &= qAlpha(raised.pixel(col, row)) == 0;
+                if (row < bottom)
+                    bodyUnchanged &= raised.pixel(col, row) == rim.pixel(col, row);
+            }
+        }
+        check(marginsClear && bodyUnchanged, "elevation leaves the body, top, sides and outermost bottom margin clean");
+        int alpha = qAlpha(raised.pixel(x, bottom));
+        bool fades = alpha > 0 && alpha <= 45;
+        for (int row = bottom + 1; row < end; ++row) {
+            const int next = qAlpha(raised.pixel(x, row));
+            fades &= next > 0 && next < alpha;
+            alpha = next;
+        }
+        check(fades, "subtle bottom contact shadow fades across two logical pixels");
+    }
+    DesktopItem dir=DesktopItem::fromPath(root);
+    QFile shortcut(root+"/folder.desktop");
+    if(!shortcut.open(QIODevice::WriteOnly))return 2;
+    shortcut.write("[Desktop Entry]\nType=Link\nIcon=folder\nURL="+QUrl::fromLocalFile(root).toEncoded()+"\n");
+    shortcut.close();
+    DesktopItem link=DesktopItem::fromPath(shortcut.fileName());
+    check(dir.folderOnGlass() && link.folderOnGlass() && !link.isDir,"directory and folder shortcut select the unplated raster");
+    QPixmap art(40,20);art.fill(Qt::blue);dir.icon=QIcon(art);
+    DesktopIcon item(dir);
+    const QImage folder=item.dragPixmap().toImage();
+    dir.isDir=false;item.setItem(dir);
+    const QImage file=item.dragPixmap().toImage();
+    check(folder.pixelColor(folder.width()/2,folder.height()/6).alpha()==0 &&
+          file.pixelColor(file.width()/2,file.height()/6).alpha()>160,"desktop drag cache separates file and folder artwork");
+
+    QIcon::setThemeSearchPaths({root});QIcon::setFallbackSearchPaths({root});
+    QIcon::setFallbackThemeName("empty-weather");QIcon::setThemeName("empty-weather");
+    check(QIcon::fromTheme("weather-clear").isNull(),"weather fixture has no theme icon");
+    ClockStyle style{true,true,"杭州"};style.details=ClockStyle::NoDetails;
+    auto weatherCrop=[&](int width,const QString &condition){
+        const QRect bounds(0,0,width,81);
+        QImage img(bounds.size(),QImage::Format_ARGB32_Premultiplied);img.fill(Qt::transparent);
+        WeatherReading reading;reading.condition=condition;reading.temp="18";
+        {QPainter p(&img);WeatherClock::paint(p,bounds,QDateTime(QDate(2026,12,1),QTime(8,0)),style,reading,false,Qt::white,Qt::white);}
+        const int left=qRound(WeatherClock::weatherArea(bounds).left());
+        return img.copy(left,21,23,23);
+    };
+    QVector<QImage> glyphs;
+    for(const auto &condition:{"Sunny","Partly cloudy","Overcast","Rain showers","Thunderstorm","Snow","Mist"}){
+        const auto image=weatherCrop(228,condition); // 82-pixel weather column
+        bool covered=false;
+        for(int y=0;y<image.height();++y)for(int x=0;x<image.width();++x)covered|=qAlpha(image.pixel(x,y))>100;
+        check(covered && !glyphs.contains(image),"missing theme renders a distinct visible weather glyph at 82 px");
+        glyphs.append(image);
+    }
+    check(weatherCrop(225,"Sunny")==weatherCrop(225,"Snow"),"81-pixel weather column keeps its temperature space");
+    return failures?1:0;
+}
 
 int main(int argc, char **argv)
 {
@@ -118,6 +193,10 @@ int main(int argc, char **argv)
     LiquidPopup::install(app);
     app.setOrganizationName("kylin");
     app.setApplicationName("ukui-fences");
+    if (app.arguments().contains("--surface-polish-only"))return desktopSurfacePolishTest(isolated.path());
+    if (app.arguments().contains("--optional-desktop-only"))return optionalDesktopTest();
+    if (app.arguments().contains("--fence-view-only"))
+        return fenceViewTest(isolated.path());
     if(app.arguments().contains("--persistence-only")) {
         QElapsedTimer commandTimer;commandTimer.start();
         check(FileClipboard::runFileCommand("/bin/sleep",{"5"},50)==-2&&commandTimer.elapsed()<3000,"stalled file command has a bounded deadline");
@@ -221,8 +300,9 @@ int main(int argc, char **argv)
         qInfo() << "Decoded size:" << decoded.size();
         return failures ? 1 : 0;
     }
-    if (app.arguments().contains("--calendar-only"))
-        return runCalendarTest(isolated.path());
+    const bool calendarSyncOnly=app.arguments().contains("--calendar-sync-only");
+    if (calendarSyncOnly || app.arguments().contains("--calendar-only"))
+        return runCalendarTest(isolated.path(),calendarSyncOnly);
     if (app.arguments().contains("--music-only"))
         return runMusicTest(isolated.path());
     if (app.arguments().contains("--desklets-only"))
@@ -337,6 +417,9 @@ int main(int argc, char **argv)
         const QColor original=first->fenceColor();
         const QRect geo=first->geometry();
         QCursor::setPos(canvas.mapToGlobal(QPoint(1200,750)));
+        QElapsedTimer wallpaperWait;wallpaperWait.start();
+        while(!canvas.isVisible() && wallpaperWait.elapsed()<3000)settle(20);
+        check(canvas.isVisible(),"first wallpaper is presented before sampling original pixels");
         settle();
         const QImage before=canvas.grab(QRect(225,165,755,375)).toImage();
         const QImage magneticBefore=canvas.grab(QRect(225,565,350,190)).toImage();
@@ -348,9 +431,11 @@ int main(int argc, char **argv)
         check(third->liquidGlassEnabled(), "new fences inherit enabled setting");
         check(QSettings().value("appearance/fenceLiquidGlass").toBool(), "global setting persisted");
         QElapsedTimer preparationWait; preparationWait.start();
-        QImage glass;
-        do { settle(30); glass=canvas.grab(QRect(225,165,755,375)).toImage(); }
-        while (glass==before && preparationWait.elapsed()<3000);
+        const auto baked=[&]{return first->property("glassBuilds").toInt()>0 &&
+            second->property("glassBuilds").toInt()>0 && magnetic->property("glassBuilds").toInt()>0;};
+        while(!baked() && preparationWait.elapsed()<3000)settle(20);
+        check(baked(),"all tested fences finished their glass caches before the hover comparison");
+        const QImage glass=canvas.grab(QRect(225,165,755,375)).toImage();
         glass.save(output+"/fences-liquid-glass.png");
         const QImage magneticGlass=canvas.grab(QRect(225,565,350,190)).toImage();
         magneticGlass.save(output+"/fences-magnetic.png");

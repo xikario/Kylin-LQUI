@@ -9,6 +9,10 @@ public:
     ~FenceGlassRenderer();
     void setWallpaper(const QImage &source);
     void setPreparedWallpaper(const LiquidMaterial::Prepared &material);
+    void setReadingSurface(bool enabled, const QColor &wallpaperColor){
+        m_renderer.setAdaptiveSmoke(enabled);
+        m_renderer.setAmbientTint(wallpaperColor,0.07);
+    }
     QImage renderPanel(const QRect &logicalRect,qreal radius,const QPainterPath &shape={});
     bool usedGpu() const{return m_renderer.usedGpu();}
     int preparationCount() const{return m_renderer.preparationCount();}

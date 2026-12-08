@@ -75,26 +75,8 @@ QString calendarScript(){
     const QString installed=QCoreApplication::applicationDirPath()+"/calendar_snapshot.py";
     return QFileInfo::exists(installed)?installed:QString::fromUtf8(UKUI_FENCES_CALENDAR_READER_PATH);
 }
-QStringList databaseFiles(const QString &path){
-    return {path,path+"-wal",path+"-journal"};
-}
-QByteArray databaseRevision(const QString &path){
-    QByteArray revision;
-    // Include SQLite's write-ahead log and rollback journal so writes and
-    // commits can be detected even when the main file stays unchanged.
-    for(const auto &file:databaseFiles(path)){
-        struct stat info{};
-        if(::stat(QFile::encodeName(file).constData(),&info)==0){
-            for(const auto value:{qint64(info.st_dev),qint64(info.st_ino),qint64(info.st_size),
-                                  qint64(info.st_mtim.tv_sec),qint64(info.st_mtim.tv_nsec),
-                                  qint64(info.st_ctim.tv_sec),qint64(info.st_ctim.tv_nsec)}){
-                revision+=QByteArray::number(value);
-                revision+=',';
-            }
-        }
-        revision+=';';
-    }
-    return revision;
+bool personalTask(const QJsonObject &item){
+    return item.value("kind").toString()=="task";
 }
 QDate itemDate(const QJsonObject &item,const QString &key="date"){
     return QDate::fromString(item.value(key).toString(),Qt::ISODate);
@@ -144,10 +126,11 @@ public:
 };
 }
 
-CalendarDesklet::CalendarDesklet(DesktopCanvas *canvas):LiquidDesklet(canvas,"calendar","日历 · 系统待办",QSize(400,CollapsedHeight)),
+CalendarDesklet::CalendarDesklet(DesktopCanvas *canvas):LiquidDesklet(canvas,"calendar","日历 · 日程与待办",QSize(400,CollapsedHeight)),
     m_selected(QDate::currentDate()),m_month(m_selected.year(),m_selected.month(),1),m_today(m_selected),
     m_reader(new QProcess(this)),m_watcher(new QFileSystemWatcher(this)) {
     m_database=QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)+"/.kylin_calendar_Schedule2.db";
+    m_tasksDb=QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)+"/lqui-calendar/tasks.sqlite";
     m_previous=button("‹","calendarPrevious");m_next=button("›","calendarNext");m_todayButton=button("今天","calendarToday");
     m_all=button("全部","calendarAll");m_open=button("系统日历","calendarOpen");
     m_yearButton=button("","calendarYear");m_monthButton=button("","calendarMonth");
@@ -173,7 +156,8 @@ CalendarDesklet::CalendarDesklet(DesktopCanvas *canvas):LiquidDesklet(canvas,"ca
         if(m_agendaCollapsed){m_allDates=false;updateList();m_list->scrollToTop();}
         setAgendaCollapsed(!m_agendaCollapsed,true);
     });
-    m_previous->setToolTip("上个月");m_next->setToolTip("下个月");m_all->setToolTip("显示本月及今天附近的系统待办");
+    m_previous->setToolTip("上个月");m_next->setToolTip("下个月");m_all->setToolTip("显示所有日程与待办");
+    m_open->setToolTip("在系统日历查看所选日期");
     m_list=new QListWidget(this);m_list->setObjectName("calendarAgenda");m_list->setFrameShape(QFrame::NoFrame);
     m_list->setItemDelegate(new AgendaDelegate(m_list));
     m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);m_list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
@@ -184,45 +168,63 @@ CalendarDesklet::CalendarDesklet(DesktopCanvas *canvas):LiquidDesklet(canvas,"ca
     connect(m_all,&QPushButton::clicked,this,[this]{m_allDates=true;updateList();m_list->scrollToTop();update();});
     connect(m_open,&QPushButton::clicked,this,[this]{openSystemCalendar(m_selected);});
     connect(m_list,&QListWidget::currentItemChanged,this,[this]{updateActions();update();});
-    connect(m_list,&QListWidget::itemActivated,this,[this](QListWidgetItem *item){const QDate d=item->data(Qt::UserRole).toDate();if(d.isValid())openSystemCalendar(d);});
-    m_debounce.setSingleShot(true);m_debounce.setInterval(180);connect(&m_debounce,&QTimer::timeout,this,&CalendarDesklet::reload);
-    auto changed=[this](const QString &){rewatch();if(!m_debounce.isActive())m_debounce.start();};
-    connect(m_watcher,&QFileSystemWatcher::fileChanged,this,changed);
-    // Only react to database creation/replacement, not unrelated config writes.
-    connect(m_watcher,&QFileSystemWatcher::directoryChanged,this,[this,changed](const QString &directory){
-        const QStringList files=m_watcher->files();
-        for(const auto &file:databaseFiles(m_database)){
-            if(QFileInfo::exists(file)!=files.contains(file)){changed(directory);break;}
-        }
+    connect(m_list,&QListWidget::itemActivated,this,[this](QListWidgetItem *item){
+        if(personalTask(item->data(ItemRole).toJsonObject())){editSelected();return;}
+        const QDate d=item->data(Qt::UserRole).toDate();if(d.isValid())openSystemCalendar(d);
     });
+    m_debounce.setSingleShot(true);m_debounce.setInterval(180);connect(&m_debounce,&QTimer::timeout,this,&CalendarDesklet::reload);
+    auto changed=[this](const QString &){
+        rewatch();
+        if(!m_debounce.isActive() && databaseRevision()!=m_requestedRevision)m_debounce.start();
+    };
+    connect(m_watcher,&QFileSystemWatcher::fileChanged,this,changed);
+    connect(m_watcher,&QFileSystemWatcher::directoryChanged,this,changed);
     m_timeout.setSingleShot(true);m_timeout.setInterval(3000);connect(&m_timeout,&QTimer::timeout,m_reader,&QProcess::kill);
     connect(m_reader,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this](int exit,QProcess::ExitStatus status){
         m_timeout.stop();QJsonParseError error;const auto document=QJsonDocument::fromJson(m_reader->readAllStandardOutput(),&error);
-        if(exit==0 && status==QProcess::NormalExit && error.error==QJsonParseError::NoError && document.isObject()){
-            // A change during the read must still be seen by the next check.
-            m_loadedRevision=m_requestedRevision;m_readFailures=0;
-            m_nativeItems=document.object()["items"].toArray();m_warning=document.object()["warning"].toString();
-            m_dates=document.object()["dates"].toObject();m_calendarWarning=document.object()["calendarWarning"].toString();
+        const auto snapshot=document.object();
+        const bool readNative=exit==0 && snapshot.value("items").isArray();
+        if(status==QProcess::NormalExit && error.error==QJsonParseError::NoError && (readNative || snapshot.contains("tasks"))){
+            if(readNative)m_nativeItems=snapshot.value("items").toArray();
+            m_warning=snapshot.value(readNative?"warning":"error").toString();
+            m_taskWarning=snapshot.value("taskError").toString();
+            if(m_taskWarning.isEmpty()){
+                m_personalItems=QJsonArray();
+                for(const auto &value:snapshot.value("tasks").toArray()){
+                    const auto task=value.toObject();
+                    m_personalItems.append(QJsonObject{
+                        {"kind","task"},{"id","task@"+task.value("id").toString()},{"sourceId",task.value("id")},
+                        {"date",task.value("date")},{"endDate",task.value("date")},{"time","待办"},{"allDay",true},
+                        {"title",task.value("title")},{"completed",task.value("completed").toInt()!=0},
+                        {"version",task.value("version")},{"state","个人待办"}});
+                }
+            }
+            m_dates=snapshot.value("dates").toObject();m_calendarWarning=snapshot.value("calendarWarning").toString();
             mergeWorkAgenda();
+            // A change during the read must still be seen by the next check.
+            m_loadedRevision=m_requestedRevision;
+            if(readNative && m_taskWarning.isEmpty())m_readFailures=0;
+            else{++m_readFailures;m_lastReadFailure.start();}
         }else{
             ++m_readFailures;m_lastReadFailure.start();
-            m_warning="系统待办读取失败，保留上次内容";
+            m_warning="日程与待办读取失败，保留上次内容";
         }
         rewatch();updateList();updateSummary();if(isVisible())update();
         if(!m_workPoll.isActive())refreshWorkStatus();
-        if(m_again){m_again=false;m_debounce.start();}
+        if(m_again){m_again=false;if(exposed())m_debounce.start();}
     });
     connect(m_reader,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){
         if(e!=QProcess::FailedToStart)return;
         m_timeout.stop();m_again=false;++m_readFailures;m_lastReadFailure.start();
         m_warning="无法启动日历读取程序";updateList();updateSummary();update();
     });
-    m_refreshTimer.setInterval(1000);connect(&m_refreshTimer,&QTimer::timeout,this,&CalendarDesklet::refreshIfNeeded);
+    connect(canvas,&DesktopCanvas::desktopCoveredChanged,this,[this]{syncVisibility();});
+    m_refreshTimer.setTimerType(Qt::CoarseTimer);
+    m_refreshTimer.setInterval(2000);connect(&m_refreshTimer,&QTimer::timeout,this,&CalendarDesklet::refreshIfNeeded);
     m_workPoll.setParent(this);m_workPoll.setObjectName("calendarWorkPoll");m_workPoll.setSingleShot(true);m_workPoll.setInterval(30000);
     connect(&m_workPoll,&QTimer::timeout,this,&CalendarDesklet::refreshWorkStatus);
     QSettings settings;
-    const QStringList completed=settings.value(CompletedSetting).toStringList();
-    for(const auto &key:completed)m_completed.insert(key);
+    syncCompleted();
     m_savedWorkAgenda=settings.value(WorkAgendaSetting).toByteArray();
     const auto workAgenda=QJsonDocument::fromJson(m_savedWorkAgenda).object();
     m_workSlots=workAgenda.value("items").toObject();m_workStatuses=workAgenda.value("statuses").toObject();
@@ -230,7 +232,7 @@ CalendarDesklet::CalendarDesklet(DesktopCanvas *canvas):LiquidDesklet(canvas,"ca
     const bool collapsed=settings.value("desklets/calendar/agendaCollapsed",true).toBool();
     m_expandedHeight=qBound(ExpandedHeight,(collapsed?settings.value("desklets/calendar/expandedHeight",ExpandedHeight).toInt():height()),700);
     m_agendaCollapsed=collapsed;setAgendaCollapsed(collapsed);
-    updateDateButtons();updateList();updateSummary();rewatch();arrangeControls();reload();
+    updateDateButtons();updateList();updateSummary();arrangeControls();
 }
 CalendarDesklet::~CalendarDesklet(){
     if(!m_agendaCollapsed)QSettings().setValue("desklets/calendar/expandedHeight",height());
@@ -239,13 +241,44 @@ CalendarDesklet::~CalendarDesklet(){
         retireProcess(process,this,0);
     }
 }
+QStringList CalendarDesklet::databaseFiles() const{
+    QStringList files;
+    for(const auto &path:{m_database,m_tasksDb})files<<path<<path+"-wal"<<path+"-shm"<<path+"-journal";
+    return files;
+}
+QByteArray CalendarDesklet::databaseRevision() const{
+    QByteArray revision;
+    for(const auto &file:databaseFiles()){
+        struct stat info{};
+        if(::stat(QFile::encodeName(file).constData(),&info)==0){
+            for(const auto value:{qint64(info.st_dev),qint64(info.st_ino),qint64(info.st_size),
+                                  qint64(info.st_mtim.tv_sec),qint64(info.st_mtim.tv_nsec),
+                                  qint64(info.st_ctim.tv_sec),qint64(info.st_ctim.tv_nsec)}){
+                revision+=QByteArray::number(value);
+                revision+=',';
+            }
+        }
+        revision+=';';
+    }
+    return revision;
+}
 void CalendarDesklet::rewatch(){
-    auto paths=databaseFiles(m_database);
-    paths.prepend(QFileInfo(m_database).absolutePath());
+    if(!exposed())return;
+    auto paths=databaseFiles();
+    const QString taskDir=QFileInfo(m_tasksDb).absolutePath();
+    paths<<QFileInfo(m_database).absolutePath()<<taskDir<<QFileInfo(taskDir).absolutePath();
     const auto existing=m_watcher->files()+m_watcher->directories();
     for(const auto &path:paths)if(!existing.contains(path) && QFileInfo::exists(path))m_watcher->addPath(path);
 }
+void CalendarDesklet::syncCompleted(){
+    QSettings settings;settings.sync();
+    const auto completed=settings.value(CompletedSetting).toStringList().toSet();
+    if(completed==m_completed)return;
+    m_completed=completed;
+    updateList();updateSummary();update();
+}
 void CalendarDesklet::refreshIfNeeded(){
+    syncCompleted();
     const QDate now=QDate::currentDate();
     if(now!=m_today){
         const bool followed=m_selected==m_today;
@@ -256,7 +289,7 @@ void CalendarDesklet::refreshIfNeeded(){
         return;
     }
     if(m_reader->state()!=QProcess::NotRunning || m_debounce.isActive())return;
-    const auto revision=databaseRevision(m_database);
+    const auto revision=databaseRevision();
     if(revision==m_loadedRevision && !m_readFailures)return;
     // Retry a busy SQLite read quickly. Back off after repeated failures only
     // while the same revision remains, so a new commit is picked up promptly.
@@ -264,8 +297,10 @@ void CalendarDesklet::refreshIfNeeded(){
     reload();
 }
 void CalendarDesklet::reload(){
+    syncCompleted();
+    if(!exposed())return;
     if(m_reader->state()!=QProcess::NotRunning){m_again=true;return;}
-    const auto revision=databaseRevision(m_database);
+    const auto revision=databaseRevision();
     if(revision!=m_requestedRevision)m_readFailures=0;
     m_requestedRevision=revision;
     const QDate begin=qMin(m_month,QDate::currentDate().addDays(-30));
@@ -273,7 +308,7 @@ void CalendarDesklet::reload(){
     // Lunar metadata stays bounded for distant navigation; the reader always
     // includes today's agenda independently of the month being browsed.
     const bool distant=begin.daysTo(end)>400;
-    m_reader->start("/usr/bin/python3",{calendarScript(),"--database",m_database,
+    m_reader->start("/usr/bin/python3",{calendarScript(),"--database",m_database,"--tasks-db",m_tasksDb,
         "--begin",(distant?m_month:begin).toString(Qt::ISODate),
         "--end",(distant?m_month.addMonths(1).addDays(-1):end).toString(Qt::ISODate),
         "--agenda-today",QDate::currentDate().toString(Qt::ISODate)});m_timeout.start();
@@ -315,7 +350,7 @@ void CalendarDesklet::setAgendaCollapsed(bool collapsed, bool animate){
     if(collapsed && !m_agendaCollapsed && !drawerRunning())m_expandedHeight=qBound(ExpandedHeight,height(),700);
     m_agendaCollapsed=collapsed;
     m_collapse->setText(collapsed?"＋":"−");
-    m_collapse->setToolTip(collapsed?"展开系统待办":"收起系统待办");m_collapse->setAccessibleName(m_collapse->toolTip());
+    m_collapse->setToolTip(collapsed?"展开日程与待办":"收起日程与待办");m_collapse->setAccessibleName(m_collapse->toolTip());
     QSettings settings;settings.setValue("desklets/calendar/agendaCollapsed",collapsed);
     settings.setValue("desklets/calendar/expandedHeight",m_expandedHeight);settings.sync();
     updateSummaryToolTip();
@@ -368,13 +403,16 @@ void CalendarDesklet::updateList(){
         const int ga=group(a),gb=group(b);
         if(ga!=gb)return ga<gb;
         if(ga==1 || ga>=3)return itemDate(a)>itemDate(b);
+        if(ga==2)return itemDate(a)<itemDate(b);
         return false;
     });
     for(const auto &o:visible){
         const QDate date=itemDate(o);
         const bool done=itemCompleted(o);
         const bool work=o.contains("workTaskId");
-        QString prefix=date.toString("MM-dd")+"  "+o.value("time").toString();
+        QString prefix=date.toString("MM-dd");
+        if(personalTask(o))prefix+=" · "+o.value("state").toString();
+        else prefix+="  "+o.value("time").toString()+(work?"":" · 系统日程");
         if(work)prefix+=" · "+workStatusLabel(workStatus(o));
         else if(done)prefix+=" · 已完成";
         else if(itemDate(o,"endDate")<m_today)prefix+=" · 已过日期";
@@ -383,12 +421,14 @@ void CalendarDesklet::updateList(){
         item->setData(ItemRole,o);item->setData(CompletedRole,done);
         QString tip=o.value("title").toString();
         if(work){tip+="\n中台状态："+workStatusLabel(workStatus(o));if(!m_workWarning.isEmpty())tip+="\n"+m_workWarning;}
-        else tip+="\n单击选中 · 双击在系统日历查看";
+        else tip+=personalTask(o)?"\n双击编辑个人待办":"\n单击选中 · 双击在系统日历查看";
         item->setToolTip(Qt::convertFromPlainText(tip));
         if(o.value("id").toString()==selected)m_list->setCurrentItem(item);
     }
     if(m_list->count()==0){
-        auto *item=new QListWidgetItem(m_warning.isEmpty()?(m_allDates?"暂无系统待办":"这一天没有系统待办"):m_warning,m_list);
+        QString message=m_taskWarning.isEmpty()?m_warning:m_taskWarning;
+        if(message.isEmpty())message=m_allDates?"暂无日程与待办":"这一天没有日程与待办";
+        auto *item=new QListWidgetItem(message,m_list);
         item->setFlags(Qt::NoItemFlags);
     }
     m_list->verticalScrollBar()->setValue(scroll);
@@ -409,7 +449,7 @@ void CalendarDesklet::updateSummary(){
     }
     const bool pending=!lines.isEmpty();
     const QString day=m_selected==m_today?"今日":m_selected.toString("d日");
-    if(!pending)lines.append(anyOnDate?day+"已完成":m_warning.isEmpty()?day+"无待办":"待办请展开");
+    if(!pending)lines.append(anyOnDate?day+"已完成":m_warning.isEmpty() && m_taskWarning.isEmpty()?day+"无待办":"待办请展开");
     m_summary->setAccessibleName(day+"待办");
     m_summary->setText(lines.join('\n'));
     m_summary->setAccessibleDescription(m_summary->text());
@@ -417,6 +457,7 @@ void CalendarDesklet::updateSummary(){
     updateSummaryToolTip();
 }
 QString CalendarDesklet::agendaStatus() const{
+    if(!m_taskWarning.isEmpty())return m_taskWarning;
     if(!m_warning.isEmpty())return m_warning;
     if(!m_workWarning.isEmpty())return m_workWarning;
     if(!m_calendarWarning.isEmpty())return m_calendarWarning;
@@ -440,14 +481,15 @@ QJsonObject CalendarDesklet::selectedItem() const{
 void CalendarDesklet::updateActions(){
     const auto item=selectedItem();
     const QString key=item.value("completionKey").toString();
-    const bool enabled=!m_writer && !key.isEmpty();
+    const bool personal=personalTask(item);
+    const bool enabled=!m_writer && (personal || !key.isEmpty());
     const bool series=item.value("series").toBool();
     const bool work=item.contains("workTaskId");
     const QString status=workStatus(item);
     m_complete->setText(work?"提交审核":itemCompleted(item)?"恢复":"完成");
-    m_complete->setToolTip(work?(canSubmitWork(status)?"向中台提交审核，审核通过后才显示已完成":workStatusLabel(status)):"完成状态保存在桌面待办");
-    m_edit->setToolTip(work?"工作待办在中台编辑":series?"编辑整组重复事项":"编辑所选事项");
-    m_delete->setToolTip(work?"工作待办在中台管理":series?"删除整组重复事项":"从系统日历删除所选事项");
+    m_complete->setToolTip(work?(canSubmitWork(status)?"向中台提交审核，审核通过后才显示已完成":workStatusLabel(status)):"完成状态与任务栏日历同步");
+    m_edit->setToolTip(work?"工作待办在中台编辑":personal?"编辑个人待办":series?"编辑整组重复事项":"编辑系统日程");
+    m_delete->setToolTip(work?"工作待办在中台管理":personal?"删除个人待办":series?"删除整组重复事项":"从系统日历删除所选事项");
     m_complete->setEnabled(enabled && (!work || (canSubmitWork(status) && !m_workRequest)));
     m_edit->setEnabled(enabled && !work);m_delete->setEnabled(enabled && !work);
 }
@@ -455,11 +497,13 @@ QString CalendarDesklet::workStatus(const QJsonObject &item) const{
     return m_workStatuses.value(item.value("workTaskId").toString()).toString();
 }
 bool CalendarDesklet::itemCompleted(const QJsonObject &item) const{
+    if(personalTask(item))return item.value("completed").toBool();
     if(item.contains("workTaskId"))return workStatus(item)=="done";
     return m_completed.contains(item.value("completionKey").toString());
 }
 void CalendarDesklet::mergeWorkAgenda(){
     m_items=m_nativeItems;
+    for(const auto &task:m_personalItems)m_items.append(task);
     QSet<QString> present;
     for(const auto &value:m_nativeItems){
         const auto item=value.toObject();
@@ -482,7 +526,7 @@ void CalendarDesklet::mergeWorkAgenda(){
     }
 }
 void CalendarDesklet::refreshWorkStatus(){
-    if(isVisible() && !m_workSlots.isEmpty() && !m_workRequest && !m_workPromptOpen)requestWork();
+    if(exposed() && !m_workSlots.isEmpty() && !m_workRequest && !m_workPromptOpen)requestWork();
 }
 void CalendarDesklet::requestWork(const QString &taskId,const QString &note){
     if(m_workRequest)return;
@@ -506,7 +550,7 @@ void CalendarDesklet::requestWork(const QString &taskId,const QString &note){
             notice->setAttribute(Qt::WA_DeleteOnClose);notice->open();
         }
         process->deleteLater();
-        if(isVisible())m_workPoll.start(submit&&!received?1000:30000);
+        if(exposed())m_workPoll.start(submit&&!received?1000:30000);
     };
     if(submit)connect(process,&QProcess::started,this,[process,note]{process->write(note.toUtf8());process->closeWriteChannel();});
     connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[finish](int code,QProcess::ExitStatus status){finish(code==0&&status==QProcess::NormalExit);});
@@ -516,6 +560,10 @@ void CalendarDesklet::requestWork(const QString &taskId,const QString &note){
 }
 void CalendarDesklet::toggleComplete(){
     const auto item=selectedItem();
+    if(personalTask(item)){
+        writeTask("complete",item,{{"completed",!itemCompleted(item)}});
+        return;
+    }
     const QString taskId=item.value("workTaskId").toString();
     if(!taskId.isEmpty()){
         if(m_workRequest || m_writer || !canSubmitWork(workStatus(item)))return;
@@ -526,17 +574,20 @@ void CalendarDesklet::toggleComplete(){
                                                 QLineEdit::Normal,"提交验收",&ok).trimmed();
         m_workPromptOpen=false;
         if(ok&&!note.isEmpty())requestWork(taskId,note);
-        else if(isVisible())m_workPoll.start(30000);
+        else if(exposed())m_workPoll.start(30000);
         return;
     }
     const QString key=item.value("completionKey").toString();
     if(key.isEmpty() || m_writer)return;
-    if(!m_completed.remove(key))m_completed.insert(key);
-    if(!saveCompleted(m_completed)){
-        if(!m_completed.remove(key))m_completed.insert(key);
+    const bool done=itemCompleted(item);
+    syncCompleted();
+    auto completed=m_completed;
+    if(done)completed.remove(key);else completed.insert(key);
+    if(!saveCompleted(completed)){
         LiquidDialog::warning(this,"待办","暂时无法保存完成状态，请稍后重试。");
         return;
     }
+    m_completed=completed;
     updateList();updateSummary();update();
 }
 void CalendarDesklet::editSelected(){
@@ -546,15 +597,15 @@ void CalendarDesklet::editSelected(){
     const bool series=item.value("series").toBool(),allDay=item.value("allDay").toBool();
     auto *dialog=new LiquidDialog::Dialog(this);
     dialog->setObjectName("calendarEditDialog");dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setWindowTitle(series?"编辑重复待办":"编辑待办");dialog->setMinimumWidth(390);
+    dialog->setWindowTitle(personalTask(item)?"编辑个人待办":series?"编辑重复待办":"编辑系统日程");dialog->setMinimumWidth(390);
     auto *form=new QFormLayout(dialog);form->setContentsMargins(20,16,20,16);
     auto *title=new QPlainTextEdit(item.value("title").toString(),dialog);
     title->setObjectName("calendarEditTitle");title->setFixedHeight(82);
     form->addRow("事项",title);
     QDateEdit *date=nullptr;
     QTimeEdit *start=nullptr,*end=nullptr;
-    if(!clock.isEmpty()){
-        date=new QDateEdit(QDate::fromString(clock.value("date").toString(),Qt::ISODate),dialog);
+    if(personalTask(item) || !clock.isEmpty()){
+        date=new QDateEdit(personalTask(item)?itemDate(item):itemDate(clock),dialog);
         date->setObjectName("calendarEditDate");date->setDisplayFormat("yyyy-MM-dd");date->setCalendarPopup(true);
         form->addRow("日期",date);
         if(!allDay){
@@ -584,7 +635,7 @@ void CalendarDesklet::editSelected(){
         QJsonObject changes{{"title",title->toPlainText().trimmed()}};
         if(date)changes["date"]=date->date().toString(Qt::ISODate);
         if(start){changes["start"]=start->time().toString("HH:mm");changes["end"]=end->time().toString("HH:mm");}
-        writeItem("edit",item,changes);
+        writeTask("edit",item,changes);
     });
     title->setFocus();dialog->open();
 }
@@ -593,15 +644,15 @@ void CalendarDesklet::deleteSelected(){
     if(item.isEmpty() || item.contains("workTaskId") || m_writer)return;
     const bool series=item.value("series").toBool();
     const QString title=shortLine(item.value("title").toString().simplified(),100);
-    auto *dialog=LiquidDialog::createMessage(this,series?"删除整组重复待办？":"删除待办？",
+    auto *dialog=LiquidDialog::createMessage(this,personalTask(item)?"删除个人待办？":series?"删除整组重复待办？":"删除待办？",
         item.value("date").toString()+" "+item.value("time").toString()+"\n"+title+"\n\n"+
-        (series?"这会从系统日历删除整组重复事项。":"这会从系统日历删除该事项。"),
+        (personalTask(item)?"删除后，桌面与任务栏日历都会移除这条个人待办。":series?"这会从系统日历删除整组重复事项。":"这会从系统日历删除该事项。"),
         QMessageBox::Warning,QMessageBox::Yes|QMessageBox::No,QMessageBox::No);
     dialog->setObjectName("calendarDeleteDialog");dialog->setAttribute(Qt::WA_DeleteOnClose);
-    connect(dialog,&QDialog::finished,this,[this,item](int result){if(result==QMessageBox::Yes)writeItem("delete",item);});
+    connect(dialog,&QDialog::finished,this,[this,item](int result){if(result==QMessageBox::Yes)writeTask("delete",item);});
     dialog->open();
 }
-void CalendarDesklet::writeItem(const QString &action,const QJsonObject &item,QJsonObject changes){
+void CalendarDesklet::writeTask(const QString &action,const QJsonObject &item,QJsonObject changes){
     if(m_writer)return;
     changes["action"]=action;changes["id"]=item.value("sourceId");changes["version"]=item.value("version");
     const QByteArray payload=QJsonDocument(changes).toJson(QJsonDocument::Compact);
@@ -623,7 +674,9 @@ void CalendarDesklet::writeItem(const QString &action,const QJsonObject &item,QJ
     connect(process,&QProcess::started,this,[process,payload]{process->write(payload);process->closeWriteChannel();});
     connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[finish](int code,QProcess::ExitStatus status){finish(code==0 && status==QProcess::NormalExit);});
     connect(process,&QProcess::errorOccurred,this,[finish](QProcess::ProcessError error){if(error==QProcess::FailedToStart)finish(false);});
-    process->start("/usr/bin/python3",{calendarScript(),"--database",m_database,"--mutate"});
+    const QStringList args=personalTask(item)?QStringList{calendarScript(),"--tasks-db",m_tasksDb,"--mutate-task"}
+                                             :QStringList{calendarScript(),"--database",m_database,"--mutate"};
+    process->start("/usr/bin/python3",args);
     timeout->start(3000);
 }
 void CalendarDesklet::paintContent(QPainter &p){
@@ -676,7 +729,7 @@ void CalendarDesklet::paintContent(QPainter &p){
 }
 void CalendarDesklet::paintAgendaHeader(QPainter &p){
     p.setPen(QColor(230,245,250,35));p.drawLine(16,AgendaTop,width()-16,AgendaTop);
-    text(p,QRectF(18,AgendaTop+6,width()-184,24),m_allDates?QString("系统待办 · %1 项").arg(m_items.size()):m_selected.toString("M月d日 · 待办"),12,inkColor(),true,Qt::AlignLeft|Qt::AlignVCenter);
+    text(p,QRectF(18,AgendaTop+6,width()-184,24),m_allDates?QString("日程与待办 · %1 项").arg(m_items.size()):m_selected.toString("M月d日 · 待办"),12,inkColor(),true,Qt::AlignLeft|Qt::AlignVCenter);
     text(p,QRectF(18,height()-60,width()-232,24),m_writer?"正在保存…":"选择事项后操作",10,mutedColor(),false,Qt::AlignLeft|Qt::AlignVCenter);
 }
 void CalendarDesklet::paintDrawerContent(QPainter &p){paintAgendaHeader(p);}
@@ -693,12 +746,18 @@ void CalendarDesklet::mouseMoveEvent(QMouseEvent *e){
     }
     if(toolTip()!=tip)setToolTip(tip);
 }
-void CalendarDesklet::showEvent(QShowEvent *e){
-    LiquidDesklet::showEvent(e);m_refreshTimer.start();
-    if(QDate::currentDate()!=m_today)refreshIfNeeded();else reload();
-    refreshWorkStatus();
+bool CalendarDesklet::exposed() const {return isVisible() && !m_canvas->desktopCovered();}
+void CalendarDesklet::syncVisibility(){
+    if(exposed()){
+        rewatch();refreshIfNeeded();m_refreshTimer.start();refreshWorkStatus();
+    }else{
+        m_refreshTimer.stop();m_workPoll.stop();m_debounce.stop();
+        const auto paths=m_watcher->files()+m_watcher->directories();
+        if(!paths.isEmpty())m_watcher->removePaths(paths);
+    }
 }
-void CalendarDesklet::hideEvent(QHideEvent *e){m_refreshTimer.stop();m_workPoll.stop();LiquidDesklet::hideEvent(e);}
+void CalendarDesklet::showEvent(QShowEvent *e){LiquidDesklet::showEvent(e);syncVisibility();}
+void CalendarDesklet::hideEvent(QHideEvent *e){LiquidDesklet::hideEvent(e);syncVisibility();}
 void CalendarDesklet::openSystemCalendar(QDate d){
     auto msg=QDBusMessage::createMethodCall("org.ukui.calendar.Notifications","/org/ukui/calendar/Notifications","org.ukui.calendar.Notifications","OpenSchedule");msg<<d.day()<<d.month()<<d.year();
     auto *w=new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(msg,1500),this);
@@ -735,7 +794,7 @@ void CalendarDesklet::syncCalendarData()
 void CalendarDesklet::extendMenu(QMenu &menu)
 {
     connect(menu.addAction("打开系统日历"),&QAction::triggered,this,[this]{openSystemCalendar(m_selected);});
-    connect(menu.addAction("刷新系统待办"),&QAction::triggered,this,&CalendarDesklet::reload);
+    connect(menu.addAction("刷新日程与待办"),&QAction::triggered,this,&CalendarDesklet::reload);
     auto *sync=menu.addAction(m_holidaySync?"正在同步农历和节假日…":"同步最新农历和节假日");
     sync->setObjectName("calendarSyncHolidays");sync->setEnabled(!m_holidaySync);
     sync->setToolTip("重新计算农历，从 holiday-cn 同步当前、所选及下一年的已发布调休数据；失败保留原数据。");

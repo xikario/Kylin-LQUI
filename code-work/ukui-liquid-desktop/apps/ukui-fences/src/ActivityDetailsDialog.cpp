@@ -47,6 +47,15 @@ public:
         connect(recorder,&ActivityRecorder::changed,this,[this]{if(isVisible())refresh();});connect(recorder,&QObject::destroyed,this,&QObject::deleteLater);refresh();
     }
     void selectApp(const QString &id){if(id.isEmpty())return;const int index=app->findData(id);if(index>=0)app->setCurrentIndex(index);}
+protected:
+    void showEvent(QShowEvent *event) override{
+        LiquidDialog::Dialog::showEvent(event);
+        if(recorder)recorder->setViewExposed(this,!isMinimized());
+    }
+    void hideEvent(QHideEvent *event) override{
+        if(recorder)recorder->setViewExposed(this,false);
+        LiquidDialog::Dialog::hideEvent(event);
+    }
 private:
     QDate selectedDate() const{const QDate value=date->currentData().toDate();return value.isValid()?value:QDate::currentDate();}
     void refresh() {

@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QDir>
 #include <QFileIconProvider>
+#include <QUrl>
 #include <QMimeDatabase>
 #include <QMimeType>
 #include <QLocale>
@@ -53,6 +54,9 @@ struct DesktopItem
     bool    isDesktopEntry = false;
     bool    isDir          = false;
     bool    isSystemIcon   = false;
+    bool    folderEntry    = false;
+
+    bool folderOnGlass() const { return !isSystemIcon && (isDir || folderEntry); }
 
     bool isValid() const { return !filePath.isEmpty(); }
 
@@ -158,6 +162,12 @@ struct DesktopItem
         item.mimeType       = QLatin1String("application/x-desktop");
 
         DesktopEntryFile::Reader s(path);
+        const QString type=s.value("Type").toString();
+        item.folderEntry=type=="Directory";
+        if(type=="Link") {
+            const QUrl target(s.value("URL").toString());
+            item.folderEntry=target.isLocalFile() && QFileInfo(target.toLocalFile()).isDir();
+        }
 
         // 名称：优先本地化
         const QString locale = QLocale::system().name();          // zh_CN

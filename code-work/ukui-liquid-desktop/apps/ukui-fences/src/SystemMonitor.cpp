@@ -1,3 +1,6 @@
+#include "ResourceHub.h"
+#include "ProcessMetrics.h"
+#include <QBuffer>
 #include "DesktopScreenLayout.h"
 #include "PointerEffect.h"
 #include "../../../shared/effects/EffectsPolicy.h"
@@ -143,7 +146,7 @@ SystemMonitor::SystemMonitor(QWidget *parent)
     setObjectName(QStringLiteral("ukui-fences-monitor"));
 
     m_cpuModel = readCpuModel();
-    m_prevCpu = readCpuTotals();
+    m_prevCpu = readCpuTotals(ResourceHub::proc("stat"));
     m_lastProcTotal = m_prevCpu.total;
     m_coreCount = std::max(1, m_prevCpu.coreTotal.size());
     m_corePercents = QVector<double>(std::min(m_coreCount, CORE_LIMIT), 0.0);
@@ -205,10 +208,10 @@ void SystemMonitor::setEditMode(bool edit)
     update();
 }
 
-SystemMonitor::CpuTotals SystemMonitor::readCpuTotals()
+SystemMonitor::CpuTotals SystemMonitor::readCpuTotals(const QByteArray &contents)
 {
     CpuTotals totals;
-    QFile file(QStringLiteral("/proc/stat"));
+    QBuffer file;file.setData(contents);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
         return totals;
 
@@ -247,10 +250,10 @@ SystemMonitor::CpuTotals SystemMonitor::readCpuTotals()
     return totals;
 }
 
-SystemMonitor::MemStats SystemMonitor::readMemStats()
+SystemMonitor::MemStats SystemMonitor::readMemStats(const QByteArray &contents)
 {
     MemStats stats;
-    QFile file(QStringLiteral("/proc/meminfo"));
+    QBuffer file;file.setData(contents);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
         return stats;
 
@@ -327,8 +330,9 @@ QString SystemMonitor::defaultWidgetTitle()
 SystemMonitor::Sample SystemMonitor::collectSample(bool processes, int count,
     quint64 previousTotal, QHash<QString, quint64> previousTicks, int targetPid, bool disk, bool framework)
 {
-    Sample sample;
-    sample.cpu = readCpuTotals(); sample.memory = readMemStats();
+    Sample sample;sample.sampledProcesses=processes;
+    const auto files=ResourceHub::systemFiles();
+    sample.cpu=readCpuTotals(files.cpu);sample.memory=readMemStats(files.memory);
     const int cores = qMax(1, sample.cpu.coreTotal.size());
     for (int i = 0; i < qMin(CORE_LIMIT, cores); ++i) sample.frequencies << readCoreFrequencyGhz(i);
     if (processes) {
@@ -359,59 +363,16 @@ QVector<ProcessInfo> SystemMonitor::readProcessSnapshot(
 {
     QVector<ProcessInfo> processes;
     QHash<QString, quint64> currentTicks;
-    const QStringList entries = QDir(QStringLiteral("/proc")).entryList(
-        QDir::Dirs | QDir::NoDotAndDotDot);
-
-    for (const QString &entry : entries) {
-        bool pidOk = false;
-        const int pid = entry.toInt(&pidOk);
-        if (!pidOk || pid <= 0)
-            continue;
-
-        QFile file(QStringLiteral("/proc/") + entry + QStringLiteral("/stat"));
-        if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-            continue;
-
-        const QString stat = QString::fromUtf8(file.readAll());
-        const int nameStart = stat.indexOf(QLatin1Char('('));
-        const int nameEnd = stat.lastIndexOf(QLatin1Char(')'));
-        if (nameStart < 0 || nameEnd <= nameStart)
-            continue;
-
-        const QStringList fields = splitBySpace(stat.mid(nameEnd + 2));
-        if (fields.size() < 22 || fields[0] == "Z")
-            continue;
-
-        bool ok = false;
-        const quint64 userTicks = fields[11].toULongLong(&ok);
-        if (!ok)
-            continue;
-        const quint64 systemTicks = fields[12].toULongLong(&ok);
-        if (!ok)
-            continue;
-        const quint64 startTicks = fields[19].toULongLong(&ok);
-        if (!ok)
-            continue;
-        const qint64 rssPages = fields[21].toLongLong(&ok);
-        if (!ok)
-            continue;
-
-        const quint64 ticks = userTicks + systemTicks;
-        const QString identity=QString::number(pid)+":"+QString::number(startTicks);
-        currentTicks.insert(identity, ticks);
-
+    const auto snapshot=ProcessMetrics::read();
+    for(const auto &process:snapshot.processes) {
+        if(process.state=="Z")continue;
+        const quint64 ticks=process.ticks;
+        const QString identity=QString::number(process.pid)+":"+QString::number(process.startTicks);
+        currentTicks.insert(identity,ticks);
         ProcessInfo info;
-        info.pid = pid;
-        info.uid=QFileInfo(QStringLiteral("/proc/")+entry).ownerId();
-        info.state=fields[0];
-        info.startTicks = startTicks;
-        info.name = stat.mid(nameStart + 1, nameEnd - nameStart - 1);
-        info.executablePath =
-            QFileInfo(QStringLiteral("/proc/") + entry +
-                      QStringLiteral("/exe")).symLinkTarget();
-        info.rssMb = std::max<qint64>(0, rssPages) *
-                     static_cast<double>(::getpagesize()) / 1048576.0;
-
+        info.pid=process.pid;info.uid=process.uid;info.state=process.state;
+        info.startTicks=process.startTicks;info.name=process.name;
+        info.executablePath=process.executable;info.rssMb=process.rssMb;
         const quint64 previous = previousTicks.value(identity, ticks);
         if (totalDelta > 0 && previousTicks.contains(identity) && ticks >= previous) {
             // /proc/stat 的总量包含全部核心，因此这里乘核心数得到常见的
@@ -444,6 +405,7 @@ QVector<SystemMonitor::Sample::FrameworkInfo> SystemMonitor::readFrameworkSnapsh
         return QJsonDocument::fromJson(file.readAll()).object().value("components").toArray();
     }();
     QVector<Sample::FrameworkInfo> result;
+    QHash<int,QString> scripts;
     for(const auto &value:catalog) {
         const auto component=value.toObject(), config=component.value("monitor").toObject();
         if(config.isEmpty())continue;
@@ -455,16 +417,16 @@ QVector<SystemMonitor::Sample::FrameworkInfo> SystemMonitor::readFrameworkSnapsh
             bool matches=component.value("executables").toArray().contains(executable);
             const auto suffix=component.value("scriptSuffix").toString();
             if(!matches&&!suffix.isEmpty()&&executable.startsWith("python")) {
-                QFile args(QString("/proc/%1/cmdline").arg(process.pid));
-                if(args.open(QIODevice::ReadOnly)) {
-                    const auto fields=args.read(8192).split('\0');
-                    matches=fields.size()>1&&QString::fromLocal8Bit(fields[1]).endsWith(suffix);
+                if(!scripts.contains(process.pid)){
+                    QFile args(QString("/proc/%1/cmdline").arg(process.pid));
+                    const QByteArray argv=args.open(QIODevice::ReadOnly)?args.read(8192):QByteArray();
+                    scripts.insert(process.pid,QFile::decodeName(argv.split('\0').value(1)));
                 }
+                matches=scripts.value(process.pid).endsWith(suffix);
             }
             if(!matches)continue;
             // Reject exits/reused PIDs between the common snapshot and memory read.
-            const auto details=readProcessDetails(process.pid);
-            if(!details.valid||details.startTicks!=process.startTicks)continue;
+            if(!ProcessMetrics::isCurrent(process.pid,process.startTicks))continue;
             row.pids<<process.pid;row.cpu+=process.cpuPercent;row.rss+=process.rssMb;
             cpuValid=cpuValid&&process.cpuValid;
             if(process.state=="T"||process.state=="t"){row.warning=true;states<<"已暂停";}
@@ -480,24 +442,17 @@ QVector<SystemMonitor::Sample::FrameworkInfo> SystemMonitor::readFrameworkSnapsh
                     states<<(maps.readAll().contains("libukuiliquidpanel.so") ? "液态样式" : "原生样式");
                 }
             }
-            QFile memory(QString("/proc/%1/smaps_rollup").arg(process.pid));
-            bool hasPss=false,hasSwap=false;
-            if(memory.open(QIODevice::ReadOnly)) {
-                for(const auto &line:memory.readAll().split('\n')) {
-                    const auto fields=line.simplified().split(' ');
-                    if(fields.size()<2)continue;
-                    if(fields[0]=="Pss:"){row.pss+=fields[1].toDouble()/1024.;hasPss=true;}
-                    if(fields[0]=="SwapPss:"){row.swap+=fields[1].toDouble()/1024.;hasSwap=true;}
-                }
-            }
-            memoryValid=memoryValid&&hasPss&&hasSwap;
+            const auto memory=ProcessMetrics::memory(process.pid,process.startTicks);
+            row.pss+=memory.value("pssKiB").toDouble()/1024.;
+            row.swap+=memory.value("swapPssKiB").toDouble()/1024.;
+            memoryValid=memoryValid&&memory.contains("pssKiB")&&memory.contains("swapPssKiB");
         }
         if(!row.pids.isEmpty()) {
             if(row.id=="panel" && !panelHost)states<<"启动中";
             states.removeDuplicates();row.status=states.isEmpty()?QStringLiteral("运行"):states.join(" / ");
             row.cpuValid=cpuValid;row.memoryValid=memoryValid;
         }
-        result<<row;
+        if(!row.pids.isEmpty() || !config.value("onlyWhenRunning").toBool())result<<row;
     }
     return result;
 }
@@ -648,7 +603,8 @@ void SystemMonitor::refreshStats()
     if (m_statsPending || (m_tick > 0 && !isVisible())) return;
     m_statsPending = true;
     const bool heavy = m_tick == 0 || m_tick % HEAVY_EVERY_TICKS == 0;
-    const bool processes = !m_compact;
+    const auto *desktop=qobject_cast<const DesktopCanvas*>(parentWidget());
+    const bool processes=!m_compact && (!desktop || !desktop->desktopCovered());
     const auto total = m_lastProcTotal;
     const auto ticks = m_prevProcTicks;
     const bool framework=m_showFramework;
@@ -707,7 +663,7 @@ void SystemMonitor::applyStats(const Sample &sample, bool heavy)
         m_memCacheGb = memory.cacheKiB / 1048576.0;
     }
 
-    if (!m_compact) {
+    if (!m_compact && sample.sampledProcesses) {
         m_topProcs=sample.processes;m_prevProcTicks=sample.ticks;m_framework=sample.framework;
         if(m_sortByMemory)std::sort(m_topProcs.begin(),m_topProcs.end(),[](const ProcessInfo &a,const ProcessInfo &b){return a.rssMb>b.rssMb;});
         if(m_topProcs.size()>5)m_topProcs.resize(5);
@@ -1153,11 +1109,12 @@ void SystemMonitor::drawOverviewPanel(QPainter &p,const QRect &rect,const Palett
         p.setFont(uiFont());p.setPen(colors.muted);
         p.drawText(QRect(rect.right()-142,rect.top()+12,60,18),Qt::AlignRight|Qt::AlignVCenter,"CPU");
         p.drawText(QRect(rect.right()-77,rect.top()+12,64,18),Qt::AlignRight|Qt::AlignVCenter,"PSS MiB");
-        const int available=qMax(0,m_copyRect.top()-rect.top()-40);
-        const int visibleRows=qMin(m_framework.size(),available/16);
+        const int firstRow=m_framework.size()>10 ? 32 : 36;
+        const int available=qMax(0,m_copyRect.top()-rect.top()-firstRow-2);
+        const int visibleRows=qMin(m_framework.size(),available/15);
         const int rowHeight=visibleRows?qMin(20,available/visibleRows):16;
         for(int i=0;i<visibleRows;++i) {
-            const auto &item=m_framework[i];const int y=rect.top()+36+i*rowHeight;
+            const auto &item=m_framework[i];const int y=rect.top()+firstRow+i*rowHeight;
             const QRect row(rect.left()+10,y,rect.width()-20,rowHeight);m_frameworkRowRects<<row;
             p.setPen(Qt::NoPen);p.setBrush(item.pids.isEmpty()?colors.muted:item.warning?QColor(239,177,95):colors.cpu);
             p.drawEllipse(QRectF(row.left()+1,y+(rowHeight-5)/2,5,5));
@@ -1419,14 +1376,17 @@ void SystemMonitor::setSkin(Skin skin)
 
 void SystemMonitor::resetVisualDefaults(QWidget *settingsPage)
 {
-    bool functionalDraft=false;
-    if(settingsPage) {
-        if(auto *interval=settingsPage->findChild<QSpinBox *>("monitorSampleInterval"))
-            functionalDraft|=interval->value()!=m_statIntervalSec;
-        if(auto *sort=settingsPage->findChild<QComboBox *>("monitorSortBy"))
-            functionalDraft|=(sort->currentData().toString()=="memory")!=m_sortByMemory;
-        if(auto *framework=settingsPage->findChild<QCheckBox *>("monitorFramework"))
-            functionalDraft|=framework->isChecked()!=m_showFramework;
+    if (settingsPage) {
+        settingsPage->findChild<QComboBox*>("monitorSkin")->setCurrentIndex(int(Skin::Liquid));
+        settingsPage->findChild<QLineEdit*>("monitorTitle")->setText(defaultWidgetTitle());
+        settingsPage->findChild<QComboBox*>("monitorFont")->setCurrentIndex(0);
+        settingsPage->findChild<QSpinBox*>("monitorFontSize")->setValue(9);
+        settingsPage->findChild<QSlider*>("monitorOpacity")->setValue(100);
+        settingsPage->findChild<QCheckBox*>("monitorCardGlow")->setChecked(false);
+        settingsPage->findChild<QCheckBox*>("monitorCompact")->setChecked(false);
+        settingsPage->setProperty("resetVisualScale",true);
+        settingsPage->setProperty("settingsDirty",true);
+        return;
     }
     const QPoint savedPosition=pos();
     m_compact=false;
@@ -1442,16 +1402,6 @@ void SystemMonitor::resetVisualDefaults(QWidget *settingsPage)
     move(boundedPosition(savedPosition));
     publishVideoCutout();
     if(m_liquidPointerEffect)m_liquidPointerEffect->setEnabled(LquiEffects::pointerLight());
-    if(settingsPage) {
-        if(auto *skin=settingsPage->findChild<QComboBox *>("monitorSkin"))skin->setCurrentIndex(int(Skin::Liquid));
-        if(auto *title=settingsPage->findChild<QLineEdit *>("monitorTitle"))title->setText(m_widgetTitle);
-        if(auto *font=settingsPage->findChild<QComboBox *>("monitorFont"))font->setCurrentIndex(qMax(0,font->findData(QString())));
-        if(auto *size=settingsPage->findChild<QSpinBox *>("monitorFontSize"))size->setValue(m_widgetFontSize);
-        if(auto *opacity=settingsPage->findChild<QSlider *>("monitorOpacity"))opacity->setValue(m_windowOpacity);
-        if(auto *glow=settingsPage->findChild<QCheckBox *>("monitorCardGlow"))glow->setChecked(m_premiumAesthetics);
-        if(auto *compact=settingsPage->findChild<QCheckBox *>("monitorCompact"))compact->setChecked(m_compact);
-        settingsPage->setProperty("settingsDirty",functionalDraft);
-    }
     // Keep sampling, sorting, framework visibility, startup, process choice,
     // and histories as they are. The normal settings writer preserves them.
     saveSettings();
@@ -1757,31 +1707,9 @@ QWidget *SystemMonitor::createSettingsPage(QWidget *parent)
             opacityLabel, [opacityLabel](int value) {
         opacityLabel->setText(QStringLiteral("%1%").arg(value));
     });
+    opacityLabel->setProperty("sliderValue",true);
+    opacitySlider->setProperty("settingsSuffix","%");
     layout->addRow(QStringLiteral("窗口透明度："), opacityRow);
-
-    auto *preview = new QLabel(m_widgetTitle, &dialog);
-    preview->setAlignment(Qt::AlignCenter);
-    preview->setMinimumHeight(42);
-    auto updatePreview = [=] {
-        QFont previewFont;
-        const QString family = fontCombo->currentData().toString();
-        if (!family.isEmpty())
-            previewFont.setFamily(family);
-        previewFont.setPixelSize(fontSize->value());
-        previewFont.setBold(true);
-        preview->setFont(previewFont);
-        preview->setText(titleEdit->text().trimmed().isEmpty()
-                             ? QStringLiteral("小组件标题预览")
-                             : titleEdit->text().trimmed());
-    };
-    updatePreview();
-    connect(titleEdit, &QLineEdit::textChanged,
-            &dialog, [=](const QString &) { updatePreview(); });
-    connect(fontCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            &dialog, [=](int) { updatePreview(); });
-    connect(fontSize, QOverload<int>::of(&QSpinBox::valueChanged),
-            &dialog, [=](int) { updatePreview(); });
-    layout->addRow(QStringLiteral("预览："), preview);
 
     auto *intervalSpin = new QSpinBox(&dialog);
     intervalSpin->setObjectName("monitorSampleInterval");
@@ -1795,7 +1723,7 @@ QWidget *SystemMonitor::createSettingsPage(QWidget *parent)
 
     auto *framework=new QCheckBox("显示 Kylin-LQUI 框架进程与内存",&dialog);
     framework->setObjectName("monitorFramework");framework->setChecked(m_showFramework);
-    framework->setToolTip("复用进程采样；显示当前用户的组件主进程。按需应用未启动不代表故障。PSS 为分摊常驻内存，换出量见悬停说明。");
+    framework->setAccessibleName(framework->text());
     layout->addRow("框架状态：",framework);
     auto *premiumCheck = new QCheckBox(
         QStringLiteral("增强卡片光感"), &dialog);
@@ -1803,9 +1731,9 @@ QWidget *SystemMonitor::createSettingsPage(QWidget *parent)
     premiumCheck->setChecked(m_premiumAesthetics);
     layout->addRow(QStringLiteral("高级美化："), premiumCheck);
 
+    for(auto *box:{premiumCheck,framework,compact})box->setAccessibleName(box->text());
     auto *resourceHint = new QLabel(
-        QStringLiteral("全部指标通过读取 /proc 内核文件系统本地采集；"
-                       "只在本机展示和保存指标，不连接模型服务。"),
+        QStringLiteral("资源指标从本机 /proc 读取。PSS 为分摊后的常驻内存，换出量另计；按需启动的进程可能尚未运行。"),
         &dialog);
     resourceHint->setWordWrap(true);
     layout->addRow(QStringLiteral("资源策略："), resourceHint);
@@ -1814,7 +1742,31 @@ QWidget *SystemMonitor::createSettingsPage(QWidget *parent)
         QDialogButtonBox::Apply, &dialog);
     layout->addRow(buttons);
 
+    buttons->button(QDialogButtonBox::Apply)->setObjectName("monitorApply");
+    resourceHint->setObjectName("monitorMetricsHelp");
+    resourceHint->setProperty("settingsUiLabel","指标说明");
+    resourceHint->setProperty("settingsUiCollapsible",true);
+    dialog.setProperty("settingsManagesDraft",true);
+    auto values=[=] {return QVariantList{titleEdit->text(),fontCombo->currentIndex(),fontSize->value(),
+        skinChoice->currentIndex(),opacitySlider->value(),intervalSpin->value(),sort->currentIndex(),
+        compact->isChecked(),framework->isChecked(),premiumCheck->isChecked()};};
+    const auto stored=[this] {return QVariantList{m_widgetTitle,m_widgetFontFamily,m_widgetFontSize,m_windowOpacity,
+        int(m_skin),m_compact,m_premiumAesthetics,m_statIntervalSec,m_sortByMemory,m_showFramework};};
+    auto initialState=std::make_shared<QVariantList>(stored());
+    auto baseline=std::make_shared<QVariantList>(values());
+    auto dirty=[=,&dialog] {dialog.setProperty("settingsDirty", values()!=*baseline || dialog.property("resetVisualScale").toBool());};
+    for(auto *combo:{skinChoice,fontCombo,sort})connect(combo,QOverload<int>::of(&QComboBox::currentIndexChanged),&dialog,dirty);
+    for(auto *spin:{intervalSpin,fontSize})connect(spin,QOverload<int>::of(&QSpinBox::valueChanged),&dialog,dirty);
+    for(auto *check:{compact,framework,premiumCheck})connect(check,&QCheckBox::toggled,&dialog,dirty);
+    connect(opacitySlider,&QSlider::valueChanged,&dialog,dirty);
+    connect(titleEdit,&QLineEdit::textChanged,&dialog,dirty);
+
     connect(buttons->button(QDialogButtonBox::Apply), &QPushButton::clicked, &dialog, [=, &dialog] {
+        if(stored()!=*initialState) {
+            dialog.setProperty("settingsIssue","监视器设置已在其他入口更改。草稿已保留，可放弃修改后重新编辑。");
+            return;
+        }
+        dialog.setProperty("settingsIssue",QString());
         m_widgetTitle = titleEdit->text().trimmed();
         if (m_widgetTitle.isEmpty())
             m_widgetTitle = defaultWidgetTitle();
@@ -1825,6 +1777,10 @@ QWidget *SystemMonitor::createSettingsPage(QWidget *parent)
         m_premiumAesthetics = premiumCheck->isChecked();
         m_sortByMemory=sort->currentData().toString()=="memory";
         m_showFramework=framework->isChecked();
+        if(dialog.property("resetVisualScale").toBool()){
+            m_scale=1.;resize(baseSize());move(boundedPosition(pos()));publishVideoCutout();
+            dialog.setProperty("resetVisualScale",false);
+        }
         setCompact(compact->isChecked());
         // 应用新的采样周期
         m_timer.setInterval(statIntervalMs());
@@ -1833,6 +1789,7 @@ QWidget *SystemMonitor::createSettingsPage(QWidget *parent)
         refreshStats();
         update();
         emit appearanceChanged();
+        *baseline=values();*initialState=stored();
         dialog.setProperty("settingsDirty", false);
     });
     return form;

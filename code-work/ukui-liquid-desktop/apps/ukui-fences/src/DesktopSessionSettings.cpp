@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileSystemWatcher>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -36,6 +37,8 @@ QWidget *createDesktopSessionSettings(DesktopCanvas *canvas,QWidget *parent) {
     const QString helper=QFileInfo::exists(installed)?installed:QStringLiteral(UKUI_LIQUID_SESSION_HELPER_PATH);
     const QString directory=qEnvironmentVariable("XDG_STATE_HOME",QDir::homePath()+"/.local/state")+"/ukui-liquid-desktop";
     const QString path=directory+"/desktop-trial-"+QString::fromLatin1(QCryptographicHash::hash(qgetenv("DISPLAY"),QCryptographicHash::Sha256).toHex().left(12))+".json";
+    auto *poll=new QTimer(page);poll->setInterval(1000);poll->setSingleShot(true);
+    auto *watch=new QFileSystemWatcher(page);
     auto refresh=[=]{
         if(!QFileInfo::exists(helper)){status->setText("接管工具未安装，请先更新 Fences。");trial->setEnabled(false);restore->setEnabled(false);return;}
         QFile file(path);if(!file.open(QIODevice::ReadOnly))return;const auto record=QJsonDocument::fromJson(file.readAll()).object();
@@ -47,14 +50,20 @@ QWidget *createDesktopSessionSettings(DesktopCanvas *canvas,QWidget *parent) {
         else if(!record.value("error").toString().isEmpty())status->setText(record.value("error").toString());
         else if(phase=="restored")status->setText("已恢复试运行前的桌面运行方式，Fences 可以继续使用。");
         else if(record.value("active").toBool())status->setText("试运行已中断，可以点击恢复。");
+        if(alive&&(active||phase=="preparing"||phase=="restoring"))poll->start();
         trial->setEnabled(!active&&!(alive&&(phase=="preparing"||phase=="restoring")));
     };
     auto launch=[=](const QStringList &arguments){
-        QDir().mkpath(directory);QProcess process;process.setProgram("/usr/bin/python3");process.setArguments(QStringList{helper}+arguments);process.setProcessChannelMode(QProcess::MergedChannels);process.setStandardOutputFile(directory+"/desktop-trial.log",QIODevice::Append);
+        QDir().mkpath(directory);
+        if(!watch->directories().contains(directory))watch->addPath(directory);
+        QProcess process;process.setProgram("/usr/bin/python3");process.setArguments(QStringList{helper}+arguments);process.setProcessChannelMode(QProcess::MergedChannels);process.setStandardOutputFile(directory+"/desktop-trial.log",QIODevice::Append);
         if(!process.startDetached())status->setText("无法启动接管工具，请检查安装。");else status->setText("正在处理…");
     };
     QObject::connect(trial,&QPushButton::clicked,page,[=]{canvas->showAndActivate();launch({"--trial","60"});});
     QObject::connect(restore,&QPushButton::clicked,page,[=]{launch({"--restore"});});
-    auto *poll=new QTimer(page);poll->setInterval(1000);QObject::connect(poll,&QTimer::timeout,page,[=]{if(page->isVisible()&&!page->window()->isMinimized())refresh();});poll->start();refresh();
+    if(QFileInfo(directory).isDir())watch->addPath(directory);
+    QObject::connect(watch,&QFileSystemWatcher::directoryChanged,page,refresh);
+    QObject::connect(poll,&QTimer::timeout,page,refresh);
+    refresh();
     return page;
 }

@@ -1,8 +1,71 @@
 #pragma once
 #include "FencesSettingsWindow.h"
+#include <QPropertyAnimation>
 #include <QPushButton>
 #include "WallpaperImage.h"
 #include "DesktopIcon.h"
+
+static void checkGlassTitleIcon(DesktopCanvas &canvas, const QString &root)
+{
+    QImage art(64, 64, QImage::Format_RGB32);
+    art.fill(Qt::magenta);
+    const QString iconPath = root + "/bright-title.png";
+    check(art.save(iconPath), "solid title icon fixture saved");
+
+    FenceWidget fence({}, QRect(32, 32, 180, 120), &canvas);
+    fence.setLiquidGlassEnabled(true);
+    const qreal dpr = fence.devicePixelRatioF();
+    auto render = [&] {
+        QImage image(fence.size() * dpr, QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(dpr);
+        image.fill(Qt::transparent);
+        fence.render(&image, QPoint(), QRegion(), {}); // Preserve the glass silhouette.
+        return image;
+    };
+    QElapsedTimer wait;
+    wait.start();
+    render();
+    while (!fence.property("glassBuilds").toInt() && wait.elapsed() < 3000) {
+        settle(20);
+        render();
+    }
+    if (!fence.property("glassBuilds").toInt()) {
+        check(false, "title icon fixture has a prepared glass surface");
+        return;
+    }
+
+    const QRectF icon(16 * dpr, 9 * dpr, 16 * dpr, 16 * dpr);
+    const QRectF clearance = icon.adjusted(-2 * dpr, -2 * dpr, 2 * dpr, 2 * dpr);
+    for (bool collapsed : {false, true}) {
+        fence.setCollapsed(collapsed);
+        if (auto *animation = fence.findChild<QPropertyAnimation *>())
+            animation->setCurrentTime(animation->duration());
+        check(fence.height() == (collapsed ? 34 : 120), "fence reached its resting height");
+        fence.setTitleIconPath({});
+        const QImage reference = render();
+        fence.setTitleIconPath(iconPath);
+        const QImage actual = render();
+        int missing = 0, outside = 0;
+        bool insideGlass = qAlpha(reference.pixel(0, 0)) == 0;
+        for (int y = 0; y < actual.height(); ++y) {
+            for (int x = 0; x < actual.width(); ++x) {
+                // A fractional edge may blend with the glass in the same device pixel.
+                const QRectF pixel(x, y, 1, 1);
+                if (icon.contains(pixel))
+                    missing += actual.pixel(x, y) != qRgb(255, 0, 255);
+                else if (!icon.intersects(pixel))
+                    outside += actual.pixel(x, y) != reference.pixel(x, y);
+                if (clearance.contains(pixel))
+                    insideGlass &= qAlpha(reference.pixel(x, y)) == 255;
+            }
+        }
+        qInfo() << "Glass title icon" << (collapsed ? "collapsed" : "expanded")
+                << "DPR" << dpr << "missing icon pixels" << missing << "changed outside" << outside;
+        check(missing == 0, "solid title icon fills the 16x16 rect at (16, 9)");
+        check(outside == 0, "title icon leaves surrounding glass pixels unchanged");
+        check(insideGlass, "title icon has a two-pixel margin inside the painted glass outline");
+    }
+}
 
 static int runAppearanceTest(const QString &root)
 {
@@ -42,6 +105,7 @@ static int runAppearanceTest(const QString &root)
     const auto background = canvas.wallpaperBackdrop(QRect(canvas.mapToGlobal(QPoint(40,40)),QSize(20,20)),1);
     check(!background.isNull() && background.pixelColor(10,10).red()>200,
           "custom wallpaper reload uses content-aware decoder too");
+    checkGlassTitleIcon(canvas, root);
     DesktopIcon probe(DesktopItem::fromPath(imagePath),&canvas);
     canvas.configureIconAppearance(&probe,IconSurface::Desktop);
     const QColor previousAccent=probe.liquidAccent();

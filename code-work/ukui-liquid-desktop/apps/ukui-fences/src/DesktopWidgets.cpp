@@ -1,3 +1,4 @@
+#include "LunarCalendar.h"
 #include "DesktopScreenLayout.h"
 #include "DesktopWidgets.h"
 #include "../../../shared/liquid-glass/src/CohesiveGlass.h"
@@ -7,13 +8,17 @@
 #include "LiquidMaterialPreparation.h"
 #include "VideoWallpaperRegion.h"
 #include "GlassFinish.h"
+#include "../../../shared/effects/EffectsPolicy.h"
 #include "Palette.h"
 #include <QDebug>
+#include <QDesktopServices>
+#include <QToolTip>
 #include <QElapsedTimer>
 #include "LiquidPopup.h"
 #include <QApplication>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmapCache>
 #include <QPushButton>
 #include "LiquidButtons.h"
 #include <QSpinBox>
@@ -34,6 +39,29 @@
 
 namespace {
 const QColor accent("#9ae8db");
+const QRect digitalClockTab(14,8,43,22), digitalTimerTab(59,8,57,22);
+void paintClockSwitcher(QPainter &p,bool timerPage) {
+    const QRect bounds=digitalClockTab.united(digitalTimerTab).adjusted(-2,-2,2,2);
+    const qreal dpr=p.device()->devicePixelRatioF();
+    const QString key=QStringLiteral("lqui-clock-switcher:%1:%2").arg(timerPage).arg(dpr);
+    QPixmap badge;
+    if(!QPixmapCache::find(key,&badge)){
+        badge=QPixmap(bounds.size()*dpr);badge.setDevicePixelRatio(dpr);badge.fill(Qt::transparent);
+        QPainter g(&badge);g.setRenderHint(QPainter::Antialiasing);
+        g.translate(-bounds.topLeft());
+        const QRectF track=QRectF(bounds).adjusted(.5,.5,-.5,-.5);
+        g.setPen(QPen(QColor(228,240,250,35),1));
+        g.setBrush(QColor(220,235,248,18));
+        g.drawRoundedRect(track,track.height()/2,track.height()/2);
+        g.setPen(Qt::NoPen);
+        g.setBrush(QColor(228,241,246,32));
+        const QRectF active=timerPage?digitalTimerTab:digitalClockTab;
+        g.drawRoundedRect(active,active.height()/2,active.height()/2);
+        g.end();
+        QPixmapCache::insert(key,badge);
+    }
+    p.drawPixmap(bounds.topLeft(),badge);
+}
 QString duration(qint64 ms) {
     const qint64 minutes = ms/60000;
     if(minutes < 1) return QStringLiteral("不足 1 分钟");
@@ -46,7 +74,7 @@ QString timerText(qint64 ms) {
     return QStringLiteral("%1:%2").arg(seconds/60,2,10,QChar('0')).arg(seconds%60,2,10,QChar('0'));
 }
 }
-LiquidDesklet::LiquidDesklet(DesktopCanvas *canvas, const QString &key, const QString &title, QSize initial)
+LiquidDesklet::LiquidDesklet(DesktopCanvas *canvas, const QString &key, const QString &title, QSize minimum, QSize fallback)
     : QWidget(canvas), m_canvas(canvas), m_key(key), m_title(title), m_optics(new LiquidOpticsRenderer),
       m_preparation(new LiquidMaterial::Preparation(this)) {
     setObjectName(key+"Desklet"); setWindowTitle(title); setAccessibleName(title);
@@ -56,11 +84,12 @@ LiquidDesklet::LiquidDesklet(DesktopCanvas *canvas, const QString &key, const QS
     setAttribute(Qt::WA_NoSystemBackground, false);
     setAttribute(Qt::WA_OpaquePaintEvent, false);
     setAutoFillBackground(false); setMouseTracking(true);
-    setMinimumSize(initial); setMaximumSize(800,700);
+    setMinimumSize(minimum); setMaximumSize(800,700);
     QSettings settings; settings.beginGroup("desklets/"+key);
     const QRect saved=settings.value("geometry").toRect();
-    const QSize oldDefault = key=="clock" ? QSize(310,358) : QSize(410,358);
-    resize(saved.isValid() && ((key!="clock" && key!="activity") || saved.size()!=oldDefault) ? saved.size() : initial);
+    const bool legacyDefault=(key=="activity" && saved.size()==QSize(410,358))
+        || (key=="clock" && saved.size()==QSize(310,358) && !settings.contains("face") && !settings.contains("analogSize"));
+    resize(saved.isValid() && !legacyDefault ? saved.size() : (fallback.isEmpty() ? minimum : fallback));
     if(saved.isValid()) move(saved.topLeft());
     else {
         const QPoint preferred(80+(key=="activity"?244:0),qMax(72,canvas->height()/6));
@@ -93,19 +122,21 @@ LiquidDesklet::LiquidDesklet(DesktopCanvas *canvas, const QString &key, const QS
     connect(&m_saveTimer,&QTimer::timeout,this,&LiquidDesklet::savePlacement);
     connect(canvas,&DesktopCanvas::wallpaperChanged,this,&LiquidDesklet::invalidateMaterial);
     connect(canvas,&DesktopCanvas::glassFinishChanged,this,&LiquidDesklet::invalidateMaterial);
+    LquiEffects::onChanged(this,[this]{invalidateMaterial();});
     connect(qApp,&QCoreApplication::aboutToQuit,this,&LiquidDesklet::savePlacement);
     m_ready=true;canvas->installEventFilter(this);
 }
 LiquidDesklet::~LiquidDesklet() { savePlacement(); }
 bool LiquidDesklet::autoStartEnabled(const QString &key) {return QSettings().value("desklets/"+key+"/autoStart",false).toBool();}
 void LiquidDesklet::setAutoStart(const QString &key,bool on) {QSettings s;s.setValue("desklets/"+key+"/autoStart",on);s.sync();}
-QPushButton *LiquidDesklet::button(const QString &label,const QString &name) {
+QPushButton *LiquidDesklet::button(const QString &label,const QString &name,bool native) {
     auto *b=new QPushButton(label,this);QFont buttonFont=font();buttonFont.setPixelSize(12);b->setFont(buttonFont);b->setObjectName(name);b->setCursor(Qt::PointingHandCursor);
+    if(native)b->setProperty("liquidButtonNative",true);
     b->setStyleSheet("QPushButton {color:#eaf3ff;background:rgba(222,239,255,19);border:1px solid rgba(235,245,255,28);border-radius:9px;padding:3px;}"
                      "QPushButton:hover {background:rgba(190,238,241,48);border-color:rgba(224,255,253,95);}"
                      "QPushButton:pressed,QPushButton:checked {background:rgba(123,213,208,74);}"
                      "QPushButton:disabled {color:rgba(219,231,247,85);background:rgba(225,242,255,9);}");
-    LiquidButtons::install(b);
+    if(!native)LiquidButtons::install(b);
     return b;
 }
 void LiquidDesklet::text(QPainter &p,const QRectF &r,const QString &s,int size,const QColor &c,bool bold,int align) const {
@@ -186,6 +217,7 @@ void LiquidDesklet::rebuildMaterial() {
     // A running drawer only blits its snapshot; the glass follows once it stops.
     if(m_drawerRunning){m_materialDirty=true;return;}
     m_materialDirty=false;
+    if(!LquiEffects::glassMaterial()){bakeMaterial({});return;}
     const qreal dpr=devicePixelRatioF();
     const QRect requested(mapToGlobal(QPoint()),size());
     m_materialPending=true;
@@ -200,17 +232,26 @@ void LiquidDesklet::rebuildMaterial() {
 }
 void LiquidDesklet::bakeMaterialNow() {
     m_materialTimer.stop();m_preparation->invalidate();m_materialPending=false;m_materialDirty=false;
-    bakeMaterial(LiquidMaterial::prepare(backdrop()));
+    bakeMaterial(LquiEffects::glassMaterial()?LiquidMaterial::prepare(backdrop()):LiquidMaterial::Prepared{});
 }
 void LiquidDesklet::bakeMaterial(const LiquidMaterial::Prepared &material) {
-    const auto &theme=LiquidPopup::theme();
-    CohesiveGlass::configure(*m_optics);
-    m_optics->setPreparedWallpaper(material);
     QElapsedTimer timer;timer.start();
     const qreal radius=CohesiveGlass::CardRadius;
     const qreal inset=CohesiveGlass::DesktopInset;
     const auto outline=GlassFinish::squirclePath(QRectF(rect()).adjusted(inset,inset,-inset,-inset),radius);
-    m_material=GlassFinish::withEdge(GlassFinish::withGrain(GlassFinish::withScrim(m_optics->renderPanel(QRect(QPoint(),size()),radius,outline),GlassFinish::scrim())),outline);
+    if(material.source.isNull()){
+        const qreal dpr=devicePixelRatioF();
+        m_material=QImage(size()*dpr,QImage::Format_ARGB32_Premultiplied);
+        m_material.setDevicePixelRatio(dpr);m_material.fill(Qt::transparent);
+        QPainter flat(&m_material);flat.setRenderHint(QPainter::Antialiasing);
+        flat.fillPath(outline,QColor("#253342"));
+    }else{
+        CohesiveGlass::configure(*m_optics);
+        m_optics->setPreparedWallpaper(material);
+        const auto colors=Palette::extract(material.source);
+        m_optics->setAmbientTint(colors.primary,0.07);
+        m_material=GlassFinish::withEdge(GlassFinish::withScrim(m_optics->renderPanel(QRect(QPoint(),size()),radius,outline),GlassFinish::scrim()),outline);
+    }
     m_materialGlobal=QRect(mapToGlobal(QPoint()),size());
     if(!m_material.isNull())VideoWallpaperRegion::publish(this,VideoWallpaperRegion::coverage(m_material,devicePixelRatioF()));
     QVector<QColor> cells=materialCells();
@@ -223,7 +264,8 @@ void LiquidDesklet::bakeMaterial(const LiquidMaterial::Prepared &material) {
     }
     m_ink=Palette::ensureContrast(QColor("#f4f7ff"),cells,Palette::PrimaryTextContrast);
     m_muted=Palette::ensureContrast(QColor("#b8c6d9"),cells,Palette::SecondaryTextContrast);
-    ++m_materialBuilds;setProperty("liquidMaterialBuilds",m_materialBuilds);setProperty("liquidOpticalGpu",m_optics->usedGpu());
+    if(!material.source.isNull())m_material=GlassFinish::withElevation(m_material,outline);
+    ++m_materialBuilds;setProperty("liquidMaterialBuilds",m_materialBuilds);setProperty("liquidOpticalGpu",!material.source.isNull()&&m_optics->usedGpu());
     qInfo().noquote()<<QStringLiteral("[glass] %1 %2x%3 rebuilt in %4 ms (including contrast)").arg(m_key).arg(width()).arg(height()).arg(timer.elapsed());
     // A finished drawer keeps showing its last frame until the glass fits.
     if(!m_drawerRunning){m_drawerBase={};m_drawerContent={};}
@@ -388,10 +430,23 @@ void LiquidDesklet::contextMenuEvent(QContextMenuEvent *e){
     connect(menu.addAction("隐藏组件"),&QAction::triggered,this,&QWidget::hide);
     menu.exec(e->globalPos());
 }
-ClockDesklet::ClockDesklet(DesktopCanvas *canvas):LiquidDesklet(canvas,"clock","时钟 · 倒计时",QSize(220,250)) {
+ClockDesklet::ClockDesklet(DesktopCanvas *canvas):ClockDesklet(canvas,ClockStyle::load()) {}
+ClockDesklet::ClockDesklet(DesktopCanvas *canvas,const ClockStyle &style)
+    : LiquidDesklet(canvas,"clock","时钟 · 倒计时",style.minimumSize(),style.rememberedSize()), m_style(style) {
+    m_weather=new WeatherClock(this);
+    connect(canvas,&DesktopCanvas::calendarVisibilityChanged,this,[this]{
+        if(isVisible() && m_style.dates==ClockStyle::FollowCalendar && !m_timerPage)update();
+    });
+    connect(m_weather,&WeatherClock::forecastReady,this,[this](const QUrl &url){
+        if(!QDesktopServices::openUrl(url))QToolTip::showText(mapToGlobal(rect().center()),"未能打开默认浏览器。",this);
+    });
+    connect(m_weather,&WeatherClock::forecastIssue,this,[this](const QString &issue){
+        QToolTip::showText(mapToGlobal(rect().center()),issue,this);
+    });
+    connect(m_weather,&WeatherClock::changed,this,[this]{update();});
     QSettings s;m_timerPage=s.value("desklets/clock/timerPage",false).toBool();
     m_countdown=CountdownState::fromJson(QJsonDocument::fromJson(s.value("desklets/clock/countdown").toByteArray()).object());
-    m_clockTab=button("时钟","clockTab");m_timerTab=button("倒计时","timerTab");
+    m_clockTab=button("时钟","clockTab",true);m_timerTab=button("倒计时","timerTab",true);
     m_clockTab->setCheckable(true);m_timerTab->setCheckable(true);
     connect(m_clockTab,&QPushButton::clicked,this,[this]{m_timerPage=false;updateControls();persist();});
     connect(m_timerTab,&QPushButton::clicked,this,[this]{m_timerPage=true;updateControls();persist();});
@@ -409,7 +464,16 @@ ClockDesklet::ClockDesklet(DesktopCanvas *canvas):LiquidDesklet(canvas,"clock","
     connect(m_cancel,&QPushButton::clicked,this,[this]{m_countdown.cancel();persist();updateControls();});
     m_tick.setTimerType(Qt::CoarseTimer);connect(&m_tick,&QTimer::timeout,this,&ClockDesklet::tick);
     connect(canvas,&DesktopCanvas::desktopCoveredChanged,this,[this]{syncTick();if(isVisible())update();});
-    arrangeControls();updateControls();QTimer::singleShot(0,this,&ClockDesklet::tick);
+    updateControls();QTimer::singleShot(0,this,&ClockDesklet::tick);
+}
+void ClockDesklet::reloadStyle(){
+    const bool wasDigital=m_style.digital;
+    m_style=ClockStyle::load();
+    if(m_style.digital!=wasDigital){
+        setMinimumSize(m_style.minimumSize());
+        resize(m_style.rememberedSize());
+    }
+    updateControls();
 }
 ClockDesklet::~ClockDesklet(){persist();}
 void ClockDesklet::persist(){QSettings s;s.setValue("desklets/clock/timerPage",m_timerPage);s.setValue("desklets/clock/countdown",QJsonDocument(m_countdown.toJson()).toJson(QJsonDocument::Compact));s.sync();}
@@ -424,18 +488,35 @@ void ClockDesklet::tick(){
     syncTick();
 }
 void ClockDesklet::syncTick(){
+    if(m_weather)m_weather->configure(isVisible()&&!m_timerPage&&!m_canvas->desktopCovered(),m_style);
     // The second hand only needs a timer while someone can see it. A hidden
     // running countdown keeps one coarse wake-up at its deadline for the alert.
     int interval=0;
-    if(isVisible() && !m_canvas->desktopCovered())interval=1000;
+    if(isVisible() && !m_canvas->desktopCovered()){
+        if(m_countdown.state==CountdownState::Running || (!m_style.digital && !m_timerPage))interval=1000;
+        else if(!m_timerPage)interval=int(60000-QDateTime::currentMSecsSinceEpoch()%60000);
+    }
     else if(m_countdown.state==CountdownState::Running)
         interval=int(qBound<qint64>(1000,m_countdown.remaining(QDateTime::currentMSecsSinceEpoch()),3600000));
     if(!interval){m_tick.stop();return;}
+    const bool minuteClock=m_style.digital&&!m_timerPage&&m_countdown.state!=CountdownState::Running;
+    m_tick.setTimerType(minuteClock ? Qt::PreciseTimer : Qt::CoarseTimer);
     if(!m_tick.isActive() || m_tick.interval()!=interval)m_tick.start(interval);
 }
 void ClockDesklet::showEvent(QShowEvent *e){LiquidDesklet::showEvent(e);syncTick();}
 void ClockDesklet::hideEvent(QHideEvent *e){LiquidDesklet::hideEvent(e);syncTick();}
 void ClockDesklet::updateControls(){
+    arrangeControls();
+    const QString tabStyle=m_style.digital?QStringLiteral(
+        "QPushButton{color:#cdd8db;background:transparent;border:0;border-radius:11px;padding:0;}"
+        "QPushButton:checked{color:#f7fafb;font-weight:600;}"
+        "QPushButton:hover{color:white;background:rgba(228,241,246,16);}"
+        "QPushButton:focus{border:1px solid rgba(228,241,246,140);}") : QString();
+    for(auto *tab:{m_clockTab,m_timerTab}){
+        if(!tab->property("originalClockStyle").isValid())tab->setProperty("originalClockStyle",tab->styleSheet());
+        const auto target=m_style.digital?tabStyle:tab->property("originalClockStyle").toString();
+        if(tab->styleSheet()!=target)tab->setStyleSheet(target);
+    }
     m_clockTab->setChecked(!m_timerPage);m_timerTab->setChecked(m_timerPage);
     const bool active=m_countdown.state==CountdownState::Running || m_countdown.state==CountdownState::Paused;
     m_minutes->setVisible(m_timerPage);m_minutes->setEnabled(!active);
@@ -446,12 +527,31 @@ void ClockDesklet::updateControls(){
 }
 void ClockDesklet::arrangeControls(){
     if(!m_clockTab)return;
-    const int half=(width()-40)/2;m_clockTab->setGeometry(16,18,half,24);m_timerTab->setGeometry(24+half,18,half,24);
+    const int half=(width()-40)/2;
+    if(m_style.digital){
+        m_clockTab->setGeometry(digitalClockTab);m_timerTab->setGeometry(digitalTimerTab);
+        const int bottom=height()-33,split=qMax(106,width()/2-6);
+        const int fieldTop=height()/2-26;
+        m_minutes->setGeometry(split+3,fieldTop,width()-split-18,24);
+        const int preset=qMax(23,(width()-split-23)/3);
+        for(int i=0;i<m_presets.size();++i)m_presets[i]->setGeometry(split+3+i*(preset+3),fieldTop+29,preset,23);
+        const int actionWidth=qMin(81,half);
+        m_start->setGeometry(14,bottom,actionWidth,24);
+        m_cancel->setGeometry(20+actionWidth,bottom,actionWidth,24);
+        return;
+    }else{
+        m_clockTab->setGeometry(16,18,half,24);m_timerTab->setGeometry(24+half,18,half,24);
+    }
     const int y=height()-75;m_minutes->setGeometry(16,y,90,25);
     const int bw=(width()-130)/3;for(int i=0;i<m_presets.size();++i)m_presets[i]->setGeometry(112+i*(bw+3),y,bw,25);
     m_start->setGeometry(16,height()-37,half,26);m_cancel->setGeometry(24+half,height()-37,half,26);
 }
 void ClockDesklet::paintGlassFace(QPainter &p,const QPointF &center,qreal radius) {
+    if(!LquiEffects::glassMaterial()){
+        m_faceLight=false;
+        p.setBrush(QColor("#293745"));p.setPen(QColor("#506374"));p.drawEllipse(center,radius,radius);
+        return;
+    }
     const QRect face(qRound(center.x()-radius),qRound(center.y()-radius),
                      qRound(radius*2),qRound(radius*2));
     if(face.isEmpty())return;
@@ -502,14 +602,14 @@ void ClockDesklet::paintGlassFace(QPainter &p,const QPointF &center,qreal radius
     }
     p.drawImage(QRectF(face),m_faceMaterial,QRectF(m_faceMaterial.rect()));
 }
-void ClockDesklet::paintContent(QPainter &p){
-    const QDateTime now=QDateTime::currentDateTime();
-    if(!m_timerPage){
-        const qreal r=qMin(width()-54,height()-96)/2.;const QPointF c(width()/2.,50+r);
-        paintGlassFace(p,c,r);
-        const QColor faceInk=m_faceLight?QColor("#182b3b"):inkColor();
-        const QColor faceAccent=m_faceLight?QColor("#146759"):accent;
-        const QColor outline=m_faceLight?QColor(249,254,255,165):QColor(12,24,37,185);
+static void analogClockMarks(QPainter &p,const QSize &bounds,const QDateTime &now,const QPointF &c,qreal r,bool light,
+                              const QColor &ink,const QColor &muted,ClockStyle::Dates dates){
+    auto text=[](QPainter &p,const QRectF &area,const QString &value,int px,const QColor &color,bool bold=false,int align=Qt::AlignCenter){
+        QFont f=p.font();f.setPixelSize(px);f.setBold(bold);p.setFont(f);p.setPen(color);p.drawText(area,align,value);
+    };
+        const QColor faceInk=light?QColor("#182b3b"):ink;
+        const QColor faceAccent=light?QColor("#146759"):accent;
+        const QColor outline=light?QColor(249,254,255,165):QColor(12,24,37,185);
         for(int i=0;i<60;++i){const qreal a=qDegreesToRadians(i*6.-90);const bool major=i%5==0;
             const QPointF from=c+QPointF(qCos(a)*(r-5),qSin(a)*(r-5)),to=c+QPointF(qCos(a)*(r-(major?12:8)),qSin(a)*(r-(major?12:8)));
             p.setPen(QPen(outline,major?3.:2.,Qt::SolidLine,Qt::RoundCap));p.drawLine(from,to);
@@ -518,7 +618,7 @@ void ClockDesklet::paintContent(QPainter &p){
         }
         for(int i=1;i<=12;++i){
             const qreal a=qDegreesToRadians(i*30.-90);const QPointF pos=c+QPointF(qCos(a)*(r-20),qSin(a)*(r-20));
-            QFont f=font();f.setPixelSize(11);f.setBold(i%3==0);QFontMetricsF fm(f);
+            QFont f=p.font();f.setPixelSize(11);f.setBold(i%3==0);QFontMetricsF fm(f);
             const QString number=QString::number(i);QPainterPath glyph;
             glyph.addText(pos-QPointF(fm.horizontalAdvance(number)/2.,-(fm.ascent()-fm.descent())/2.),f,number);
             p.strokePath(glyph,QPen(outline,2.2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));p.fillPath(glyph,faceInk);
@@ -530,8 +630,86 @@ void ClockDesklet::paintContent(QPainter &p){
         };
         const auto t=now.time();hand((t.hour()%12+t.minute()/60.)*30,r*.46,4.6,faceInk);hand((t.minute()+t.second()/60.)*6,r*.67,3.0,faceInk);hand(t.second()*6,r*.76,1.35,faceAccent);
         p.setPen(QPen(outline,1.));p.setBrush(faceAccent);p.drawEllipse(c,3.5,3.5);
-        text(p,QRectF(20,height()-43,width()-40,22),now.toString("HH:mm:ss"),18,inkColor(),true);
-        text(p,QRectF(20,height()-23,width()-40,18),QLocale(QLocale::Chinese).toString(now.date(),"M月d日 dddd"),11,mutedColor());
+        const int y=bounds.height()-(dates==ClockStyle::NoDates?34:43);
+        text(p,QRectF(20,y,bounds.width()-40,22),now.toString("HH:mm:ss"),18,ink,true);
+        if(dates!=ClockStyle::NoDates){
+            QString date=QLocale(QLocale::Chinese).toString(now.date(),"M月d日 ddd");
+            if(dates==ClockStyle::BothDates)date+="  "+LunarCalendar::describe(now.date());
+            text(p,QRectF(8,bounds.height()-23,bounds.width()-16,18),date,11,muted);
+        }
+}
+QPixmap ClockDesklet::preview(DesktopCanvas *canvas,const ClockStyle &o){
+    if(!o.digital)if(auto *clock=canvas->findChild<ClockDesklet*>())
+        if(clock->isVisible()&&!clock->m_timerPage&&!clock->m_style.digital && clock->m_style.dates==o.dates)return clock->grab();
+    auto *clock=canvas->findChild<ClockDesklet*>();
+    const bool useLiveFace=o.digital && clock && clock->isVisible() && clock->m_style.digital && !clock->material().isNull();
+    const QSize sz=useLiveFace?clock->size():(o.digital?QSize(310,144):QSize(220,250));
+    const qreal dpr=canvas->devicePixelRatioF();
+    QPixmap out(qRound(sz.width()*dpr),qRound(sz.height()*dpr));out.setDevicePixelRatio(dpr);out.fill(Qt::transparent);
+    QImage glass;
+    if(useLiveFace)glass=clock->material();
+    else {
+        const QRect sample(canvas->mapToGlobal(QPoint(60,60)),sz);
+        const auto bg=canvas->wallpaperBackdrop(sample,dpr);
+        if(!bg.isNull() && LquiEffects::glassMaterial()){
+            LiquidOpticsRenderer renderer;CohesiveGlass::configure(renderer);renderer.setWallpaper(bg);
+            glass=CohesiveGlass::renderPopup(renderer,QRect(QPoint(),sz),16);
+        }
+    }
+    QPainter p(&out);p.setRenderHint(QPainter::Antialiasing);QPainterPath shape;shape.addRoundedRect(QRectF(QPoint(),sz).adjusted(2,2,-2,-2),16,16);p.setClipPath(shape);
+    if(!glass.isNull())p.drawImage(QRectF(QPoint(),sz),glass,glass.rect());
+    if(!useLiveFace)p.fillPath(shape,QColor(21,26,31,glass.isNull()?220:112));
+    if(o.digital){
+        paintClockSwitcher(p,false);
+        QFont tabFont=canvas->font();tabFont.setPixelSize(12);tabFont.setWeight(QFont::DemiBold);
+        p.setFont(tabFont);p.setPen(QColor("#f7fafb"));p.drawText(digitalClockTab,Qt::AlignCenter,"时钟");
+        tabFont.setWeight(QFont::Normal);p.setFont(tabFont);p.setPen(QColor("#cdd8db"));
+        p.drawText(digitalTimerTab,Qt::AlignCenter,"倒计时");
+    }else{
+        p.setPen(QColor("#d5e3e2"));p.drawText(QRect(16,8,sz.width()-32,20),Qt::AlignLeft|Qt::AlignVCenter,"时钟     倒计时");
+    }
+    const QDateTime now=QDateTime::currentDateTime();
+    const auto ink=useLiveFace?clock->inkColor():QColor(Qt::white);
+    const auto muted=useLiveFace?clock->mutedColor():QColor("#cdd8db");
+    if(o.digital){WeatherReading w{o.city,"多云","18","21","14",now,"17","62","9","NE","12","19"};WeatherClock::paint(p,QRectF(16,32,sz.width()-32,sz.height()-41),now,o,w,false,ink,muted,canvas->calendarWidgetVisible());}
+    else {const qreal radius=qMin(sz.width()-54,sz.height()-96)/2.;const QPointF c(sz.width()/2.,50+radius);
+        p.setBrush(QColor(41,55,65,125));p.setPen(QColor(213,234,240,95));p.drawEllipse(c,radius,radius);
+        analogClockMarks(p,sz,now,c,radius,false,ink,muted,o.visibleDates(canvas->calendarWidgetVisible()));}
+    return out;
+}
+bool ClockDesklet::overWeather(const QPoint &position) const{
+    return !editMode() && !m_timerPage && m_style.digital && m_style.weather && !m_style.city.isEmpty()
+        && WeatherClock::weatherArea(QRectF(16,32,width()-32,height()-41)).contains(position);
+}
+void ClockDesklet::mouseDoubleClickEvent(QMouseEvent *event){
+    if(event->button()==Qt::LeftButton && overWeather(event->pos())){
+        m_weather->openForecast(m_style);event->accept();return;
+    }
+    LiquidDesklet::mouseDoubleClickEvent(event);
+}
+void ClockDesklet::mouseMoveEvent(QMouseEvent *event){
+    LiquidDesklet::mouseMoveEvent(event);
+    if(overWeather(event->pos()))setCursor(Qt::PointingHandCursor);
+}
+void ClockDesklet::paintContent(QPainter &p){
+    const QDateTime now=QDateTime::currentDateTime();
+    if(m_style.digital)paintClockSwitcher(p,m_timerPage);
+    if(!m_timerPage){
+        if(m_style.digital){
+            WeatherClock::paint(p,QRectF(16,32,width()-32,height()-41),now,m_style,m_weather->data(),m_weather->stale(),inkColor(),mutedColor(),m_canvas->calendarWidgetVisible());
+            return;
+        }
+        const qreal r=qMin(width()-54,height()-96)/2.;const QPointF c(width()/2.,50+r);
+        paintGlassFace(p,c,r);
+        analogClockMarks(p,size(),now,c,r,m_faceLight,inkColor(),mutedColor(),m_style.visibleDates(m_canvas->calendarWidgetVisible()));
+    }else if(m_style.digital){
+        const qint64 left=m_countdown.remaining(now.toMSecsSinceEpoch());
+        const QRectF area(15,32,qMax(90,width()/2-23),height()-70);
+        const int px=qBound(22,int(area.width()/(left>=3600000?4.5:3.1)),43);
+        const qreal y=area.center().y();
+        text(p,QRectF(area.left(),y-px*.8,area.width(),px*1.25),timerText(left),px,inkColor(),true,Qt::AlignLeft|Qt::AlignVCenter);
+        const QString state=m_countdown.state==CountdownState::Running?"计时中":m_countdown.state==CountdownState::Paused?"已暂停":m_countdown.state==CountdownState::Finished?"时间到了":"准备开始";
+        text(p,QRectF(area.left()+1,y+px*.35,area.width(),18),state,11,mutedColor(),false,Qt::AlignLeft|Qt::AlignVCenter);
     }else{
         const qreal r=qMin(width()-90,height()-130)/2.;const QPointF c(width()/2.,50+r);
         paintGlassFace(p,c,r);
@@ -550,7 +728,14 @@ void ClockDesklet::paintContent(QPainter &p){
 ActivityDesklet::ActivityDesklet(DesktopCanvas *canvas,ActivityRecorder *recorder):LiquidDesklet(canvas,"activity","活动统计",QSize(360,220)),m_recorder(recorder){
     m_pause=button("","activityRecording");m_pause->setToolTip("仅在本机记录应用名称和前台停留时长；不读取窗口标题或输入内容。隐藏组件不停止统计，可在这里暂停。");
     connect(m_pause,&QPushButton::clicked,this,[this]{m_recorder->setRecording(!m_recorder->isRecording());});
-    connect(recorder,&ActivityRecorder::changed,this,[this]{m_pause->setText(m_recorder->isRecording()?"暂停记录":"继续记录");if(isVisible())update();});
+    connect(canvas,&DesktopCanvas::desktopCoveredChanged,this,[this](bool covered){
+        if(m_recorder)m_recorder->setViewExposed(this,isVisible()&&!covered);
+        if(!covered && isVisible())update();
+    });
+    connect(recorder,&ActivityRecorder::changed,this,[this]{
+        m_pause->setText(m_recorder->isRecording()?"暂停记录":"继续记录");
+        if(isVisible()&&!m_canvas->desktopCovered())update();
+    });
     m_details=button("查看记录","activityDetailsButton");connect(m_details,&QPushButton::clicked,this,[this]{m_recorder->showDetails(this);});
     m_hoverTimer.setSingleShot(true);m_hoverTimer.setInterval(1000);
     connect(&m_hoverTimer,&QTimer::timeout,this,[this]{if(!isVisible()||QApplication::mouseButtons()!=Qt::NoButton)return;const QPoint global=QCursor::pos();QString key;const QString tip=hoverText(mapFromGlobal(global),&key);if(!tip.isEmpty()&&key==m_hoverKey)LiquidPopup::showText(global+QPoint(12,18),tip,this);});
@@ -619,5 +804,12 @@ QString ActivityDesklet::hoverText(const QPoint &position,QString *key) const {
 }
 void ActivityDesklet::mouseMoveEvent(QMouseEvent *event){LiquidDesklet::mouseMoveEvent(event);QString key;hoverText(event->pos(),&key);if(event->buttons()!=Qt::NoButton)key.clear();if(key==m_hoverKey)return;m_hoverKey=key;m_hoverTimer.stop();LiquidPopup::hideText();if(!key.isEmpty())m_hoverTimer.start();}
 void ActivityDesklet::leaveEvent(QEvent *event){m_hoverKey.clear();m_hoverTimer.stop();LiquidPopup::hideText();QWidget::leaveEvent(event);}
-void ActivityDesklet::hideEvent(QHideEvent *event){m_hoverKey.clear();m_hoverTimer.stop();LiquidPopup::hideText();QWidget::hideEvent(event);}
+void ActivityDesklet::showEvent(QShowEvent *event){
+    LiquidDesklet::showEvent(event);
+    if(m_recorder)m_recorder->setViewExposed(this,!m_canvas->desktopCovered());
+}
+void ActivityDesklet::hideEvent(QHideEvent *event){
+    if(m_recorder)m_recorder->setViewExposed(this,false);
+    m_hoverKey.clear();m_hoverTimer.stop();LiquidPopup::hideText();LiquidDesklet::hideEvent(event);
+}
 void ActivityDesklet::mousePressEvent(QMouseEvent *event){if(!editMode()&&event->button()==Qt::LeftButton){for(const auto &row:m_appRows)if(row.first.contains(event->pos())){m_hoverTimer.stop();LiquidPopup::hideText();m_recorder->showDetails(this,row.second);event->accept();return;}}LiquidDesklet::mousePressEvent(event);}

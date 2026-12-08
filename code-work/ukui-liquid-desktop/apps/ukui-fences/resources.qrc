@@ -1,4 +1,5 @@
 <RCC>
+    <qresource prefix="/weather"><file alias="forecast-cities.tsv">assets/forecast-cities.tsv</file></qresource>
     <qresource prefix="/framework">
         <file alias="components.json">../../integration/components.json</file>
     </qresource>

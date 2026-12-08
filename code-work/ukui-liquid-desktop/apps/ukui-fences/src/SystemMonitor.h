@@ -149,8 +149,8 @@ private:
     };
 
     void refreshStats();
-    static CpuTotals readCpuTotals();
-    static MemStats readMemStats();
+    static CpuTotals readCpuTotals(const QByteArray &contents);
+    static MemStats readMemStats(const QByteArray &contents);
     static QVector<ProcessInfo> readProcessSnapshot(
         int count, quint64 totalDelta, QHash<QString, quint64> &previousTicks, int cores);
     static ProcessDetails readProcessDetails(int pid);
@@ -160,6 +160,7 @@ private:
     static QString platformDescription();
     static QString defaultWidgetTitle();
     struct Sample {
+        bool sampledProcesses=false;
         CpuTotals cpu;
         MemStats memory;
         DiskIoTotals io;

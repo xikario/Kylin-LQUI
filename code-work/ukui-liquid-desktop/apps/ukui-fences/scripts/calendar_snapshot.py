@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Read the native calendar, or apply one explicitly requested agenda change."""
+"""Read the native calendar and personal tasks, or apply one agenda change."""
 import argparse
 import datetime as dt
 import hashlib
@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
+import uuid
 from chinese_calendar import metadata
 
 
@@ -160,6 +161,47 @@ def mutate_schedule(path, request):
         conn.execute(f'UPDATE Schedule SET {assignments} WHERE id=?', (*changes.values(), request['id']))
 
 
+def default_tasks_path():
+    return Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share') / 'lqui-calendar/tasks.sqlite'
+
+
+def read_tasks(path):
+    path = Path(path)
+    if not path.exists():
+        return []
+    with sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=.5) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(row) for row in conn.execute('SELECT id, title, date, completed, version FROM tasks ORDER BY date, title LIMIT 10000')]
+
+
+def mutate_task(path, request):
+    action = request['action']
+    if action not in ('add', 'edit', 'delete', 'complete'):
+        raise ValueError('无效的待办操作')
+    if action in ('add', 'edit'):
+        title = str(request['title']).strip()
+        if not title or len(title) > 2000:
+            raise ValueError('待办内容需为 1～2000 字')
+        date = dt.date.fromisoformat(request['date']).isoformat()
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path, timeout=.5) as conn:
+        conn.execute('CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,title TEXT NOT NULL,date TEXT NOT NULL,completed INTEGER NOT NULL DEFAULT 0,version INTEGER NOT NULL DEFAULT 1)')
+        conn.execute('BEGIN IMMEDIATE')
+        if action == 'add':
+            conn.execute('INSERT INTO tasks(id,title,date) VALUES(?,?,?)', (str(uuid.uuid4()), title, date))
+            return
+        key = (request['id'], int(request['version']))
+        if action == 'delete':
+            result = conn.execute('DELETE FROM tasks WHERE id=? AND version=?', key)
+        elif action == 'complete':
+            result = conn.execute('UPDATE tasks SET completed=?,version=version+1 WHERE id=? AND version=?', (int(bool(request['completed'])), *key))
+        else:
+            result = conn.execute('UPDATE tasks SET title=?,date=?,version=version+1 WHERE id=? AND version=?', (title, date, *key))
+        if result.rowcount != 1:
+            raise ValueError('待办已变化，请刷新后再试')
+
+
 def work_todo_client():
     override = os.environ.get('UKUI_FENCES_WORK_TODO_CLIENT')
     candidates = [Path(override)] if override else [
@@ -212,7 +254,11 @@ def work_todo_request(client, task_id=None, note=''):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--database');parser.add_argument('--begin');parser.add_argument('--end')
-    parser.add_argument('--agenda-today');parser.add_argument('--mutate',action='store_true')
+    parser.add_argument('--agenda-today')
+    parser.add_argument('--tasks-db', type=Path, default=default_tasks_path())
+    mutations=parser.add_mutually_exclusive_group()
+    mutations.add_argument('--mutate', action='store_true')
+    mutations.add_argument('--mutate-task', action='store_true')
     work=parser.add_mutually_exclusive_group()
     work.add_argument('--work-status',action='store_true');work.add_argument('--work-submit')
     args=parser.parse_args()
@@ -227,6 +273,15 @@ if __name__=='__main__':
         except (Exception,SystemExit):
             result={'error':'中台未确认提交，请核对最新状态。' if args.work_submit is not None else '暂时无法刷新中台状态，显示上次结果。'}
         print(json.dumps(result,ensure_ascii=False));raise SystemExit(1 if result.get('error') else 0)
+    if args.mutate_task:
+        try:
+            mutate_task(args.tasks_db, json.load(sys.stdin))
+        except (ValueError, sqlite3.Error, OSError, KeyError, TypeError, OverflowError) as error:
+            message = str(error) if isinstance(error, ValueError) else '个人待办暂时无法保存，请稍后重试'
+            print(json.dumps({'error': message}, ensure_ascii=False))
+            raise SystemExit(1)
+        print('{}')
+        raise SystemExit(0)
     if not args.database:
         parser.error('--database is required for calendar operations')
     if args.mutate:
@@ -241,10 +296,19 @@ if __name__=='__main__':
     try:
         begin,end=day(args.begin),day(args.end)
         if end<begin or (end-begin).days>400:raise ValueError('Invalid date range')
-        snapshot=read_snapshot(args.database,begin,end,day(args.agenda_today) if args.agenda_today else None)
+        agenda_today=day(args.agenda_today) if args.agenda_today else None
+        try:
+            snapshot=read_snapshot(args.database,begin,end,agenda_today)
+        except (sqlite3.Error, ValueError, OSError):
+            snapshot={'error':'系统日历暂时无法读取，请稍后重试'}
+        try:
+            snapshot['tasks'] = read_tasks(args.tasks_db)
+        except (sqlite3.Error, OSError):
+            snapshot.update(tasks=[], taskError='个人待办暂时无法读取，请稍后刷新。')
         try:snapshot['dates']=metadata(begin,end)
         except (OSError,RuntimeError,ValueError,AttributeError) as error:
             snapshot['dates']={};snapshot['calendarWarning']='农历数据暂不可用'
         print(json.dumps(snapshot,ensure_ascii=False))
+        raise SystemExit(1 if snapshot.get('error') else 0)
     except (sqlite3.Error,ValueError,OSError) as error:
         print(json.dumps({'error':'系统日历暂时无法读取，请稍后重试'},ensure_ascii=False));raise SystemExit(1)

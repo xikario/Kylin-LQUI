@@ -1,4 +1,6 @@
 #include "GlassFinish.h"
+#include "../../../shared/liquid-glass/src/GlassCorners.h"
+#include <QCache>
 #include <QtGlobal>
 #include <QPainter>
 #include <cmath>
@@ -115,24 +117,12 @@ QImage withScrim(const QImage &source, Scrim preset)
 
 QPainterPath squirclePath(const QRectF &rect, qreal radius)
 {
-    QPainterPath path;
-    if (rect.isEmpty()) return path;
-    // An exponent-3 quadrant reaches 0.206*s along the diagonal against 0.293*r
-    // for a circle; s = 1.45*r keeps it inside the circular corner.
-    const qreal s = qMin(radius * 1.45, qMin(rect.width(), rect.height()) / 2);
-    constexpr int STEPS = 16;
-    const QPointF centres[4] = {{rect.right() - s, rect.top() + s}, {rect.right() - s, rect.bottom() - s},
-                                {rect.left() + s, rect.bottom() - s}, {rect.left() + s, rect.top() + s}};
-    const int sx[4] = {1, 1, -1, -1}, sy[4] = {-1, 1, 1, -1};
-    for (int corner = 0; corner < 4; ++corner)
-        for (int i = 0; i <= STEPS; ++i) {
-            // Walk the corners clockwise, each from its incoming edge to the next.
-            const qreal t = M_PI_2 * (corner % 2 ? i : STEPS - i) / STEPS;
-            const qreal cx = std::cbrt(std::cos(t) * std::cos(t)), cy = std::cbrt(std::sin(t) * std::sin(t));
-            const QPointF p = centres[corner] + QPointF(sx[corner] * s * cx, sy[corner] * s * cy);
-            if (corner == 0 && i == 0) path.moveTo(p); else path.lineTo(p);
-        }
-    path.closeSubpath();
+    // Pointer paints and desklet clips reuse the outline built for this geometry.
+    static thread_local QCache<QVector<qreal>, QPainterPath> outlines(128);
+    const QVector<qreal> key{rect.x(), rect.y(), rect.width(), rect.height(), radius};
+    if (const auto *cached = outlines.object(key)) return *cached;
+    const auto path = GlassCorners::path(rect, radius);
+    outlines.insert(key, new QPainterPath(path));
     return path;
 }
 
@@ -162,6 +152,28 @@ QImage withEdge(const QImage &source, const QPainterPath &outline, bool clip)
     p.setPen(QPen(QBrush(light), 2.0));  // half of the stroke lies inside the clip
     p.setBrush(Qt::NoBrush);
     p.drawPath(outline);
+    return image;
+}
+
+QImage withElevation(const QImage &source, const QPainterPath &outline)
+{
+    if (source.isNull() || outline.isEmpty()) return source;
+    const QRectF bounds = outline.boundingRect();
+    const qreal bottom = bounds.bottom();
+    const qreal margin = source.height() / source.devicePixelRatioF() - bottom;
+    const qreal depth = qMin(2.0, margin / 2);
+    if (depth <= 0) return source;
+
+    QImage image = source.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    QPainter p(&image);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setCompositionMode(QPainter::CompositionMode_DestinationOver);
+    p.setClipRect(QRectF(bounds.left(), bottom, bounds.width(), depth));
+    QLinearGradient fade(0, bottom, 0, bottom + depth);
+    fade.setColorAt(0, QColor(0, 0, 0, 36));
+    fade.setColorAt(1, Qt::transparent);
+    // The translated lower rim tapers the ends of the contact shadow.
+    p.fillPath(outline.translated(0, depth), fade);
     return image;
 }
 

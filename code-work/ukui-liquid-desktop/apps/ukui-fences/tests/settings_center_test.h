@@ -21,11 +21,16 @@
 static int runSettingsCenterTest(const QString &root) {
     qputenv("UKUI_FENCES_SMARTSPACE_ROOTS",root.toUtf8());
     QSettings s;s.setValue("smartSpace/autoStart",false);s.setValue("systemMonitor/autoStart",false);
+    s.setValue("appearance/fenceLiquidGlass",true);
     for(const QString key:{"clock","activity","music","calendar"})LiquidDesklet::setAutoStart(key,false);
     DesktopCanvas canvas;canvas.showAndActivate();settle(250);
     auto settingsWindow=[]()->FencesSettingsWindow *{for(auto *w:QApplication::topLevelWidgets())if(auto *f=qobject_cast<FencesSettingsWindow *>(w))return f;return nullptr;};
     canvas.showSettingsPage("appearance");settle(400);QPointer<FencesSettingsWindow> window=settingsWindow();
     check(window,"settings window opens");if(!window)return 1;
+    auto *initialGlass=window->findChild<QCheckBox *>("fenceLiquidGlass");
+    check(initialGlass && initialGlass->isChecked() && initialGlass->property("settingsImmediate").toBool()
+          && canvas.fenceLiquidGlassEnabled() && s.value("appearance/fenceLiquidGlass").toBool(),
+          "opening settings shows the saved enabled glass preference and keeps it enabled");
     check(!window->windowIcon().isNull() && !window->windowIcon().pixmap(32,32).isNull(),"settings has an embedded taskbar icon");
     check(window->windowRole()=="fences-settings","settings has its own window role");
     check(window->windowType()==Qt::Window && !window->parentWidget()
@@ -51,16 +56,21 @@ static int runSettingsCenterTest(const QString &root) {
     check(materialBuilds==1 && window->property("materialBuilds").toInt()==1,"drag and resize reuse the one opening capture");
     check(window->styleSheet().isEmpty() && window->palette()==QApplication::palette(),"native dialog parent retains default style and palette");
     check(!window->windowFlags().testFlag(Qt::WindowStaysOnTopHint),"settings permits switching to another application");
-    QProcess nativeIdentity;
-    nativeIdentity.start("xprop",{"-id",QString::number(window->winId()),"WM_CLASS","_KDE_NET_WM_DESKTOP_FILE",
-        "_NET_WM_WINDOW_TYPE","_NET_WM_STATE"});
-    const bool readIdentity=nativeIdentity.waitForFinished(2000);
-    const QByteArray nativeProperties=nativeIdentity.readAllStandardOutput();
-    check(readIdentity && nativeProperties.count("ukui-fences-settings")>=3
-        && nativeProperties.contains("_NET_WM_WINDOW_TYPE_NORMAL")
-        && !nativeProperties.contains("_NET_WM_STATE_ABOVE")
-        && !nativeProperties.contains("_NET_WM_STATE_SKIP_TASKBAR"),
-        "settings native identity is a normal task-managed window without a permanent above state");
+    const bool x11 = QGuiApplication::platformName() == "xcb";
+    if (x11) {
+        QProcess nativeIdentity;
+        nativeIdentity.start("xprop",{"-id",QString::number(window->winId()),"WM_CLASS","_KDE_NET_WM_DESKTOP_FILE",
+            "_NET_WM_WINDOW_TYPE","_NET_WM_STATE"});
+        const bool readIdentity=nativeIdentity.waitForFinished(2000);
+        const QByteArray nativeProperties=nativeIdentity.readAllStandardOutput();
+        check(readIdentity && nativeProperties.count("ukui-fences-settings")>=3
+            && nativeProperties.contains("_NET_WM_WINDOW_TYPE_NORMAL")
+            && !nativeProperties.contains("_NET_WM_STATE_ABOVE")
+            && !nativeProperties.contains("_NET_WM_STATE_SKIP_TASKBAR"),
+            "settings native identity is a normal task-managed window without a permanent above state");
+    } else {
+        qInfo() << "SKIP: native window identity and stacking require the xcb platform";
+    }
     {
         QFileDialog chooser(window,"选择 Fences 壁纸");
         check(!chooser.testOption(QFileDialog::DontUseNativeDialog),"wallpaper chooser permits the system native dialog");
@@ -73,7 +83,7 @@ static int runSettingsCenterTest(const QString &root) {
     QApplication::sendEvent(&canvas,&outside);canvas.refreshAll();settle(1400);
     check(window->isVisible() && !window->isMinimized(),"outside desktop click and refresh do not hide settings");
     check(window->property("materialBuilds").toInt()==1,"wallpaper refresh does not replace frozen settings material");
-    if(Display *display=XOpenDisplay(nullptr)){
+    if(Display *display=x11 ? XOpenDisplay(nullptr) : nullptr){
         Window root,parent,*children=nullptr;unsigned int count=0;int desktopIndex=-1,settingsIndex=-1;
         XQueryTree(display,DefaultRootWindow(display),&root,&parent,&children,&count);
         for(unsigned int i=0;i<count;++i){if(children[i]==canvas.winId())desktopIndex=i;if(children[i]==window->winId())settingsIndex=i;}
@@ -215,13 +225,9 @@ static int runSettingsCenterTest(const QString &root) {
             if(monitor&&resetVisual&&samplingDraft&&sortDraft&&frameworkDraft&&monitorForm){
                 samplingDraft->setValue(23);sortDraft->setCurrentIndex(sortDraft->findData("cpu"));frameworkDraft->setChecked(true);
                 resetVisual->click();s.sync();
-                check(monitor->skin()==SystemMonitor::Skin::Liquid&&s.value("systemMonitor/scale").toDouble()==1.0
-                          &&!s.value("systemMonitor/compact").toBool()
-                          &&s.value("systemMonitor/title").toString()=="桌面资源监控"
-                          &&s.value("systemMonitor/fontFamily").toString().isEmpty()
-                          &&s.value("systemMonitor/fontSize").toInt()==9&&s.value("systemMonitor/opacity").toInt()==100
-                          &&!s.value("systemMonitor/premiumAesthetics").toBool(),
-                      "monitor visual reset restores its shipped size, skin, title, font and opacity");
+                check(monitor->skin()==SystemMonitor::Skin::Cyber && s.value("systemMonitor/scale").toDouble()==1.3
+                          && s.value("systemMonitor/title").toString()=="测试标题" && s.value("systemMonitor/opacity").toInt()==65,
+                      "monitor visual defaults stay in the form until Apply");
                 check(monitor->pos()==monitorPosition&&s.value("systemMonitor/statInterval").toInt()==17
                           &&s.value("systemMonitor/sortByMemory").toBool()&&!s.value("systemMonitor/showFramework").toBool()
                           &&!s.value("systemMonitor/autoStart").toBool(),
@@ -237,6 +243,13 @@ static int runSettingsCenterTest(const QString &root) {
             check(interval->buttonSymbols()!=QAbstractSpinBox::NoButtons,"spinbox retains normal step buttons");
             check(interval->value()==qMin(value+1,interval->maximum()),"normal step button updates the existing spinbox");interval->setValue(3);
             forms.first()->button(QDialogButtonBox::Apply)->click();
+            check(monitor->skin()==SystemMonitor::Skin::Liquid&&s.value("systemMonitor/scale").toDouble()==1.0
+                          &&!s.value("systemMonitor/compact").toBool()
+                          &&s.value("systemMonitor/title").toString()=="桌面资源监控"
+                          &&s.value("systemMonitor/fontFamily").toString().isEmpty()
+                          &&s.value("systemMonitor/fontSize").toInt()==9&&s.value("systemMonitor/opacity").toInt()==100
+                          &&!s.value("systemMonitor/premiumAesthetics").toBool(),
+                      "monitor visual reset restores its shipped size, skin, title, font and opacity");
             check(s.value("systemMonitor/statInterval").toInt()==3,"monitor apply keeps sampling configuration persistence");
         }
         QDir().mkpath("artifacts");window->grab().save(QString("artifacts/settings-%1-%2.png").arg(id).arg(window->devicePixelRatioF()));

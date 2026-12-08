@@ -30,10 +30,15 @@ protected:
 private:
     void reload();
     void refreshIfNeeded();
+    void syncCompleted();
+    bool exposed() const;
+    void syncVisibility();
     void showYearMenu();
     void showMonthMenu();
     void updateDateButtons();
     void rewatch();
+    QStringList databaseFiles() const;
+    QByteArray databaseRevision() const;
     void updateList();
     void updateSummary();
     void updateSummaryToolTip();
@@ -48,15 +53,15 @@ private:
     void toggleComplete();
     void editSelected();
     void deleteSelected();
-    void writeItem(const QString &action,const QJsonObject &item,QJsonObject changes={});
+    void writeTask(const QString &action,const QJsonObject &item,QJsonObject changes={});
     void paintAgendaHeader(QPainter &);
     void openSystemCalendar(QDate date);
     QRect gridRect() const;
     QRect dateCell(int day) const;
-    QString m_database,m_warning,m_calendarWarning,m_workWarning;
+    QString m_database,m_tasksDb,m_warning,m_taskWarning,m_calendarWarning,m_workWarning;
     QJsonObject m_dates,m_workSlots,m_workStatuses;
     QDate m_selected,m_month,m_today;
-    QJsonArray m_items,m_nativeItems;
+    QJsonArray m_items,m_nativeItems,m_personalItems;
     QSet<QString> m_completed;
     QListWidget *m_list=nullptr;
     QPushButton *m_previous=nullptr,*m_next=nullptr,*m_todayButton=nullptr,*m_all=nullptr,*m_open=nullptr;

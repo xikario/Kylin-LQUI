@@ -2,6 +2,7 @@
 #undef KeyPress
 #endif
 #include "CalendarDesklet.h"
+#include "../../../shared/settings/FencesSettings.h"
 #include <QListWidget>
 #include <QProcess>
 #include <QDialogButtonBox>
@@ -10,7 +11,119 @@
 #include <QFileSystemWatcher>
 #include <QSignalBlocker>
 #include <QLineEdit>
-static int runCalendarTest(const QString &root){
+#include <QDateEdit>
+
+static void checkPersonalTaskSync(CalendarDesklet *calendar,const QString &root){
+    auto *list=calendar->findChild<QListWidget *>("calendarAgenda");
+    auto *summary=calendar->findChild<QPushButton *>("calendarSummary");
+    auto *complete=calendar->findChild<QPushButton *>("calendarComplete");
+    auto *watcher=calendar->findChild<QFileSystemWatcher *>();
+    const QDate today=QDate::currentDate(), taskDate=today.addDays(1);
+    const QString iso=taskDate.toString(Qt::ISODate);
+    const QString native=root+"/config/.kylin_calendar_Schedule2.db";
+    const QString tasksDb=root+"/data/lqui-calendar/tasks.sqlite";
+    const QString panelWorker=QFileInfo(UKUI_FENCES_CALENDAR_READER_PATH).dir()
+        .filePath("../../ukui-panel-liquid/scripts/calendar_data.py");
+    auto worker=[&](const QJsonObject &request){
+        QProcess p;p.start("/usr/bin/python3",{panelWorker});
+        p.write(QJsonDocument(request).toJson());p.closeWriteChannel();
+        const bool ok=p.waitForFinished(3000) && p.exitCode()==0;
+        check(ok,"taskbar worker completed in isolated XDG directories");
+        return QJsonDocument::fromJson(p.readAllStandardOutput()).object();
+    };
+    auto stored=[&]{
+        return worker({{"operation","snapshot"},{"database",native},{"begin",iso},{"end",iso}}).value("tasks").toArray();
+    };
+    auto await=[&](auto condition){
+        QElapsedTimer timer;timer.start();
+        while(!condition() && timer.elapsed()<4000)settle(25);
+        return condition();
+    };
+    auto firstRow=[&]{return list->item(0)->data(Qt::UserRole+1).toJsonObject();};
+    auto markerMatches=[&](QDate date,const QColor &ink){
+        const int offset=QDate(date.year(),date.month(),1).dayOfWeek()-1;
+        const int index=offset+date.day()-1, weeks=(offset+date.daysInMonth()+6)/7;
+        const int left=int(calendar->width()*.34);
+        const QPoint point(left+(index%7)*(calendar->width()-left-16)/7+3,60+(index/7)*164/weeks+8);
+        const auto image=calendar->grab().toImage();
+        const auto pixel=image.pixelColor(point*image.devicePixelRatio());
+        // Small antialiased circles blend with the glass at fractional scales.
+        return qAbs(pixel.red()-ink.red())<24 && qAbs(pixel.green()-ink.green())<24 && qAbs(pixel.blue()-ink.blue())<24;
+    };
+
+    calendar->setAgendaCollapsed(true);
+    calendar->selectDate(taskDate);
+    check(!QFileInfo::exists(tasksDb),"desklet reads do not create the personal database");
+    worker({{"operation","task"},{"change",QJsonObject{{"action","add"},{"date",iso},{"title","个人事项"}}}});
+    check(await([&]{return summary->text()=="待办 个人事项";}),"first taskbar add reaches collapsed desktop summary");
+    check(QFileInfo::exists(tasksDb) && watcher->files().contains(tasksDb)
+          && watcher->directories().contains(root+"/data/lqui-calendar")
+          && watcher->directories().contains(root+"/data"),"Qt and Python share the XDG task store and watch its parents");
+    check(markerMatches(taskDate,QColor("#ffcf78")),"personal task alone paints a pending date marker");
+    calendar->setAgendaCollapsed(false);
+    check(list->count()==1 && list->item(0)->text().contains("个人待办"),"single-day agenda identifies the personal task");
+    calendar->findChild<QPushButton *>("calendarAll")->click();
+    check(calendar->scheduleCount()==2 && list->count()==2,"all-dates agenda counts native and personal entries");
+    calendar->selectDate(taskDate);
+    const QString id=firstRow().value("sourceId").toString();
+    check(!id.isEmpty() && firstRow().value("id").toString()=="task@"+id,"desklet preserves the taskbar primary key");
+    if(id.isEmpty())return;
+
+    // Keep a WAL connection open so the external commit is not checkpointed into the main file.
+    QProcess wal;wal.start("/usr/bin/python3",{"-c","import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); "
+        "print(c.execute('PRAGMA journal_mode=WAL').fetchone()[0],flush=True); sys.stdin.read(); c.close()",tasksDb});
+    check(wal.waitForReadyRead(3000) && wal.readLine().trimmed()=="wal","personal store is in WAL mode");
+    {
+        const QSignalBlocker missed(watcher);
+        worker({{"operation","task"},{"change",QJsonObject{{"action","edit"},{"id",id},{"version",1},{"date",iso},{"title","外部改名"}}}});
+        check(await([&]{return summary->text()=="待办 外部改名";}),"poll detects external WAL edit with watch signals blocked");
+    }
+    list->setCurrentRow(0);complete->click();
+    check(await([&]{return firstRow().value("completed").toBool();}),"desktop completion refreshes the selected row");
+    auto saved=stored().at(0).toObject();
+    check(saved.value("completed").toInt()==1 && saved.value("version").toInt()==3,"taskbar reads desktop completion and version");
+    check(markerMatches(taskDate,QColor("#9ae8db")),"grid shows the completed personal marker");
+
+    calendar->findChild<QPushButton *>("calendarEdit")->click();
+    auto *editor=calendar->findChild<QDialog *>("calendarEditDialog");
+    auto *date=editor?editor->findChild<QDateEdit *>("calendarEditDate"):nullptr;
+    check(date && date->date()==taskDate && !editor->findChild<QTimeEdit *>("calendarEditStart"),
+          "personal editor provides date without time fields");
+    if(!date)return;
+    const QDate moved=taskDate.addDays(1);
+    date->setDate(moved);
+    editor->findChild<QPlainTextEdit *>("calendarEditTitle")->setPlainText("桌面改期");
+    editor->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+    check(await([&]{return firstRow().isEmpty();}),"moving the task clears the previous day");
+    saved=stored().at(0).toObject();
+    check(saved.value("title")=="桌面改期" && saved.value("date")==moved.toString(Qt::ISODate)
+          && saved.value("version").toInt()==4,"taskbar sees desktop title and date edits");
+    calendar->selectDate(moved);list->setCurrentRow(0);
+    calendar->findChild<QPushButton *>("calendarDelete")->click();
+    auto *confirm=calendar->findChild<QDialog *>("calendarDeleteDialog");
+    check(confirm && confirm->windowTitle()=="删除个人待办？","delete confirmation identifies the personal task");
+    if(!confirm)return;
+    for(auto *button:confirm->findChildren<QPushButton *>())
+        if(button->property("messageChoice").toInt()==QMessageBox::Yes){button->click();break;}
+    check(await([&]{return calendar->scheduleCount()==1;}) && stored().isEmpty(),"confirmed desktop deletion reaches the taskbar");
+    wal.closeWriteChannel();wal.waitForFinished(3000);
+
+    calendar->selectDate(today);
+    const auto key=firstRow().value("completionKey").toString();
+    check(QProcess::execute("/usr/bin/python3",{"-c","import sys; from PyQt5.QtCore import QSettings; "
+        "s=QSettings('kylin','ukui-fences'); k='desklets/calendar/completed'; keys=s.value(k,[]) or []; "
+        "s.setValue(k,([keys] if isinstance(keys,str) else keys)+[sys.argv[1]]); s.sync()",key})==0,
+        "external process saves a native completion through taskbar QSettings");
+    check(await([&]{return summary->text()=="今日已完成" && list->item(0)->text().contains("已完成");}),
+          "settings-only change updates the desklet list and summary");
+    list->setCurrentRow(0);complete->click();
+    check(!QSettings().value("desklets/calendar/completed").toStringList().contains(key),"desktop reopens the native event in shared settings");
+    calendar->findChild<QPushButton *>("calendarAll")->click();
+}
+
+static int runCalendarTest(const QString &root,bool personalSyncOnly){
+    // Match main() even when the OEM platform theme changes Qt's default to .ini.
+    if(!initializeFencesSettings())return 1;
     QSettings settings;settings.setValue("smartSpace/autoStart",false);settings.setValue("systemMonitor/autoStart",false);settings.setValue("desklets/calendar/agendaCollapsed",false);
     settings.setValue("desklets/calendar/completed",QStringList{QStringLiteral("[\"work-todo\",\"701\"]")});settings.sync();
     const QString remoteFile=root+"/work-status",clientFile=root+"/fake_work_todo.py";
@@ -47,6 +160,10 @@ def api(conf, method, path, body=None, params=None):
         for(int waited=0;calendar && waited<3000 && calendar->scheduleCount()!=1;waited+=50)settle(50);
         check(calendar && calendar->scheduleCount()==1,"calendar displays existing system schedules");if(!calendar)return 1;
         auto *list=calendar->findChild<QListWidget *>("calendarAgenda");check(list && list->count()==1 && list->item(0)->text().contains("系统待办测试"),"agenda shows native task title and time");
+        if(personalSyncOnly){
+            checkPersonalTaskSync(calendar,root);
+            return failures?1:0;
+        }
         canvas.setClockWidgetVisible(true);canvas.setActivityWidgetVisible(true);canvas.setMusicWidgetVisible(true);settle(100);
         check(canvas.findChildren<QPushButton *>("deskletClose").isEmpty(),"all new desklets have no close X button");
         bool foundSync=false;

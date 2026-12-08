@@ -31,6 +31,8 @@ QPainterPath squirclePath(const QRectF &rect, qreal radius);
 // Cuts the image to `outline` (logical coordinates) and bakes a 1 px inner
 // highlight, brightest at the top-left. Pass an empty outline to keep coverage.
 QImage withEdge(const QImage &image, const QPainterPath &outline, bool clip = true);
+// Bake into the transparent margin outside the logical outline at the source DPR.
+QImage withElevation(const QImage &source, const QPainterPath &outline);
 
 constexpr int GRAIN_TILE = 64;   // device pixels; the tile is generated once per process
 constexpr int GRAIN_LEVELS = 3;  // max luma offset in 8-bit steps, before coverage

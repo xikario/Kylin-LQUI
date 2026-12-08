@@ -129,6 +129,29 @@
       "scriptSuffix": "/ukui-panel-liquid"
     },
     {
+      "id": "resource-bar",
+      "name": "顶部资源条",
+      "layer": "desktop",
+      "source": "apps/ukui-metrics-topbar",
+      "processNames": [
+        "liquid-topbar"
+      ],
+      "services": [
+        "org.kylin.Lqui.ResourceBar"
+      ],
+      "configuration": [
+        "~/.config/kylin-lqui/resource-bar.ini"
+      ],
+      "monitor": {
+        "label": "顶部资源条",
+        "idle": "按需启动",
+        "onlyWhenRunning": true
+      },
+      "executables": [
+        "liquid-topbar"
+      ]
+    },
+    {
       "id": "ai-station",
       "name": "AI 小站",
       "layer": "assistant",

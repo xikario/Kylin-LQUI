@@ -114,7 +114,7 @@ QImage fastBackdrop(const QImage &source, qreal radiusValue)
     material.setDevicePixelRatio(1);
     const QImage clear=source.convertToFormat(QImage::Format_RGB32);
     const int w=material.width(), h=material.height();
-    const qreal radius=qMin(qreal(radiusValue)*dpr, qMin(w,h)*0.5);
+    const qreal radius=GlassCorners::span(material.size(), radiusValue*dpr, 3.);
     const qreal rim=14*dpr;
     // The body needs only diffusion. Compute refraction on the narrow rim,
     // keeping icons/text outside this image and avoiding any GL resources.
@@ -124,14 +124,14 @@ QImage fastBackdrop(const QImage &source, qreal radiusValue)
             const qreal px=x+0.5-w*0.5, py=y+0.5-h*0.5;
             const qreal qx=qAbs(px)-(w*0.5-radius), qy=qAbs(py)-(h*0.5-radius);
             const qreal ox=qMax(qreal(0),qx), oy=qMax(qreal(0),qy);
-            const qreal len=(ox>0 && oy>0) ? std::sqrt(ox*ox+oy*oy) : qMax(ox,oy);
+            const qreal len=(ox>0 && oy>0) ? std::cbrt(ox*ox*ox+oy*oy*oy) : qMax(ox,oy);
             const qreal inside=radius-len-qMin(qMax(qx,qy),qreal(0));
             const QRgb base=out[x];
             qreal red=qRed(base), green=qGreen(base), blue=qBlue(base);
             qreal edge=0, nx=0, ny=0;
             if (inside<rim) {
                 edge=qBound(qreal(0),1-inside/rim,qreal(1));
-                if (len>0) { nx=ox/len; ny=oy/len; }
+                if (len>0) { nx=ox*ox/(len*len); ny=oy*oy/(len*len); }
                 else if (qx>qy) nx=1;
                 else ny=1;
                 if (px<0) nx=-nx;
@@ -158,8 +158,7 @@ QImage fastBackdrop(const QImage &source, qreal radiusValue)
     {
         QPainter p(&image);
         p.setRenderHint(QPainter::Antialiasing);
-        QPainterPath shape;
-        shape.addRoundedRect(QRectF(0,0,w,h),radius,radius);
+        const auto shape=GlassCorners::path(QRectF(0,0,w,h), radiusValue*dpr);
         p.setClipPath(shape);
         p.drawImage(0,0,material);
         p.setBrush(Qt::NoBrush);

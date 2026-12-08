@@ -1,3 +1,4 @@
+#include "GlassCorners.h"
 #include "LiquidMaterial.h"
 #include "LiquidOpticsRenderer.h"
 #include "../../effects/EffectsPolicy.h"
@@ -16,6 +17,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QVector2D>
+#include <QVector4D>
 #include <cmath>
 
 namespace {
@@ -110,7 +112,9 @@ public:
         qWarning() << "[LiquidGlass] reporting" << kind << "to session effects health";
         LquiEffects::reportFailure(QStringLiteral("liquid-glass"), QString::fromLatin1(kind), severe);
     }
-    QImage render(const QImage &body, const QImage &clear, QSize logical, float radius, const QImage &shape, float refraction, float shade, float highlight, float chroma, float liquidStrength, int control, int finish,float lightSurface,QVector2D smoke) {
+    QImage render(const QImage &body, const QImage &clear, QSize logical, qreal dpr,
+                  float radius, const QImage &shape, const LiquidOpticsRenderer &material,
+                  int control, QVector2D smoke) {
         if (!attempted) {
             QElapsedTimer elapsed; elapsed.start();
             attempted=true; ready=initialize();
@@ -121,7 +125,7 @@ public:
         }
         if (!ready || !context.makeCurrent(&surface)) return {};
         QElapsedTimer frame; frame.start();
-        const QImage result=draw(body,clear,logical,radius,shape,refraction,shade,highlight,chroma,liquidStrength,control,finish,lightSurface,smoke);
+        const QImage result=draw(body, clear, logical, dpr, radius, shape, material, control, smoke);
         context.doneCurrent(); // textures were released by draw() before this
         if (result.isNull()) reportTrouble("gpu-render-failed", false);
         else if (++renderedFrames > WarmupFrames && frame.elapsed() > SlowFrameMs)
@@ -160,6 +164,7 @@ private:
         "uniform vec2 halfpixel; uniform float viewportScale;\n"
         "uniform vec2 panelSize; uniform float panelRadius; uniform int controlMode;\n"
         "uniform float lightSurface; uniform float shadeStrength; uniform float highlightStrength; uniform float chromaStrength; uniform float liquidStrength;\n"
+        "uniform vec4 ambientTint; uniform int grainEnabled;\n"
         "uniform sampler2D shapeUnit; uniform int shaped; uniform int surfaceFinish; uniform vec2 adaptiveSmoke;\n"
         "float roundedRectangleDist(vec2 p,vec2 b,vec4 r);\n"
         "vec2 gradSdRoundedBox(vec2 p,vec2 b,float r);\n") + upstream + R"GLSL(
@@ -180,7 +185,7 @@ void main() {
     vec2 position=uv*panelSize-halfSize;
     vec4 radii=vec4(panelRadius);
     float d=roundedRectangleDist(position,halfSize,radii);
-    float aa=max(fwidth(d),0.75);
+    float aa = max(fwidth(d), 0.75 / max(viewportScale, 1.0));
     // Preserve upstream Snell optics but separate them from diffuse content.
     float inside=max(-d,0.0);
     float edgeFactor=1.0-clamp(inside/edgeSizePixels,0.0,1.0);
@@ -240,15 +245,37 @@ void main() {
         // each side of a bright-window boundary. Keep Snell only in a fine rim.
         float narrowRim=1.0-smoothstep(0.8,5.0,inside);
         vec3 scene=mix(texture2D(bodyUnit,uv).rgb,optical,narrowRim*0.35);
-        vec3 smoke=vec3(0.22+0.10*adaptiveSmoke.y)+(scene-vec3(adaptiveSmoke.y))*0.22;
+        vec3 smoke=vec3(0.17+0.10*adaptiveSmoke.y)+(scene-vec3(adaptiveSmoke.y))*0.22;
         float line=exp(-pow((inside-1.0)/0.75,2.0));
         float inner=exp(-pow((inside-3.2)/1.6,2.0));
         smoke+=vec3(0.16,0.18,0.20)*line*(0.55+0.45*facing);
         smoke+=vec3(0.025)*inner*facing;
         rgb=mix(rgb,smoke,adaptiveSmoke.x);
     }
+    if (adaptiveSmoke.y >= 0.0 && controlMode == 0) {
+        // Reserve two 8-bit steps for grain. The reading area stays below
+        // #525252 (7:1 with #eef3fa), with a smooth shoulder for bright detail.
+        float peak = max(max(rgb.r, rgb.g), rgb.b);
+        float excess = max(0.0, peak - 72.0/255.0);
+        float shoulder = 72.0/255.0 + excess / (1.0 + excess*(255.0/8.0));
+        rgb *= mix(1.0, min(1.0, shoulder/max(peak, 0.0001)), smoothstep(4.0, 8.0, inside));
+    }
     float coverage=1.0-smoothstep(-aa*0.5,aa*0.5,d);
     if(shaped>0) coverage=texture2D(shapeUnit,uv).b;
+    // A subtractive tint leaves the strongest wallpaper channel unchanged.
+    if (controlMode == 0) {
+        float peak = max(max(ambientTint.r, ambientTint.g), ambientTint.b);
+        rgb *= 1.0 - ambientTint.a * (peak - ambientTint.rgb);
+    }
+    rgb = clamp(rgb, 0.0, 1.0);
+    if (grainEnabled != 0) {
+        // Permute all 64 ranks of an 8x8 device-pixel tile, centred on zero.
+        vec2 cell = mod(floor(gl_FragCoord.xy), 8.0);
+        float n = cell.x + 8.0 * cell.y;
+        float rank = mod(2.0*n*n + 37.0*n + 17.0, 64.0);
+        float room = min(min(min(rgb.r, rgb.g), rgb.b), 1.0-max(max(rgb.r, rgb.g), rgb.b));
+        rgb += (rank / 63.0 - 0.5) * (3.0/255.0) * clamp(room*128.0, 0.0, 1.0) * coverage;
+    }
     // QOpenGLFramebufferObject::toImage returns premultiplied ARGB.
     // Straight RGB at alpha=0 caused coloured square-corner leaks in QPainter.
     gl_FragColor=vec4(clamp(rgb,0.0,1.0)*coverage,coverage);
@@ -264,7 +291,11 @@ void main() {
     return true;
     }
 
-    QImage draw(const QImage &body,const QImage &clear,QSize logical,float radius,const QImage &shape, float refraction, float shade, float highlight, float chroma, float liquidStrength, int control, int finish,float lightSurface,QVector2D smoke) {
+    QImage draw(const QImage &body, const QImage &clear, QSize logical, qreal dpr,
+                  float radius, const QImage &shape, const LiquidOpticsRenderer &material,
+                  int control, QVector2D smoke) {
+    const int finish = int(material.m_finish);
+    const float refraction = material.m_refraction, liquidStrength = material.m_liquidStrength;
     auto *gl=context.functions();
     auto &program=*programStorage;
     if (!framebuffer || framebuffer->size()!=body.size())
@@ -296,8 +327,8 @@ void main() {
     program.setUniformValue("shaped",shape.isNull() ? 0 : 1);
     program.setUniformValue("panelSize",QVector2D(logical.width(),logical.height()));
     program.setUniformValue("halfpixel",QVector2D(1.f/logical.width(),1.f/logical.height()));
-    program.setUniformValue("viewportScale",1.f);
-    program.setUniformValue("panelRadius",radius);
+    program.setUniformValue("viewportScale",float(qMax(1.0, dpr)));
+    program.setUniformValue("panelRadius",float(GlassCorners::span(logical, radius, material.m_cornerExponent)));
     program.setUniformValue("controlMode",control);
     program.setUniformValue("surfaceFinish",finish);
     program.setUniformValue("edgeSizePixels",control ? 5.5f : qMin(22.f,qMin(logical.width(),logical.height())*.24f));
@@ -306,16 +337,22 @@ void main() {
     program.setUniformValue("refractionStrength",lens);
     program.setUniformValue("refractionNormalPow",dock?5.f:2.f);
     program.setUniformValue("refractionRGBFringing",dock?0.f:control ? 0.35f : 0.65f);
-    program.setUniformValue("refractionOffsetStrength",dock?(finish==1?refraction*liquidStrength:0.f):control ? 0.55f : refraction*liquidStrength);
+    const int shortSide = qMin(logical.width(), logical.height());
+    const bool capsule = shortSide <= 48 && radius / shortSide > .42f;
+    const float offset = control ? .55f : (dock && finish != 1 ? 0.f : refraction*liquidStrength);
+    program.setUniformValue("refractionOffsetStrength", offset * (capsule ? .62f : 1.f));
     program.setUniformValue("liquidStrength",liquidStrength);
     program.setUniformValue("materialSoftness",dock?(finish==2?.65f:finish==3?1.f:0.f):0.f);
     program.setUniformValue("materialReflectionStrength",dock?(finish==3?.12f:0.f):control ? 0.28f : 0.14f);
-    program.setUniformValue("cornerExponent",2.f);
-    program.setUniformValue("lightSurface",lightSurface);
+    program.setUniformValue("cornerExponent",float(material.m_cornerExponent));
+    program.setUniformValue("lightSurface",float(material.m_lightSurface));
     program.setUniformValue("adaptiveSmoke",smoke);
-    program.setUniformValue("shadeStrength",shade/.58f);
-    program.setUniformValue("highlightStrength",dock?highlight:highlight/.55f);
-    program.setUniformValue("chromaStrength",chroma);
+    program.setUniformValue("grainEnabled", int(material.m_grain));
+    const QColor &tint = material.m_ambientTint;
+    program.setUniformValue("ambientTint", QVector4D(tint.redF(), tint.greenF(), tint.blueF(), material.m_tintAmount));
+    program.setUniformValue("shadeStrength",float(material.m_shade/.58));
+    program.setUniformValue("highlightStrength",float(dock ? material.m_highlight : material.m_highlight/.55));
+    program.setUniformValue("chromaStrength",float(material.m_chroma));
     const GLfloat triangle[]={-1,-1,3,-1,-1,3};
     const int loc=program.attributeLocation("aPosition");
     program.enableAttributeArray(loc);
@@ -342,6 +379,32 @@ void LiquidOpticsRenderer::setOptics(qreal refraction,qreal shade,qreal highligh
     m_refraction=qBound(0.,refraction,8.);m_shade=qBound(.15,shade,.95);m_highlight=qBound(0.,highlight,1.);
     m_chroma=qBound(0.,chroma,1.3);
 }
+void LiquidOpticsRenderer::setAmbientTint(const QColor &tint, qreal amount)
+{
+    m_ambientTint = tint.isValid() ? tint : QColor(Qt::black);
+    m_tintAmount = tint.isValid() ? qBound(0., amount, 1.) : 0.;
+}
+
+QColor LiquidOpticsRenderer::sampledBackdropTint(const QRect &logicalRect) const
+{
+    if (m_source.isNull() || logicalRect.isEmpty()) return {};
+    const qreal dpr = m_source.devicePixelRatio();
+    const QRect region = QRect(qRound(logicalRect.x()*dpr), qRound(logicalRect.y()*dpr),
+                               qMax(1, qRound(logicalRect.width()*dpr)), qMax(1, qRound(logicalRect.height()*dpr)))
+                         .intersected(m_source.rect());
+    if (region.isEmpty()) return {};
+    int red = 0, green = 0, blue = 0;
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            const QColor c = m_source.pixelColor(region.x() + (2*x+1)*region.width()/32,
+                                                 region.y() + (2*y+1)*region.height()/32);
+            red += c.red(); green += c.green(); blue += c.blue();
+        }
+    }
+    if (qMax(red, qMax(green, blue)) - qMin(red, qMin(green, blue)) < 16*256) return {};
+    return QColor(red/256, green/256, blue/256);
+}
+
 void LiquidOpticsRenderer::setMaterial(qreal clarity, qreal liquidStrength) {
     m_clarity=qBound(0.,clarity,1.);
     m_liquidStrength=qBound(0.,liquidStrength,2.);
@@ -426,8 +489,8 @@ QImage LiquidOpticsRenderer::renderSurface(const QRect &logicalRect, qreal radiu
             m_shapeSize = pixels.size();
             m_shapeDpr = dpr;
         }
-        result = m_backend->render(body, clear, logicalRect.size(), radius,
-                                  shape.isEmpty() ? QImage() : m_shapeField, m_refraction, m_shade, m_highlight, m_chroma, m_liquidStrength, control,int(m_finish),m_lightSurface,QVector2D(m_smokeAmount,sceneMean));
+        result = m_backend->render(body, clear, logicalRect.size(), dpr, radius,
+                                  shape.isEmpty() ? QImage() : m_shapeField, *this, control, QVector2D(m_smokeAmount,m_adaptiveSmoke ? sceneMean : -1.));
     }
     m_usedGpu = !result.isNull();
     if (!m_usedGpu) {
@@ -438,7 +501,7 @@ QImage LiquidOpticsRenderer::renderSurface(const QRect &logicalRect, qreal radiu
         p.setRenderHint(QPainter::Antialiasing);
         QPainterPath path;
         if (shape.isEmpty())
-            path.addRoundedRect(QRectF(QPointF(), QSizeF(result.size())), radius*dpr, radius*dpr);
+            path = GlassCorners::path(QRectF(QPointF(), QSizeF(result.size())), radius*dpr, m_cornerExponent);
         else
             path=QTransform::fromScale(dpr,dpr).map(shape);
         if(m_finish!=Finish::Frosted && (m_finish!=Finish::Original || !qFuzzyCompare(m_liquidStrength,1.0))) {
@@ -494,23 +557,58 @@ QImage LiquidOpticsRenderer::renderSurface(const QRect &logicalRect, qreal radiu
         p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
         p.drawImage(0, 0, mask);
     }
-    if(!m_usedGpu&&m_smokeAmount>0) {
-        // The optional CPU fallback uses the same card-wide tone curve and
-        // alpha coverage. No extra capture, blur or recurring rendering work.
-        for(int y=0;y<result.height();++y) {
-            auto *line=reinterpret_cast<QRgb *>(result.scanLine(y));
-            for(int x=0;x<result.width();++x) {
-                const QRgb old=line[x];const int alpha=qAlpha(old);if(!alpha)continue;
-                const QRgb scene=body.pixel(x,y);
-                const qreal qx=qAbs((x+.5)/dpr-logicalRect.width()/2.)-(logicalRect.width()/2.-radius);
-                const qreal qy=qAbs((y+.5)/dpr-logicalRect.height()/2.)-(logicalRect.height()/2.-radius);
-                const qreal inside=qMax(0.,radius-std::hypot(qMax(0.,qx),qMax(0.,qy))-qMin(qMax(qx,qy),0.));
-                const qreal sheen=std::exp(-std::pow((inside-1.)/.75,2.))*.12;
-                auto channel=[&](int oldValue,int sourceValue){
-                    const qreal smoke=.22+.10*sceneMean+(sourceValue/255.-sceneMean)*.22+sheen;
-                    return qBound(0,qRound(oldValue*(1-m_smokeAmount)+smoke*alpha*m_smokeAmount),alpha);
-                };
-                line[x]=qRgba(channel(qRed(old),qRed(scene)),channel(qGreen(old),qGreen(scene)),channel(qBlue(old),qBlue(scene)),alpha);
+    const bool readingBody = m_adaptiveSmoke && !control;
+    if (!m_usedGpu && (readingBody || m_grain || (!control && m_tintAmount > 0))) {
+        const int peak = qMax(m_ambientTint.red(), qMax(m_ambientTint.green(), m_ambientTint.blue()));
+        const qreal amount = control ? 0. : m_tintAmount;
+        auto gain = [&](int channel) { return 1. - amount*(peak-channel)/255.; };
+        const qreal redGain = gain(m_ambientTint.red()), greenGain = gain(m_ambientTint.green());
+        const qreal blueGain = gain(m_ambientTint.blue());
+        const qreal span = GlassCorners::span(logicalRect.size(), radius, m_cornerExponent);
+        for (int y = 0; y < result.height(); ++y) {
+            auto *line = reinterpret_cast<QRgb *>(result.scanLine(y));
+            for (int x = 0; x < result.width(); ++x) {
+                const QRgb old = line[x];
+                const int alpha = qAlpha(old);
+                if (!alpha) continue;
+                qreal red = qRed(old), green = qGreen(old), blue = qBlue(old);
+                if (readingBody) {
+                    const qreal qx=qAbs((x+.5)/dpr-logicalRect.width()/2.)-(logicalRect.width()/2.-span);
+                    const qreal qy=qAbs((y+.5)/dpr-logicalRect.height()/2.)-(logicalRect.height()/2.-span);
+                    qreal norm = qMax(0., qMax(qx, qy));
+                    if (qx > 0 && qy > 0)
+                        norm = m_cornerExponent == 2. ? std::hypot(qx,qy)
+                            : std::pow(std::pow(qx,m_cornerExponent)+std::pow(qy,m_cornerExponent),1./m_cornerExponent);
+                    const qreal inside=qMax(0.,span-norm-qMin(qMax(qx,qy),0.));
+                    if (m_smokeAmount > 0) {
+                        const QRgb scene = body.pixel(x,y);
+                        const qreal sheen=std::exp(-std::pow((inside-1.)/.75,2.))*.12;
+                        auto smoke = [&](qreal oldValue, int sourceValue) {
+                            const qreal tone=.17+.10*sceneMean+(sourceValue/255.-sceneMean)*.22+sheen;
+                            return oldValue*(1-m_smokeAmount)+tone*alpha*m_smokeAmount;
+                        };
+                        red = smoke(red, qRed(scene)); green = smoke(green, qGreen(scene)); blue = smoke(blue, qBlue(scene));
+                    }
+                    const qreal peak = qMax(red, qMax(green, blue));
+                    const qreal excess = peak - 72.*alpha/255.;
+                    if (excess > 0 && inside > 4.) {
+                        const qreal shoulder = 72.*alpha/255. + excess/(1.+excess*(255./8.)/alpha);
+                        const qreal t = qBound(0., (inside-4.)/4., 1.);
+                        const qreal scale = 1. + (shoulder/peak-1.)*t*t*(3.-2.*t);
+                        red *= scale; green *= scale; blue *= scale;
+                    }
+                }
+                red *= redGain; green *= greenGain; blue *= blueGain;
+                qreal noise = 0;
+                if (m_grain) {
+                    const int n = (x & 7) + 8*((result.height()-1-y) & 7);
+                    const int rank = (2*n*n + 37*n + 17) & 63;
+                    const qreal room = qMin(qMin(red, qMin(green, blue)), alpha-qMax(red, qMax(green, blue)));
+                    const qreal coverage = alpha/255.;
+                    noise = (rank/63. - .5) * 3. * coverage*coverage * qBound(0., room*128./alpha, 1.);
+                }
+                auto channel = [&](qreal value) { return qBound(0, qRound(value+noise), alpha); };
+                line[x] = qRgba(channel(red), channel(green), channel(blue), alpha);
             }
         }
     }

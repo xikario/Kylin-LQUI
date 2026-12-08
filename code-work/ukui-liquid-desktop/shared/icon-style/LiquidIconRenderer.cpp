@@ -72,14 +72,14 @@ void LiquidIconRenderer::drawPlate(QPainter &p, const QRectF &rect,
     p.restore();
 }
 
-void LiquidIconRenderer::drawIcon(QPainter &p, const QRectF &rect, const QIcon &icon, qreal dpr)
+void LiquidIconRenderer::drawIcon(QPainter &p, const QRectF &rect, const QIcon &icon, qreal dpr, bool folderOnGlass)
 {
     const QSize size(qCeil(rect.width()*dpr),qCeil(rect.height()*dpr));
-    const QString key=QString("lqui-icon-raster-v2:%1:%2:%3:%4:%5")
-        .arg(icon.cacheKey()).arg(size.width()).arg(size.height()).arg(dpr,0,'f',3).arg(LquiIcon::revision());
+    const QString key=QString("lqui-icon-raster-v3:%1:%2:%3:%4:%5:%6")
+        .arg(icon.cacheKey()).arg(size.width()).arg(size.height()).arg(dpr,0,'f',3).arg(LquiIcon::revision()).arg(folderOnGlass);
     QPixmap raster;
     if (!QPixmapCache::find(key,&raster)) {
-        raster=LquiIcon::raster(icon,qMax(size.width(),size.height()));
+        raster=LquiIcon::raster(icon,qMax(size.width(),size.height()),QIcon::Normal,QIcon::Off,folderOnGlass);
         if (raster.isNull()) return;
         raster.setDevicePixelRatio(dpr);
         QPixmapCache::insert(key,raster);

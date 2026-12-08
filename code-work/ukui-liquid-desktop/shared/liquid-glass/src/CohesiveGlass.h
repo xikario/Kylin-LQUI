@@ -1,4 +1,5 @@
 #pragma once
+#include "GlassCorners.h"
 #include "LiquidOpticsRenderer.h"
 #include "LiquidMaterial.h"
 // One neutral optical family for the Dock, desktop cards, launcher and AI.
@@ -23,6 +24,10 @@ inline void configure(LiquidOpticsRenderer &renderer){
     // Full panels use the original Snell offset, chromatic rim and caustics.
     // The low-height Dock explicitly selects its own finish at its call site;
     // applying that finish here zeroed refractionOffsetStrength everywhere.
+    renderer.setCornerExponent(3.0);
+    renderer.setGrain(true);
+    renderer.setAdaptiveSmoke(false);
+    renderer.setAmbientTint({});
     renderer.setFinish(LiquidOpticsRenderer::Finish::Original);
     renderer.setOptics(3.5,.58,.55,1.1);
     renderer.setMaterial(0,1.0);
@@ -30,11 +35,14 @@ inline void configure(LiquidOpticsRenderer &renderer){
 // The single popup glass: optics above plus adaptive smoke (bright backdrops
 // get a reading veil) and the body tone the smoke has not already provided.
 // Same recipe as the native glass bridge used by quick settings / calendar.
-inline QImage renderPopup(LiquidOpticsRenderer &renderer,const QRect &rect,qreal radius=PopupRadius){
-    renderer.setAdaptiveSmoke(true);
+inline QImage renderPopup(LiquidOpticsRenderer &renderer,const QRect &rect,qreal radius=PopupRadius, bool adaptiveSmoke=true){
+    renderer.setCornerExponent(3.0);
+    renderer.setGrain(true);
+    renderer.setAmbientTint(renderer.sampledBackdropTint(rect), .06);
+    renderer.setAdaptiveSmoke(adaptiveSmoke);
     QImage image=renderer.renderPanel(rect,radius);
     if(image.isNull())return image;
-    QPainterPath shape;shape.addRoundedRect(QRectF(QPointF(),QSizeF(rect.size())),radius,radius);
+    const auto shape = GlassCorners::path(QRectF(QPointF(), QSizeF(rect.size())), radius);
     return LiquidMaterial::bodyTone(image,PopupBodyTone*(1-renderer.adaptiveSmokeAmount()),shape);
 }
 }

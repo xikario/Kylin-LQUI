@@ -10,6 +10,7 @@ int main(int argc,char **argv) {
     {QPainter p(&source);QLinearGradient gradient(0,0,600,400);gradient.setColorAt(0,QColor("#cc2b87"));gradient.setColorAt(.4,QColor("#244ac0"));gradient.setColorAt(1,QColor("#12a89a"));p.fillRect(source.rect(),gradient);
         p.fillRect(80,60,70,280,QColor("#fa8a15"));p.fillRect(400,40,150,100,QColor("#b5eaff"));p.setPen(Qt::white);p.drawText(180,200,"Backdrop detail / Snell optical policy");}
     LiquidOpticsRenderer reference,common,dock;
+    reference.setCornerExponent(3.0);reference.setGrain(true);
     reference.setWallpaper(source);CohesiveGlass::configure(common);common.setWallpaper(source);
     dock.setFinish(LiquidOpticsRenderer::Finish::Liquid);dock.setOptics(2.6,.58,.28,.86);dock.setMaterial(0,.75);dock.setWallpaper(source);
     const QRect rect(0,0,600,400);const auto original=reference.renderPanel(rect,26),restored=common.renderPanel(rect,26),flat=dock.renderPanel(rect,26);

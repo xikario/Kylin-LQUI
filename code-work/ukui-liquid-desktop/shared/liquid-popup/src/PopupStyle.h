@@ -1,8 +1,11 @@
 #pragma once
+#include "../../liquid-glass/src/GlassCorners.h"
+#include <QCache>
 #include <QColor>
 #include <QPainter>
 #include <QPainterPath>
 #include <QRectF>
+#include <QtMath>
 
 // One look for every taskbar popup: start menu, quick settings, calendar and
 // AI station. Python twin: apps/kylin-lqui-settings/popup_style.py (keep the
@@ -15,7 +18,7 @@ constexpr int Gap=8;                 // distance to the taskbar / anchor
 // the compositor on the FTG340, so no popup slides or rises.
 constexpr int OpenMs=150,CloseMs=120;
 // Thin light edge drawn over the glass (and over the flat fallback).
-inline QColor edgeColor(){return QColor(255,255,255,64);}
+inline QColor edgeColor(){return QColor(255,255,255,92);}
 constexpr qreal EdgeWidth=1.;
 // Lite / off tier, or no capture available: same shape, flat body.
 inline QColor fallbackFill(){return QColor(23,33,44,242);}
@@ -25,19 +28,47 @@ inline QColor muted(){return QColor(QStringLiteral("#b9c9d8"));}
 inline QColor accent(){return QColor(QStringLiteral("#a0e7ce"));}
 
 inline QPainterPath shape(const QRectF &rect,qreal radius=Radius){
-    QPainterPath path;path.addRoundedRect(rect,radius,radius);return path;
+    return GlassCorners::path(rect, radius);
+}
+
+// Paint events (including fades) only composite one cached layer. A rim and
+// its flat counterpart share geometry, with a separate entry per device scale.
+inline void paintLayer(QPainter &p, const QRectF &rect, qreal radius, bool flat){
+    if (rect.isEmpty()) return;
+    const qreal dpr = p.device()->devicePixelRatioF();
+    const QString key = QStringLiteral("%1/%2/%3/%4/%5").arg(rect.width(),0,'g',16)
+        .arg(rect.height(),0,'g',16).arg(radius,0,'g',16).arg(dpr,0,'g',16).arg(flat);
+    static thread_local QCache<QString,QImage> cache(4);
+    QImage *image = cache.object(key);
+    if (!image) {
+        image = new QImage(QSize(qCeil(rect.width()*dpr), qCeil(rect.height()*dpr)), QImage::Format_ARGB32_Premultiplied);
+        image->setDevicePixelRatio(dpr);
+        image->fill(Qt::transparent);
+        QPainter layer(image);
+        layer.setRenderHint(QPainter::Antialiasing);
+        const QRectF local(QPointF(), rect.size());
+        if (flat) layer.fillPath(shape(local, radius), fallbackFill());
+        QLinearGradient rim(local.topLeft(), local.bottomRight());
+        rim.setColorAt(0., edgeColor());
+        rim.setColorAt(.45, QColor(232,244,255,28));
+        rim.setColorAt(1., QColor(220,238,255,54));
+        const qreal inset = EdgeWidth/2;
+        layer.setPen(QPen(QBrush(rim), EdgeWidth, Qt::SolidLine, Qt::FlatCap, Qt::RoundJoin));
+        layer.setBrush(Qt::NoBrush);
+        layer.drawPath(shape(local.adjusted(inset,inset,-inset,-inset), radius-inset));
+        layer.end();
+        cache.insert(key, image);
+    }
+    p.drawImage(rect.topLeft(), *image);
 }
 inline void paintEdge(QPainter &p,const QRectF &rect,qreal radius=Radius){
-    p.save();p.setRenderHint(QPainter::Antialiasing);p.setBrush(Qt::NoBrush);
-    p.setPen(QPen(edgeColor(),EdgeWidth));
-    const qreal inset=EdgeWidth/2;
-    p.drawRoundedRect(rect.adjusted(inset,inset,-inset,-inset),radius-inset,radius-inset);
+    p.save();
+    p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    paintLayer(p, rect, radius, false);
     p.restore();
 }
 inline void paintFallback(QPainter &p,const QRectF &rect,qreal radius=Radius){
-    p.save();p.setRenderHint(QPainter::Antialiasing);
-    p.fillPath(shape(rect,radius),fallbackFill());p.restore();
-    paintEdge(p,rect,radius);
+    paintLayer(p, rect, radius, true);
 }
 
 // Brightness the GPU popup glass gives a backdrop of a given brightness,

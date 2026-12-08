@@ -28,6 +28,18 @@ int main(int argc,char **argv){
   }
  }
  const auto normalized=LquiIcon::render(QIcon(wide),128,true);const auto im=normalized.toImage();QRect coloured;
+ const QIcon folderArt(wide);
+ const auto folder=LquiIcon::raster(folderArt,64,QIcon::Normal,QIcon::Off,true);
+ const auto plate=LquiIcon::raster(folderArt,64);
+ const auto floating=folder.toImage();
+ check(plate.toImage().pixelColor(32,8).alpha()>160 && floating.pixelColor(32,8).alpha()==0,
+       "folder on glass omits the unified plate");
+ check(floating.pixelColor(32,32)==QColor(Qt::cyan) && ink(folder).width()>ink(plate).width()*.85,
+       "floating folder retains artwork colour and optical size");
+ const QColor contact=floating.pixelColor(32,ink(folder).bottom()+1);
+ check(contact.alpha()>0 && contact.alpha()<100 && contact.lightness()==0,"folder shadow follows the artwork");
+ check(folder.cacheKey()!=plate.cacheKey() && folder.cacheKey()==LquiIcon::raster(folderArt,64,QIcon::Normal,QIcon::Off,true).cacheKey(),
+       "folder and unified plate cache entries are independent");
  for(int y=0;y<im.height();++y)for(int x=0;x<im.width();++x){const auto c=im.pixelColor(x,y);if(c.red()<10&&c.green()>240&&c.blue()>240)coloured=coloured.united(QRect(x,y,1,1));}
  check(std::abs(double(coloured.width())/coloured.height()-2.)<.1,"adapted artwork preserves source aspect ratio");
  check(LquiIcon::raster(QIcon(tile),64).toImage().pixelColor(32,32)==QColor("#9056c9"),"existing tile retains its original centre colour");

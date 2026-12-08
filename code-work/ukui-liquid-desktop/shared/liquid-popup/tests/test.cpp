@@ -1,5 +1,6 @@
 #include <QEventLoop>
 #include "LiquidPopup.h"
+#include "PopupStyle.h"
 #include "LiquidSurface.h"
 #include "MenuTextRecorder.h"
 #include <QLabel>
@@ -75,10 +76,30 @@ void testMenuText(QApplication &app) {
    check(undo->isIconVisibleInMenu()==!hidden,"shortcut layout preserves action icon preference");
  }
 }
+void testPopupStyle() {
+ const QRectF rect(0,0,160,80);
+ const auto outline=PopupStyle::shape(rect);
+ // For r=24 the exponent-3 corner spans 34.8 px. At x=4 its edge is at y≈11.5.
+ check(!outline.contains(QPointF(4,11)) && outline.contains(QPointF(4,13)), "popup matches GlassFinish corner");
+ for (qreal dpr : {1., 1.5, 2.}) {
+   QImage edge((rect.size()*dpr).toSize(),QImage::Format_ARGB32_Premultiplied);
+   edge.fill(Qt::transparent);edge.setDevicePixelRatio(dpr);
+   { QPainter painter(&edge); PopupStyle::paintEdge(painter,rect); }
+   auto alpha = [&](int x, int y) { return qAlpha(edge.pixel(x,y)); };
+   const int top = alpha(int(40*dpr),0), middle = alpha(int(90*dpr),0);
+   check(top>middle+10 && alpha(int(120*dpr),edge.height()-1)>middle, "directional gradient rim");
+   check(alpha(0,0)==0 && alpha(edge.width()/2,edge.height()/2)==0, "edge-only layer coverage");
+   QImage flat=edge;flat.fill(Qt::transparent);
+   { QPainter painter(&flat); PopupStyle::paintFallback(painter,rect); }
+   check(flat.pixel(edge.width()/2,edge.height()/2)==qPremultiply(PopupStyle::fallbackFill().rgba()), "flat fill");
+   check(flat.pixelColor(0,0).alpha()==0 && flat.pixelColor(int(4*dpr),int(14*dpr)).alpha()>220, "flat squircle");
+ }
+}
 int main(int argc,char **argv){
  QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
  QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
  QApplication app(argc,argv);auto *originalAppStyle=app.style();
+ testPopupStyle();
  installMenuGlyphStyle(app);install(app);install(app);
  check(app.style()==originalAppStyle,"menu integration preserves application style");
  if(qEnvironmentVariable("UKUI_LIQUID_POPUP")=="0") {

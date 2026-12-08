@@ -1,4 +1,5 @@
 #pragma once
+#include <QColor>
 #include <QImage>
 #include <QRect>
 #include <QPainterPath>
@@ -15,6 +16,10 @@ public:
     LiquidOpticsRenderer();
     ~LiquidOpticsRenderer();
     void setOptics(qreal refraction, qreal shade, qreal highlight, qreal chroma = 1.1);
+    void setCornerExponent(qreal exponent) { m_cornerExponent = qBound(2., exponent, 8.); }
+    void setGrain(bool enabled) { m_grain = enabled; }
+    void setAmbientTint(const QColor &tint, qreal amount = 0.08);
+    QColor sampledBackdropTint(const QRect &logicalRect) const;
     void setLightSurface(qreal amount){m_lightSurface=qBound(0.,amount,1.);}
     // Opt-in reading surfaces: adapt once per cached card, never per frame.
     void setAdaptiveSmoke(bool enabled){m_adaptiveSmoke=enabled;}
@@ -44,6 +49,10 @@ private:
     qreal m_shapeDpr = 0;
     int m_preparationCount = 0;
     bool m_usedGpu = false;
+    qreal m_cornerExponent = 2.;
+    bool m_grain = false;
+    QColor m_ambientTint = Qt::black;
+    qreal m_tintAmount = 0.;
     bool m_adaptiveSmoke=false;
     qreal m_smokeAmount=0;
     Finish m_finish=Finish::Original;

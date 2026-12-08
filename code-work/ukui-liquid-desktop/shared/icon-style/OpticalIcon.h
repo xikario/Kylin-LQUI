@@ -11,9 +11,10 @@
 // Shared automatic adaptation for application artwork. Source assets stay intact.
 // Classification/resampling only happens on a cache miss, never on an animation tick.
 namespace LquiIcon {
-inline QPixmap render(const QIcon &icon,int pixels,bool unified,QIcon::Mode mode=QIcon::Normal,QIcon::State state=QIcon::Off,Theme theme=Theme::Color) {
+inline QPixmap render(const QIcon &icon,int pixels,bool unified,QIcon::Mode mode=QIcon::Normal,QIcon::State state=QIcon::Off,Theme theme=Theme::Color,bool folderOnGlass=false) {
     pixels=qBound(8,pixels,512);
-    const QString key=QString("lqui-optical-v3:%1:%2:%3:%4:%5:%6").arg(icon.cacheKey()).arg(pixels).arg(int(mode)).arg(int(state)).arg(unified).arg(int(theme));
+    if(folderOnGlass) unified=false;
+    const QString key=QString("lqui-optical-v4:%1:%2:%3:%4:%5:%6:%7").arg(icon.cacheKey()).arg(pixels).arg(int(mode)).arg(int(state)).arg(unified).arg(int(theme)).arg(folderOnGlass);
     QPixmap result;if(QPixmapCache::find(key,&result))return result;
     const int sample=qBound(96,pixels*2,1024);
     const QImage source=icon.pixmap(QSize(sample,sample),mode,state).toImage().convertToFormat(QImage::Format_ARGB32);
@@ -64,6 +65,23 @@ inline QPixmap render(const QIcon &icon,int pixels,bool unified,QIcon::Mode mode
             painter.fillPath(silhouette,background);painter.setOpacity(1.);
         }
     }
+    if(folderOnGlass) {
+        QImage shadow(pixels,pixels,QImage::Format_ARGB32_Premultiplied);
+        shadow.fill(Qt::transparent);
+        QPainter mask(&shadow);
+        mask.setRenderHint(QPainter::SmoothPixmapTransform);
+        mask.drawImage(target,source,core);
+        mask.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        mask.fillRect(shadow.rect(),Qt::black);
+        mask.end();
+        const qreal step=pixels/64.;
+        painter.setOpacity(.10);
+        painter.drawImage(QPointF(-step,step),shadow);
+        painter.drawImage(QPointF(step,step),shadow);
+        painter.setOpacity(.17);
+        painter.drawImage(QPointF(0,2*step),shadow);
+        painter.setOpacity(1);
+    }
     painter.drawImage(target,source,core);
     if(unified&&theme!=Theme::Color) {
         const QRectF tile(pixels*.04,pixels*.04,pixels*.92,pixels*.92);
@@ -78,7 +96,7 @@ inline QPixmap render(const QIcon &icon,int pixels,bool unified,QIcon::Mode mode
     painter.end();
     QPixmapCache::insert(key,result);return result;
 }
-inline QPixmap raster(const QIcon &icon,int pixels,QIcon::Mode mode=QIcon::Normal,QIcon::State state=QIcon::Off) {
-    return render(icon,pixels,uniform(),mode,state,theme());
+inline QPixmap raster(const QIcon &icon,int pixels,QIcon::Mode mode=QIcon::Normal,QIcon::State state=QIcon::Off,bool folderOnGlass=false) {
+    return render(icon,pixels,uniform(),mode,state,theme(),folderOnGlass);
 }
 }

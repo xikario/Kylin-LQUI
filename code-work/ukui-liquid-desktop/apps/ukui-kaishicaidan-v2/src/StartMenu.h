@@ -13,6 +13,7 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QRegion>
+#include <QPainterPath>
 #include <QVariantAnimation>
 #include <functional>
 #include <memory>
@@ -75,6 +76,7 @@ public slots:
 
 protected:
     void paintEvent(QPaintEvent *) override;
+    void resizeEvent(QResizeEvent *) override;
     void changeEvent(QEvent *) override;
     void showEvent(QShowEvent *) override;
     void hideEvent(QHideEvent *) override;
@@ -181,6 +183,7 @@ private:
 
     // Active palette (set by applySkin)
     SkinPalette m_palette;
+    QPainterPath m_popupOutline;
     Skin m_skin = Skin::Dark;
     QString m_fontFamily;
     int m_fontSize = 14;

@@ -239,49 +239,7 @@ void applyRecentMetadata(QList<AppEntry> &apps)
 
 QStringList AppRegistry::applicationDirs()
 {
-    QStringList dirs;
-    const auto addDir = [&dirs](const QString &path) {
-        if (path.isEmpty()) return;
-        const QString clean = QDir::cleanPath(path);
-        if (!dirs.contains(clean))
-            dirs.append(clean);
-    };
-
-    const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    QString dataHome = env.value("XDG_DATA_HOME");
-    if (dataHome.isEmpty())
-        dataHome = QDir::homePath() + "/.local/share";
-    addDir(dataHome + "/applications");
-
-    for (const QString &path : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))
-        addDir(path + "/applications");
-
-    const QString dataDirs = env.value("XDG_DATA_DIRS",
-                                       QStringLiteral("/usr/local/share:/usr/share"));
-    for (const QString &base : dataDirs.split(':', QString::SkipEmptyParts))
-        addDir(base + "/applications");
-
-    addDir("/var/lib/flatpak/exports/share/applications");
-    addDir(dataHome + "/flatpak/exports/share/applications");
-    addDir("/var/lib/snapd/desktop/applications");
-    addDir(QDir::homePath() + "/Desktop");
-    addDir(QDir::homePath() + "/桌面");
-
-    // A few locally unpacked apps place desktop files under ~/应用/*/usr/share/applications.
-    const QStringList localRoots = {
-        QDir::homePath() + "/应用",
-        QDir::homePath() + "/Applications",
-        QDir::homePath() + "/apps",
-    };
-    for (const QString &rootPath : localRoots) {
-        QDir root(rootPath);
-        if (!root.exists()) continue;
-        const QFileInfoList children = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
-        for (const QFileInfo &child : children)
-            addDir(child.absoluteFilePath() + "/usr/share/applications");
-    }
-
-    return dirs;
+    return DesktopEntryFile::applicationDirs(true);
 }
 
 QString AppRegistry::pinnedConfigPath()

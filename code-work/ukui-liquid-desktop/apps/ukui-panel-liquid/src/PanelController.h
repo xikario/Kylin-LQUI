@@ -14,6 +14,7 @@
 class QWidget;
 class QMenu;
 class PanelMaterialJob;
+class PanelNotificationHistory;
 class PanelController final : public QObject {
 public:
     explicit PanelController(QObject *parent);
@@ -59,6 +60,7 @@ private:
     QSet<QWidget *> m_materialDirty;
     QHash<QWidget *,PanelMaterialJob *> m_preparations;
     QHash<QWidget *,QRegion> m_originalMasks;
+    PanelNotificationHistory *m_notifications=nullptr;
     QPointer<QDialog> m_dialog;
     quint64 m_paints=0, m_builds=0, m_dirtyPixels=0;
 };

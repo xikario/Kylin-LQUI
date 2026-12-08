@@ -7,6 +7,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import subprocess
 import time
 
@@ -37,6 +38,130 @@ class CalendarTests(unittest.TestCase):
             process.kill(); process.waitForFinished(2000)
         self.window.hide(); self.window.deleteLater(); self.app.processEvents()
 
+    def test_today_marker_is_centered_and_clear_of_both_text_rows_and_border(self):
+        C,G=popup.C,popup.G
+        month=self.window.month;today=C.QDate.currentDate();key=today.toString('yyyy-MM-dd')
+        month.setSelectedDate(today.addDays(1))
+        month.dates={key:{'label':'初八'}}
+        for height in (28,29,33,34):
+            rect=C.QRect(8,5,53,height)
+            def paint(marked):
+                month.marked={key} if marked else set()
+                image=G.QImage(72,48,G.QImage.Format_ARGB32_Premultiplied);image.fill(C.Qt.transparent)
+                p=G.QPainter(image);p.setFont(month.font());month.paintCell(p,rect,today);p.end()
+                return image
+            plain,marked=paint(False),paint(True)
+            dot=[(x,y) for y in range(marked.height()) for x in range(marked.width())
+                 if plain.pixel(x,y)!=marked.pixel(x,y)]
+            self.assertTrue(dot)
+            self.assertAlmostEqual(sum(x+.5 for x,y in dot)/len(dot),rect.center().x())
+            self.assertAlmostEqual(sum(y+.5 for x,y in dot)/len(dot),rect.bottom()-4.5)
+            # The underlying image includes today's outline and the lunar text.
+            for x,y in dot:
+                for dx,dy in ((0,0),(0,1),(0,-1)):
+                    self.assertEqual(plain.pixelColor(x+dx,y+dy).alpha(),0)
+            self.assertTrue(any(plain.pixelColor(x,y).alpha()>150 for x in range(25,41)
+                                for y in range(rect.center().y(),rect.bottom()-7)))
+
+    def test_delete_uses_destructive_colors_and_follows_item_permissions(self):
+        C,G,W=popup.C,popup.G,popup.W
+        w=self.window;button=w.delete_button
+        self.assertIs(button.property('destructive'),True)
+        self.assertFalse(w.edit_button.property('destructive'))
+        button.ensurePolished()
+        def ink():return button.palette().color(G.QPalette.ButtonText).name()
+        self.assertFalse(button.isEnabled());self.assertEqual(ink(),'#958788')
+        row=W.QListWidgetItem('Personal');row.setData(C.Qt.UserRole,{'id':'1'})
+        w.list.addItem(row);w.list.setCurrentItem(row)
+        self.assertTrue(button.isEnabled());self.assertEqual(ink(),'#f2b8b5')
+        option=W.QStyleOptionButton();option.initFrom(button)
+        option.state |= W.QStyle.State_MouseOver
+        image=G.QImage(button.size(),G.QImage.Format_ARGB32_Premultiplied);image.fill(C.Qt.transparent)
+        p=G.QPainter(image);button.style().drawControl(W.QStyle.CE_PushButton,option,p,button);p.end()
+        hover=image.pixelColor(8,button.height()//2)
+        self.assertGreater(hover.red(),hover.green()+80);self.assertEqual(hover.alpha(),52)
+        row.setData(C.Qt.UserRole,{'workTaskId':'1'});w.actions()
+        self.assertFalse(button.isEnabled());self.assertEqual(ink(),'#958788')
+
+    def test_reminder_wraps_only_after_the_available_width(self):
+        C,G=popup.C,popup.G
+        w=self.window;w.show();self.app.processEvents()
+        label=w.message
+        margins=w.layout().contentsMargins()
+        self.assertEqual(label.width(),w.contentsRect().width()-margins.left()-margins.right())
+        fm=label.fontMetrics();letter='提'
+        text=letter*(label.contentsRect().width()//fm.horizontalAdvance(letter))
+        while fm.horizontalAdvance(text)>label.contentsRect().width():text=text[:-1]
+        label.setText(text);self.app.processEvents()
+        self.assertEqual(label.heightForWidth(label.width()),label.heightForWidth(label.width()*2))
+        self.assertGreater(label.heightForWidth(label.width()//2),label.heightForWidth(label.width()))
+        image=G.QImage(label.size(),G.QImage.Format_ARGB32_Premultiplied);image.fill(C.Qt.transparent)
+        label.render(image)
+        self.assertTrue(any(image.pixelColor(x,y).lightness()>135 for x in range(label.width()-14,label.width())
+                            for y in range(label.height())))
+
+    def test_agenda_elides_title_and_details_at_the_actual_row_edge(self):
+        C,G,W=popup.C,popup.G,popup.W
+        w=self.window;w.show();self.app.processEvents()
+        row=W.QListWidgetItem();w.list.addItem(row)
+        option=W.QStyleOptionViewItem();option.initFrom(w.list)
+        option.rect=w.list.visualItemRect(row)
+        image=G.QImage(option.rect.size(),G.QImage.Format_ARGB32_Premultiplied)
+        class Recorder(G.QPainter):
+            def drawText(self,rect,flags,text):
+                self.lines.append((rect,text,self.fontMetrics()))
+                return super().drawText(rect,flags,text)
+        p=Recorder(image);p.lines=[]
+        try:
+            row.setData(C.Qt.UserRole,{'date':'2026-11-25','title':'','state':''})
+            delegate=w.list.itemDelegate();delegate.paint(p,option,w.list.indexFromItem(row))
+            width=option.rect.width()-4-23-4
+            def fitting(prefix,fm):
+                while fm.horizontalAdvance(prefix+'a')<=width:prefix+='a'
+                return prefix
+            title=fitting('',p.lines[0][2]);prefix='2026-11-25  12:30 · '
+            detail=fitting(prefix,p.lines[1][2])
+            row.setData(C.Qt.UserRole,{'title':title,'date':'2026-11-25','time':'12:30','state':detail[len(prefix):]})
+            for shrink in (0,85):
+                option.rect=option.rect.adjusted(0,0,-shrink,0)
+                p.lines=[];delegate.paint(p,option,w.list.indexFromItem(row))
+                self.assertEqual(len(p.lines),2)
+                for (line,text,fm),full in zip(p.lines,(title,detail)):
+                    self.assertEqual(line.right(),option.rect.right()-4)
+                    self.assertEqual(text,fm.elidedText(full,C.Qt.ElideRight,line.width()))
+                    self.assertEqual(text==full,shrink==0)
+            # The empty-list reminder can use the space normally reserved for the event dot.
+            row.setData(C.Qt.UserRole,None)
+            reminder='暂无事项，可点击「＋ 待办」添加'
+            row.setText(reminder)
+            for width in (w.list.viewport().width(),80):
+                option.rect.setWidth(width)
+                p.lines=[];delegate.paint(p,option,w.list.indexFromItem(row))
+                (line,text,fm),=p.lines
+                self.assertEqual(line.width(),width-8)
+                self.assertEqual(text,fm.elidedText(reminder,C.Qt.ElideRight,line.width()))
+                self.assertEqual(text==reminder,width!=80)
+        finally:p.end()
+
+    def test_fade_moves_only_the_cached_calendar_background(self):
+        C,G,W=popup.C,popup.G,popup.W
+        w=self.window;w.show();self.app.processEvents()
+        w.surface=G.QImage(w.size(),G.QImage.Format_ARGB32_Premultiplied)
+        w.surface.fill(G.QColor('#316b61'))
+        geometry=w.geometry();cache_key=w.surface.cacheKey()
+        def background(progress):
+            w.popup_frame(progress)
+            image=G.QImage(w.size(),G.QImage.Format_ARGB32_Premultiplied);image.fill(C.Qt.transparent)
+            W.QWidget.render(w,image,C.QPoint(),G.QRegion(),W.QWidget.DrawWindowBackground)
+            return image
+        with patch('effects_policy.level',return_value='full'),patch('effects_policy.reduced_motion',return_value=False):
+            rest=background(1.)
+            self.assertNotEqual(rest,background(.5))
+            self.assertEqual(rest,background(.999))
+            with patch('effects_policy.level',return_value='balanced'):
+                self.assertEqual(rest,background(.5))
+        self.assertEqual(w.geometry(),geometry);self.assertEqual(w.surface.cacheKey(),cache_key)
+
     def test_personal_tasks_persist_and_reject_stale_edits(self):
         path = self.home/'isolated/tasks.sqlite'
         data.mutate_task(path,{'action':'add','title':'整理项目资料','date':'2026-11-12'})
@@ -58,6 +183,71 @@ class CalendarTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'已变化'):
             data.mutate_schedule(path,{'action':'edit','id':'1','version':version,'title':'旧窗口内容'})
         with sqlite3.connect(path) as conn: self.assertEqual(conn.execute('SELECT descript FROM Schedule').fetchone()[0],'外部更新')
+
+    def test_open_popup_follows_desklet_writes_and_shares_the_next_version(self):
+        w = self.window
+        date = w.month.selectedDate().toString('yyyy-MM-dd')
+        def await_row(title):
+            for _ in range(160):
+                QtTest.QTest.qWait(25)
+                for i in range(w.list.count()):
+                    row = w.list.item(i)
+                    if (row.data(popup.C.Qt.UserRole) or {}).get('title') == title:
+                        return row
+            self.fail('Personal task did not reach the open popup')
+
+        with patch.dict(os.environ, XDG_DATA_HOME=str(self.home/'desklet-writes')):
+            w.toggle(popup.C.QRect(800, 700, 70, 35))
+            for _ in range(100):
+                if w.loaded: break
+                QtTest.QTest.qWait(20)
+            self.assertTrue(w.loaded)
+            worker = [sys.executable, str(data.ADAPTER/'calendar_snapshot.py'), '--mutate-task']
+            subprocess.run(worker, input=json.dumps(dict(action='add', title='来自桌面', date=date)),
+                           text=True, check=True, capture_output=True)
+            row = await_row('来自桌面')
+            task = row.data(popup.C.Qt.UserRole)
+            self.assertEqual((task['state'],task['version']), ('个人待办',1))
+            self.assertIn(date, w.month.marked)
+            w.list.setCurrentItem(row)
+            w.complete()
+            for _ in range(100):
+                QtTest.QTest.qWait(20)
+                if not w.writing and not w.reading: break
+            saved, = data.tasks(data.task_path())
+            self.assertEqual((saved['completed'],saved['version']), (1,2))
+            stale = subprocess.run(worker, input=json.dumps(dict(action='delete', id=task['id'], version=1)),
+                                   text=True, capture_output=True)
+            self.assertEqual(stale.returncode, 1)
+            self.assertIn('已变化', json.loads(stale.stdout)['error'])
+
+    def test_native_completion_reads_a_single_desklet_key(self):
+        w = self.window
+        w.database = str(self.home/'native-sync.db')
+        date = w.month.selectedDate().toString('yyyy-MM-dd')
+        with sqlite3.connect(w.database) as conn:
+            conn.execute('CREATE TABLE Schedule(id, descript, start_date, end_date, start_hour, start_minute)')
+            conn.execute("INSERT INTO Schedule VALUES ('one','系统会议',?,?,9,0)", (date, date))
+        w.toggle(popup.C.QRect(800, 700, 70, 35))
+
+        def native_row():
+            for i in range(w.list.count()):
+                row = w.list.item(i).data(popup.C.Qt.UserRole) or {}
+                if row.get('sourceId') == 'one': return row
+            return {}
+
+        for _ in range(100):
+            if native_row(): break
+            QtTest.QTest.qWait(20)
+        self.assertFalse(native_row()['completed'])
+        # Qt5 can load a persisted one-entry QStringList as a scalar.
+        subprocess.run([sys.executable, '-c', 'import sys; from PyQt5.QtCore import QSettings; '
+                        's=QSettings("kylin","ukui-fences"); s.setValue("desklets/calendar/completed",sys.argv[1]); '
+                        's.sync()', native_row()['completionKey']], check=True)
+        for _ in range(160):
+            if native_row().get('completed'): break
+            QtTest.QTest.qWait(25)
+        self.assertTrue(native_row()['completed'])
 
     def test_lunar_holiday_and_makeup_days_without_native_database(self):
         result=data.snapshot(str(self.home/'absent'),dt.date(2026,2,1),dt.date(2026,2,28))
@@ -89,6 +279,76 @@ class CalendarTests(unittest.TestCase):
         records=self.window.records(); self.assertEqual(len(records),1); self.assertFalse(records[0]['completed'])
         self.assertEqual(records[0]['state'],'待审核')
         self.window.statuses={'5':'done'}; self.assertTrue(self.window.records()[0]['completed'])
+
+    def test_details_readable_with_white_system_palette(self):
+        # Reproduce the light native surface over the dark calendar using real pixels.
+        W, C, G = popup.W, popup.C, popup.G
+        light = self.window.palette()
+        light.setColor(G.QPalette.Window, G.QColor('white'))
+        light.setColor(G.QPalette.Base, G.QColor('white'))
+        self.window.setPalette(light)
+        text = ('项目例会通知。时间：11月25日 10:00。\n'
+                '议题：核对本周计划，讨论交付安排。<会议资料>\n') * 35
+        record = W.QListWidgetItem('项目例会')
+        record.setData(C.Qt.UserRole, {'title':text, 'date':'2026-11-25', 'time':'待办', 'state':'个人待办'})
+        self.window.list.addItem(record)
+        self.window.list.setCurrentItem(record)
+        observed = {}
+        def count_tones(widget):
+            image = widget.grab().toImage()
+            dark = bright = 0
+            for y in range(2, image.height()-2, 2):
+                for x in range(2, image.width()-2, 2):
+                    c = image.pixelColor(x, y)
+                    if c.alpha() < 220: continue
+                    dark += max(c.red(),c.green(),c.blue()) < 96
+                    bright += min(c.red(),c.green(),c.blue()) > 140
+            return dark, bright
+        def inspect():
+            dialog = self.app.activeModalWidget()
+            try:
+                body = dialog.findChild(W.QPlainTextEdit, 'agendaBody')
+                close = dialog.findChild(W.QPushButton)
+                observed['text'] = body.toPlainText()
+                observed['meta'] = dialog.findChild(W.QLabel, 'agendaMeta').text()
+                observed['body_tones'] = count_tones(body.viewport())
+                observed['button_tones'] = count_tones(close)
+                observed['scroll'] = body.verticalScrollBar().maximum()
+                observed['button'] = (close.text(), close.isVisibleTo(dialog))
+            except Exception as e:
+                observed['error'] = repr(e)
+            finally:
+                if dialog: dialog.reject()
+        C.QTimer.singleShot(100, inspect)
+        self.window.details()
+        self.assertNotIn('error', observed)
+        self.assertEqual(observed['text'], text)
+        self.assertIn('2026-11-25', observed['meta'])
+        self.assertIn('个人待办', observed['meta'])
+        self.assertGreater(observed['scroll'], 0)
+        self.assertEqual(observed['button'], ('关闭',True))
+        for dark,bright in (observed['body_tones'], observed['button_tones']):
+            self.assertGreater(dark, 10)
+            self.assertGreater(bright, 10)
+        short = '项目例会通知\n\n时间：11 月 25 日 10:00\n地点：二楼会议室\n\n议题：确认本周交付计划，梳理待协调事项，并确定每项工作的负责人。'
+        item = record.data(C.Qt.UserRole)
+        item['title'] = short
+        record.setData(C.Qt.UserRole, item)
+        C.QTimer.singleShot(80, inspect)
+        self.window.details()
+        self.assertEqual(observed['text'], short)
+        self.assertEqual(observed['scroll'], 0)
+
+    def test_delete_confirmation_defaults_to_cancel(self):
+        W, C = popup.W, popup.C
+        default = []
+        def cancel():
+            dialog = self.app.activeModalWidget()
+            default.extend(b.text() for b in dialog.findChildren(W.QPushButton) if b.isDefault())
+            QtTest.QTest.keyClick(dialog, C.Qt.Key_Escape)
+        C.QTimer.singleShot(80,cancel)
+        self.assertFalse(self.window.read_dialog('删除事项','删除所选事项？',confirm=True))
+        self.assertEqual(default,['取消'])
 
     def test_toggle_fades_window_opacity_in_place(self):
         window=self.window
@@ -152,6 +412,10 @@ class CalendarTests(unittest.TestCase):
         popup.C.QTimer.singleShot(25,fill); window.add_task()
         for _ in range(100):
             QtTest.QTest.qWait(20)
+            # Closing the modal editor can dismiss the popup on focus loss.
+            # Reopening must load the saved task just as keeping it open does.
+            if not window.writing and not window.isVisible():
+                window.toggle(popup.C.QRect(1100,850,70,38))
             if any(x['title']=='弹窗新建回归待办' for x in window.records()): break
         task=next(x for x in window.records() if x['title']=='弹窗新建回归待办')
         for i in range(window.list.count()):

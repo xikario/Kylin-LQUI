@@ -7,14 +7,16 @@ one minute unless an explicit write is still in flight.
 """
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import sys
 
 from PyQt5 import QtCore as C, QtGui as G, QtWidgets as W, QtDBus as D
-from calendar_data import ADAPTER
-from calendar_appearance import Material, STYLE, AgendaDelegate, icon
+from calendar_data import ADAPTER, task_path
+from calendar_appearance import Material, STYLE, AgendaDelegate, AgendaDialog, icon
 import popup_style  # settings dir is on sys.path after calendar_appearance
+import effects_policy
 
 BUS = 'org.kylin.Lqui.Calendar'
 HERE = Path(__file__).resolve().parent
@@ -61,21 +63,29 @@ class Month(W.QCalendarWidget):
         if date == C.QDate.currentDate():
             painter.setPen(G.QPen(G.QColor('#8fd7cd'), 1))
             painter.setBrush(C.Qt.NoBrush)
-            painter.drawRoundedRect(rect.adjusted(3, 3, -3, -3), 7, 7)
-        font = painter.font(); font.setPixelSize(15); painter.setFont(font)
+            painter.drawRoundedRect(rect.adjusted(3, 1, -3, -1), 7, 7)
+        # Leave a separate bottom strip for the event dot, including on the
+        # compact 200px month grid. Keep both text rows aligned across dates.
+        compact = rect.height() < 32
+        text_area = rect.adjusted(2, 2, -2, -8)
+        day_row = C.QRect(text_area)
+        day_row.setHeight((text_area.height()+1)//2)
+        lunar_row = C.QRect(text_area)
+        lunar_row.setTop(day_row.bottom()+1)
+        font = painter.font(); font.setPixelSize(12 if compact else 15); painter.setFont(font)
         painter.setPen(G.QColor('#f1f5f9' if date.month() == self.monthShown() else '#708191'))
-        painter.drawText(rect.adjusted(0, 3, 0, -rect.height() // 2 + 2), C.Qt.AlignCenter, str(date.day()))
-        font.setPixelSize(10); painter.setFont(font)
+        painter.drawText(day_row, C.Qt.AlignCenter, str(date.day()))
+        font.setPixelSize(9 if compact else 10); painter.setFont(font)
         painter.setPen(G.QColor('#ffd28b' if info.get('festival') or info.get('solarTerm') else '#aebfcd'))
         label = info.get('label', '')
-        painter.drawText(rect.adjusted(2, rect.height() // 2, -2, -2), C.Qt.AlignCenter,
-                         painter.fontMetrics().elidedText(label, C.Qt.ElideRight, rect.width()-4))
+        painter.drawText(lunar_row, C.Qt.AlignCenter,
+                         painter.fontMetrics().elidedText(label, C.Qt.ElideRight, lunar_row.width()))
         if 'off' in info:
             painter.setPen(G.QColor('#ffb6ac' if info['off'] else '#8dbdff'))
             painter.drawText(rect.adjusted(0, 1, -4, 0), C.Qt.AlignTop | C.Qt.AlignRight, '休' if info['off'] else '班')
         if key in self.marked:
             painter.setPen(C.Qt.NoPen); painter.setBrush(G.QColor('#8fd7cd'))
-            painter.drawEllipse(C.QPointF(rect.left()+7, rect.center().y()), 2, 2)
+            painter.drawEllipse(C.QPointF(rect.center().x(), rect.bottom()-4.5), 1.5, 1.5)
         painter.restore()
 
 
@@ -96,11 +106,17 @@ class Calendar(Material, W.QWidget):
         self.generation, self.reading, self.loaded = 0, False, False
         self.data, self.statuses = {}, {}
         self.settings = C.QSettings('kylin', 'ukui-fences')
-        self.poll = C.QTimer(self); self.poll.setInterval(30000); self.poll.timeout.connect(self.refresh)
+        self.last_read = C.QElapsedTimer()
+        self.task_revision = None
+        self.completed_keys = set()
+        self.poll = C.QTimer(self); self.poll.setInterval(2000); self.poll.timeout.connect(self.refresh_if_needed)
         self.idle = C.QTimer(self); self.idle.setSingleShot(True); self.idle.timeout.connect(self.idle_exit)
         self.popup_fade = C.QVariantAnimation(self); self.popup_fade.setStartValue(0.0); self.popup_fade.setEndValue(1.0)
         self.popup_fade.setEasingCurve(C.QEasingCurve.OutCubic)
-        self.popup_fade.valueChanged.connect(lambda value: self.setWindowOpacity(float(value)))
+        self.popup_progress = 1.
+        self.popup_edge = 3
+        self.animate_surface = False
+        self.popup_fade.valueChanged.connect(self.popup_frame)
         self.setStyleSheet(STYLE)
         outer = W.QVBoxLayout(self); outer.setContentsMargins(18,17,18,17); outer.setSpacing(10)
         header = W.QHBoxLayout(); title = W.QLabel('日历'); title.setObjectName('centerTitle')
@@ -137,9 +153,14 @@ class Calendar(Material, W.QWidget):
         self.complete_button = self.button(actions, '完成', self.complete)
         self.edit_button = self.button(actions, '编辑', self.edit)
         self.delete_button = self.button(actions, '删除', self.delete)
-        for action in (self.detail_button,self.complete_button,self.edit_button,self.delete_button): action.setProperty("quiet",True)
+        self.delete_button.setProperty("destructive",True)
+        for action in (self.detail_button,self.complete_button,self.edit_button): action.setProperty("quiet",True)
         outer.addLayout(actions)
-        self.message = W.QLabel('正在读取日程…'); self.message.setObjectName('muted'); self.message.setWordWrap(True); outer.addWidget(self.message)
+        self.message = W.QLabel('正在读取日程…'); self.message.setObjectName('muted')
+        self.message.setTextFormat(C.Qt.PlainText); self.message.setWordWrap(True)
+        policy = self.message.sizePolicy()
+        policy.setHorizontalPolicy(W.QSizePolicy.Expanding); self.message.setSizePolicy(policy)
+        outer.addWidget(self.message)
         footer = W.QHBoxLayout(); legend = W.QLabel('休 法定休假   班 调休上班'); legend.setObjectName('muted'); footer.addWidget(legend)
         footer.addStretch(); self.sync_button = self.button(footer, '同步节假日', self.sync_holidays); outer.addLayout(footer)
         self.month.currentPageChanged.connect(self.page_changed)
@@ -193,10 +214,36 @@ class Calendar(Material, W.QWidget):
         self.update_month_title()
         self.generation += 1; self.refresh()
 
+    def personal_revision(self):
+        path = task_path()
+        revision = []
+        for file in (path, Path(str(path) + '-wal')):
+            try:
+                info = file.stat()
+                revision.append((info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+            except OSError:
+                revision.append(None)
+        return tuple(revision)
+
+    def read_completed(self):
+        self.settings.sync()
+        keys = self.settings.value('desklets/calendar/completed', []) or []
+        # A one-entry QStringList written by the desklet can reopen as a string in Qt5.
+        return {keys} if isinstance(keys, str) else set(keys)
+
+    def refresh_if_needed(self):
+        if not self.isVisible() or self.reading: return
+        if not self.last_read.isValid() or self.last_read.elapsed() >= 30000 or self.personal_revision() != self.task_revision:
+            self.refresh()
+        elif self.read_completed() != self.completed_keys:
+            self.render()
+
     def refresh(self):
         if not self.isVisible(): return
         if self.reading: self.pending = True; return
         self.reading = True; token = self.generation
+        self.task_revision = self.personal_revision()
+        self.last_read.start()
         first = C.QDate(self.month.yearShown(), self.month.monthShown(), 1)
         begin = first.addDays(1-first.dayOfWeek()); end = begin.addDays(41)
         def done(data):
@@ -222,9 +269,9 @@ class Calendar(Material, W.QWidget):
             if data.get('error'): self.message.setText(data['error'])
         self.run(ADAPTER/'calendar_snapshot.py', ['--work-status'], None, done, 12000)
 
-    def records(self):
-        self.settings.sync()
-        completed = set(self.settings.value('desklets/calendar/completed', []) or [])
+    def records(self, completed=None):
+        if completed is None:
+            completed = self.read_completed()
         result = []
         native = list(self.data.get('items', []))
         # The importer removes rows after submission. Retain their date slots,
@@ -273,7 +320,8 @@ class Calendar(Material, W.QWidget):
         if info and not info.get('scheduleKnown'): labels.append('本年调休数据尚未收录')
         self.info.setText('  ·  '.join(dict.fromkeys(x for x in labels if x)))
         previous = self.current(); selected = (previous.get('kind'), previous.get('id'))
-        self.list.clear(); records = self.records()
+        self.completed_keys = self.read_completed()
+        self.list.clear(); records = self.records(self.completed_keys)
         self.month.marked = {item['date'] for item in records if not item.get('completed')}; self.month.updateCells()
         shown = [item for item in records if (not item.get('completed') if self.todo_tab.isChecked() else item['date'] <= key <= item.get('endDate', item['date']))]
         for item in sorted(shown, key=lambda x:(bool(x.get('completed')), x['date'], x.get('time',''), x.get('title',''))):
@@ -302,20 +350,71 @@ class Calendar(Material, W.QWidget):
     def details(self, *_):
         item = self.current()
         if not item: return
-        W.QMessageBox.information(self, '事项详情', item.get('title','')+'\n\n'+item['date']+'  '+item.get('time','')+'\n'+item['state']+
-                                 ('\n工作待办由中台管理，提交审核后才可确认完成。' if item.get('workTaskId') else ''))
+        meta = [item['date']]
+        if item.get('time') and item['time'] != '待办':
+            meta.append(item['time'])
+        meta.append(item['state'])
+        text = item.get('title', '')
+        if item.get('workTaskId'):
+            text += '\n\n工作待办由中台管理，提交审核后才可确认完成。'
+        self.read_dialog('事项详情', text, '  ·  '.join(meta))
+
+    def read_dialog(self, title, text, meta='', confirm=False):
+        dialog = AgendaDialog(self, title)
+        if meta:
+            subtitle = W.QLabel(meta)
+            subtitle.setObjectName('agendaMeta')
+            subtitle.setTextFormat(C.Qt.PlainText)
+            subtitle.setWordWrap(True)
+            dialog.content.addWidget(subtitle)
+        body = W.QPlainTextEdit(dialog)
+        body.setObjectName('agendaBody')
+        body.setReadOnly(True)
+        body.setPlainText(text)
+        body.setWordWrapMode(G.QTextOption.WrapAtWordBoundaryOrAnywhere)
+        body.setAccessibleName(title + '正文')
+        body.setTabChangesFocus(True)
+        dialog.content.addWidget(body, 1)
+        ok = dialog.add_buttons('删除' if confirm else '关闭', cancel=confirm, cancel_default=confirm)
+        if not confirm:
+            ok.setFocus()
+        screen = W.QApplication.screenAt(self.frameGeometry().center()) or W.QApplication.primaryScreen()
+        area = screen.availableGeometry()
+        dialog.ensurePolished()
+        width = min(452, area.width() - 24)
+        chrome = dialog.content.contentsMargins()
+        count = dialog.content.count()
+        fixed_height = chrome.top() + chrome.bottom() + (count - 1) * dialog.content.spacing()
+        fixed_height += sum(dialog.content.itemAt(i).sizeHint().height() for i in range(count)
+                            if dialog.content.itemAt(i).widget() is not body)
+        measure = G.QTextDocument()
+        measure.setDefaultFont(body.font())
+        measure.setDefaultTextOption(body.document().defaultTextOption())
+        measure.setPlainText(text)
+        measure.setTextWidth(max(1, width - chrome.left() - chrome.right() - 16))
+        # Use document layout so explicit blank lines and unbroken identifiers
+        # contribute to the height. Long notices scroll inside the body.
+        body.setMinimumHeight(body.fontMetrics().height() + 18)
+        height = fixed_height + math.ceil(measure.size().height()) + 18
+        dialog.resize(width, min(height, area.height() - 24, 540))
+        rect = C.QRect(C.QPoint(), dialog.size())
+        rect.moveCenter(self.frameGeometry().center())
+        rect.moveLeft(max(area.left(), min(rect.left(), area.right()-rect.width()+1)))
+        rect.moveTop(max(area.top(), min(rect.top(), area.bottom()-rect.height()+1)))
+        dialog.move(rect.topLeft())
+        return dialog.run() == W.QDialog.Accepted
 
     def save(self, operation, change):
         if self.writing: return
         self.writing = True; self.actions()
         def done(result):
             self.writing = False; self.actions(); self.generation += 1; self.refresh()
-            if result.get('error'): W.QMessageBox.warning(self, '未保存', result['error'])
+            if result.get('error'): self.read_dialog('未保存', result['error'])
         self.worker({'operation':operation, 'database':self.database, 'change':change}, done)
 
     def editor(self, item=None):
-        item = item or {}; dialog = W.QDialog(self); dialog.setWindowTitle('编辑事项' if item else '新建个人待办')
-        form = W.QFormLayout(dialog); title = W.QPlainTextEdit(item.get('title','')); title.setMinimumWidth(300); title.setMaximumHeight(110)
+        item = item or {}; dialog = AgendaDialog(self, '编辑事项' if item else '新建个人待办')
+        form = W.QFormLayout(); dialog.content.addLayout(form); title = W.QPlainTextEdit(item.get('title','')); title.setMinimumWidth(300); title.setMaximumHeight(110)
         form.addRow('内容', title)
         date = W.QDateEdit(C.QDate.fromString(item.get('date',''), 'yyyy-MM-dd') if item else self.month.selectedDate()); date.setCalendarPopup(True)
         date.setDisplayFormat('yyyy-MM-dd'); form.addRow('日期', date)
@@ -326,10 +425,8 @@ class Calendar(Material, W.QWidget):
             start.setTime(C.QTime.fromString(editable['start'],'HH:mm')); end.setTime(C.QTime.fromString(editable['end'],'HH:mm'))
             form.addRow('开始', start); form.addRow('结束', end)
         if item.get('series'): form.addRow(W.QLabel('修改内容作用于整组重复日程；此处不调整重复规则。'))
-        buttons = W.QDialogButtonBox(W.QDialogButtonBox.Save | W.QDialogButtonBox.Cancel)
-        buttons.button(W.QDialogButtonBox.Save).setText('保存'); buttons.button(W.QDialogButtonBox.Cancel).setText('取消')
-        form.addRow(buttons); buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject)
-        if dialog.exec_() != W.QDialog.Accepted: return
+        dialog.add_buttons('保存', cancel=True)
+        if dialog.run() != W.QDialog.Accepted: return
         change = {'action':'edit' if item else 'add', 'title':title.toPlainText(), 'date':date.date().toString('yyyy-MM-dd')}
         if native:
             change.update(id=item['sourceId'], version=item['version'])
@@ -349,38 +446,44 @@ class Calendar(Material, W.QWidget):
         item = self.current()
         if not item or item.get('workTaskId') or self.writing: return
         text = '删除整组重复事项？' if item.get('series') else '删除所选事项？'
-        if W.QMessageBox.question(self,'删除事项',text,W.QMessageBox.Yes | W.QMessageBox.Cancel,W.QMessageBox.Cancel) == W.QMessageBox.Yes:
+        if self.read_dialog('删除事项', text, confirm=True):
             self.save('task' if item['kind']=='task' else 'native', {'action':'delete','id':item.get('sourceId',item['id']), 'version':item['version']})
 
     def complete(self):
         item = self.current()
         if not item or self.writing: return
         if item.get('workTaskId'):
-            note, accepted = W.QInputDialog.getText(self, '提交工作待办审核', '验收说明（审核通过后才显示已完成）：')
-            if not accepted or not note.strip(): return
+            dialog = AgendaDialog(self, '提交工作待办审核')
+            form = W.QFormLayout()
+            dialog.content.addLayout(form)
+            edit = W.QLineEdit()
+            form.addRow('验收说明（审核通过后才显示已完成）', edit)
+            dialog.add_buttons('提交', cancel=True)
+            if dialog.run() != W.QDialog.Accepted or not edit.text().strip(): return
+            note = edit.text()
             self.writing = True; self.actions()
             def done(result):
                 self.writing = False
                 if 'statuses' in result:
                     self.statuses = result['statuses']; self.save_work_cache()
                 self.render()
-                if result.get('error'): W.QMessageBox.warning(self,'提交审核',result['error'])
+                if result.get('error'): self.read_dialog('提交审核', result['error'])
             # Work adapter accepts plain UTF-8 note, not JSON.
             self.run(ADAPTER/'calendar_snapshot.py', ['--work-submit',item['workTaskId']], note, done, 12000)
         elif item['kind']=='task':
             self.save('task', {'action':'complete','id':item['id'],'version':item['version'],'completed':not item.get('completed')})
         else:
-            self.settings.sync(); keys = set(self.settings.value('desklets/calendar/completed',[]) or [])
+            keys = self.read_completed()
             key = item['completionKey']; keys.discard(key) if key in keys else keys.add(key)
             self.settings.setValue('desklets/calendar/completed',sorted(keys)); self.settings.sync()
-            if self.settings.status()!=C.QSettings.NoError: W.QMessageBox.warning(self,'未保存','完成状态未能保存，请重试。')
+            if self.settings.status()!=C.QSettings.NoError: self.read_dialog('未保存', '完成状态未能保存，请重试。')
             self.render()
 
     def sync_holidays(self):
         self.sync_button.setEnabled(False)
         def done(result):
             self.sync_button.setEnabled(True); self.generation += 1; self.refresh()
-            W.QMessageBox.information(self,'节假日同步',result.get('message') or result.get('error','同步完成'))
+            self.read_dialog('节假日同步', result.get('message') or result.get('error','同步完成'))
         years = sorted({C.QDate.currentDate().year(), self.month.yearShown(), C.QDate.currentDate().year()+1})
         self.run(ADAPTER/'holiday_sync.py', [arg for y in years for arg in ('--year',str(y))], None, done, 35000)
 
@@ -399,19 +502,26 @@ class Calendar(Material, W.QWidget):
         screen = W.QApplication.screenAt(anchor.center()) or W.QApplication.primaryScreen()
         self.adapt_to_area(screen.availableGeometry())
         self.setGeometry(popup_rect(anchor, screen.availableGeometry(), C.QSize(440,740)))
+        self.popup_edge = 2 if anchor.center().y() < self.geometry().center().y() else 3
         self.prepare_material()
         self.idle.stop(); self.fade_in(); self.poll.start(); self.refresh()
+
+    def popup_frame(self, value):
+        self.popup_progress = float(value)
+        self.setWindowOpacity(self.popup_progress)
+        if self.animate_surface:self.update()
 
     def fade_in(self):
         self.popup_fade.stop()
         duration = popup_style.fade_duration(True)
-        self.setWindowOpacity(0.0 if duration > 0 else 1.0)
+        self.animate_surface = duration > 0 and effects_policy.level() == 'full'
+        self.popup_frame(0.0 if duration > 0 else 1.0)
         self.show(); self.raise_(); self.activateWindow()
         if duration > 0:
             self.popup_fade.setDuration(duration); self.popup_fade.start()
 
     def hideEvent(self, event):
-        self.popup_fade.stop(); self.setWindowOpacity(1.0)
+        self.popup_fade.stop(); self.popup_frame(1.0)
         self.cancel_material()
         self.poll.stop(); self.idle.start(60000); super().hideEvent(event)
 

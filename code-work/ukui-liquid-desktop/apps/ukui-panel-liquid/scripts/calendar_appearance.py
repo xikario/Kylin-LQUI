@@ -24,6 +24,9 @@ QPushButton:pressed,QToolButton:pressed {background:rgba(220,235,255,70);}
 QPushButton:disabled,QToolButton:disabled {color:#778a99;background:rgba(180,205,230,8);}
 QPushButton[quiet="true"],QToolButton[quiet="true"] {background:transparent;}
 QPushButton[quiet="true"]:hover,QToolButton[quiet="true"]:hover {background:rgba(220,235,255,30);}
+QPushButton[destructive="true"] {color:#f2b8b5;background:transparent;border:1px solid rgba(235,130,124,60);}
+QPushButton[destructive="true"]:hover {color:#ffd2ce;background:rgba(235,87,87,52);}
+QPushButton[destructive="true"]:disabled {color:#958788;background:transparent;border-color:rgba(174,153,153,32);}
 QPushButton:checked {background:rgba(126,210,194,50);color:#c9f2e9;}
 QPushButton#monthTitle {font-size:16px;font-weight:600;text-align:left;background:transparent;padding:4px 0;}
 QFrame#monthCard {background:rgba(7,17,26,78);border:1px solid rgba(210,230,245,35);border-radius:20px;}
@@ -40,6 +43,80 @@ QMenu::item {padding:6px 14px;} QMenu::item:selected {background:#33534f;}
 QLineEdit,QDateEdit,QTimeEdit,QSpinBox,QPlainTextEdit {background:rgba(10,18,28,125);color:#f1f5ff;border:1px solid rgba(215,234,255,65);border-radius:8px;padding:6px;}
 QToolTip {background:#eef4fa;color:#27394d;border:1px solid #a7bdcf;padding:6px;}
 '''
+
+
+# The parent calendar uses light text on glass. Own the whole modal surface as
+# well: the OEM message box can otherwise supply a white background.
+DIALOG_STYLE = """
+QDialog#agendaDialog, QFrame#agendaSurface {background-color:#1c2c38;color:#f5f8fb;border:0;}
+QFrame#agendaSurface {border:1px solid #516572;border-radius:13px;}
+QLabel {background:transparent;color:#f5f8fb;border:0;font-size:14px;}
+QLabel#agendaHeading {font-size:18px;font-weight:600;}
+QLabel#agendaMeta {color:#b3e8de;font-size:13px;}
+QPlainTextEdit, QLineEdit, QDateEdit, QTimeEdit {background:#11232e;color:#f5f8fb;
+    border:1px solid #546b79;border-radius:7px;padding:6px;font-size:14px;
+    selection-background-color:#396a66;selection-color:white;}
+QPlainTextEdit#agendaBody {border:0;border-radius:8px;padding:4px;}
+QPushButton {background:#344a57;color:#f5f8fb;border:1px solid #657985;
+    border-radius:8px;padding:5px 15px;min-height:22px;font-size:13px;}
+QPushButton:hover {background:#405b69;} QPushButton:pressed {background:#283e4b;}
+QPushButton[primary="true"] {background:#a9e4d4;color:#112b28;border-color:#a9e4d4;font-weight:600;}
+QPushButton[primary="true"]:hover {background:#c4f3e6;}
+QPushButton:focus {border:2px solid #d2e8ff;}
+QCalendarWidget, QCalendarWidget QWidget, QCalendarWidget QAbstractItemView {
+    background:#223440;color:#f5f8fb;selection-background-color:#396a66;selection-color:white;}
+"""
+
+
+class AgendaDialog(W.QDialog):
+    def __init__(self, parent, title):
+        super().__init__(parent, C.Qt.Dialog | C.Qt.FramelessWindowHint)
+        self.setWindowTitle(title)
+        self.setObjectName('agendaDialog')
+        self.setAttribute(C.Qt.WA_TranslucentBackground)
+        palette = self.palette()
+        for group in (G.QPalette.Active, G.QPalette.Inactive):
+            for role, ink in ((G.QPalette.Window, '#1c2c38'), (G.QPalette.Base, '#11232e'),
+                              (G.QPalette.WindowText, '#f5f8fb'), (G.QPalette.Text, '#f5f8fb'),
+                              (G.QPalette.Button, '#344a57'), (G.QPalette.ButtonText, '#f5f8fb'),
+                              (G.QPalette.Highlight, '#396a66'), (G.QPalette.HighlightedText, '#ffffff')):
+                palette.setColor(group, role, G.QColor(ink))
+        self.setPalette(palette)
+        self.setStyleSheet(DIALOG_STYLE)
+        outer = W.QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        surface = W.QFrame(self)
+        surface.setObjectName('agendaSurface')
+        surface.setAttribute(C.Qt.WA_StyledBackground)
+        outer.addWidget(surface)
+        self.content = W.QVBoxLayout(surface)
+        self.content.setContentsMargins(18, 16, 18, 16)
+        self.content.setSpacing(12)
+        heading = W.QLabel(title)
+        heading.setObjectName('agendaHeading')
+        self.content.addWidget(heading)
+
+    def run(self):
+        try:
+            return self.exec_()
+        finally:
+            self.deleteLater()
+
+    def add_buttons(self, accept='关闭', cancel=False, cancel_default=False):
+        buttons = W.QDialogButtonBox(self)
+        ok = buttons.addButton(accept, W.QDialogButtonBox.AcceptRole)
+        primary = ok
+        if cancel:
+            back = buttons.addButton('取消', W.QDialogButtonBox.RejectRole)
+            if cancel_default:
+                primary = back
+                ok.setAutoDefault(False)
+        primary.setDefault(True)
+        primary.setProperty('primary', True)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        self.content.addWidget(buttons)
+        return ok
 
 
 # Each shape in its own design box: (box size, pen width, draw(painter)).
@@ -86,13 +163,16 @@ def icon(name):
 
 
 class AgendaDelegate(W.QStyledItemDelegate):
-    def sizeHint(self, option, index):return C.QSize(250,57)
+    # List mode stretches rows to the viewport, including after a scrollbar appears.
+    def sizeHint(self, option, index):return C.QSize(0,57)
     def paint(self,painter,option,index):
         item=index.data(C.Qt.UserRole) or {}
         painter.save();painter.setRenderHint(G.QPainter.Antialiasing)
         rect=option.rect.adjusted(4,2,-4,-2)
         if not item:
-            painter.setPen(G.QColor('#aebfcd'));painter.drawText(rect,C.Qt.AlignCenter,index.data() or '');painter.restore();return
+            painter.setFont(option.font);painter.setPen(G.QColor('#aebfcd'))
+            reminder=painter.fontMetrics().elidedText(index.data() or '',C.Qt.ElideRight,rect.width())
+            painter.drawText(rect,C.Qt.AlignCenter,reminder);painter.restore();return
         if option.state & (W.QStyle.State_Selected|W.QStyle.State_MouseOver):
             painter.setPen(C.Qt.NoPen);painter.setBrush(G.QColor(126,210,194,35));painter.drawRoundedRect(rect,11,11)
         done=bool(item.get('completed'));painter.setPen(C.Qt.NoPen)
@@ -100,7 +180,8 @@ class AgendaDelegate(W.QStyledItemDelegate):
         painter.drawEllipse(C.QPointF(rect.left()+10,rect.top()+17),2.5,2.5)
         font=option.font;font.setPixelSize(12);font.setWeight(G.QFont.Medium);font.setStrikeOut(done);painter.setFont(font)
         painter.setPen(G.QColor('#93a6b5' if done else '#edf4fa'))
-        line=C.QRect(rect.left()+23,rect.top()+4,rect.width()-34,23)
+        line=rect.adjusted(23,4,0,0)
+        line.setHeight(23)
         title=' '.join(item.get('title','').splitlines())
         painter.drawText(line,C.Qt.AlignVCenter,painter.fontMetrics().elidedText(title,C.Qt.ElideRight,line.width()))
         font.setPixelSize(10);font.setWeight(G.QFont.Normal);font.setStrikeOut(False);painter.setFont(font);painter.setPen(G.QColor('#aebfcd'))
@@ -132,7 +213,7 @@ class Material:
         calendar process starts from it instead of a flat placeholder."""
         base=C.QStandardPaths.writableLocation(C.QStandardPaths.RuntimeLocation)
         if not base:return None
-        return Path(base)/'kylin-lqui'/('calendar-surface-%dx%d@%d.png'%(size.width(),size.height(),round(dpr*100)))
+        return Path(base)/'kylin-lqui'/('calendar-surface-v2-%dx%d@%d.png'%(size.width(),size.height(),round(dpr*100)))
 
     @staticmethod
     def backdrop_signature(captured):
@@ -169,7 +250,7 @@ class Material:
                 small.setPixelColor(x,y,G.QColor(min(255,round(c.red()*scale)),min(255,round(c.green()*scale)),min(255,round(c.blue()*scale))))
         image=small.scaled(expected,C.Qt.IgnoreAspectRatio,C.Qt.SmoothTransformation).convertToFormat(G.QImage.Format_ARGB32_Premultiplied)
         out=G.QImage(expected,G.QImage.Format_ARGB32_Premultiplied);out.fill(C.Qt.transparent);out.setDevicePixelRatio(dpr)
-        path=G.QPainterPath();path.addRoundedRect(C.QRectF(self.rect()),self.radius,self.radius)
+        path=popup_style.shape(self.rect(),self.radius)
         painter=G.QPainter(out);painter.setRenderHint(G.QPainter.Antialiasing);painter.setClipPath(path)
         image.setDevicePixelRatio(dpr);painter.drawImage(C.QRectF(self.rect()),image)
         painter.end()
@@ -198,6 +279,13 @@ class Material:
         captured=screen.grabWindow(0,offset.x(),offset.y(),region.width(),region.height())
         self.material_builds+=1
         dpr=self.devicePixelRatioF();expected=C.QSize(round(self.width()*dpr),round(self.height()*dpr))
+        # X11 rounds both ends of the screen region. At fractional device
+        # ratios this can differ by one pixel from rounding the widget size.
+        if (not captured.isNull() and captured.size()!=expected
+                and abs(captured.width()-expected.width())<=1
+                and abs(captured.height()-expected.height())<=1):
+            captured=captured.scaled(expected, C.Qt.IgnoreAspectRatio, C.Qt.SmoothTransformation)
+            captured.setDevicePixelRatio(dpr)
         signature=self.backdrop_signature(captured) if not captured.isNull() else ''
         # Start from the saved glass only when the backdrop looks the same as
         # when it was made; over a different backdrop (a white browser instead
@@ -209,7 +297,7 @@ class Material:
             self.surface=self.stand_in(captured,expected,dpr)
         if self.surface.isNull() or self.surface.size()!=expected:
             self.surface=G.QImage(expected,G.QImage.Format_ARGB32_Premultiplied);self.surface.setDevicePixelRatio(dpr);self.surface.fill(C.Qt.transparent)
-            painter=G.QPainter(self.surface);popup_style.paint_fallback(painter,self.rect(),self.radius);painter.end()
+            painter=G.QPainter(self.surface);painter.setRenderHint(G.QPainter.Antialiasing);painter.fillPath(popup_style.shape(self.rect(),self.radius),popup_style.fallback_fill());painter.end()
         if captured.isNull():return
         helper=HERE.parent/'lqui-panel-material-worker'
         if not helper.is_file():helper=HERE.parent/'build/lqui-panel-material-worker'
@@ -253,6 +341,7 @@ class Material:
     def paintEvent(self,event):
         painter=G.QPainter(self);painter.setCompositionMode(G.QPainter.CompositionMode_Source)
         painter.fillRect(self.rect(),C.Qt.transparent)
+        popup_style.apply_paint_transform(painter,self.rect(),self.popup_edge,self.popup_progress)
         if not self.surface.isNull():
             if not self.fade_from.isNull() and self.fade.state()==C.QAbstractAnimation.Running:
                 progress=float(self.fade.currentValue() or 0.0)

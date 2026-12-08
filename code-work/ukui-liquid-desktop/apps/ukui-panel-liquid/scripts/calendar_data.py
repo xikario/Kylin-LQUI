@@ -6,56 +6,16 @@ the OEM calendar schema or impersonate work-platform tasks.
 """
 import datetime as dt
 import json
-import os
 from pathlib import Path
 import sqlite3
 import sys
-import uuid
 
 HERE = Path(__file__).resolve().parent
 ADAPTER = HERE if (HERE / 'calendar_snapshot.py').exists() else HERE.parent.parent / 'ukui-fences/scripts'
 sys.path.insert(0, str(ADAPTER))
-from calendar_snapshot import read_snapshot, mutate_schedule
+from calendar_snapshot import (default_tasks_path as task_path, read_tasks as tasks,
+                               mutate_task, read_snapshot, mutate_schedule)
 from chinese_calendar import metadata
-
-
-def task_path():
-    return Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share') / 'lqui-calendar/tasks.sqlite'
-
-
-def tasks(path):
-    if not path.exists():
-        return []
-    with sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=.5) as conn:
-        conn.row_factory = sqlite3.Row
-        return [dict(row) for row in conn.execute('SELECT * FROM tasks ORDER BY date,title LIMIT 10000')]
-
-
-def mutate_task(path, request):
-    action = request['action']
-    if action not in ('add', 'edit', 'delete', 'complete'):
-        raise ValueError('无效的待办操作')
-    if action in ('add', 'edit'):
-        title = str(request['title']).strip()
-        if not title or len(title) > 2000:
-            raise ValueError('待办内容需为 1～2000 字')
-        date = dt.date.fromisoformat(request['date']).isoformat()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(path, timeout=.5) as conn:
-        conn.execute('CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,title TEXT NOT NULL,date TEXT NOT NULL,completed INTEGER NOT NULL DEFAULT 0,version INTEGER NOT NULL DEFAULT 1)')
-        conn.execute('BEGIN IMMEDIATE')
-        if action == 'add':
-            conn.execute('INSERT INTO tasks(id,title,date) VALUES(?,?,?)', (str(uuid.uuid4()), title, date))
-            return
-        key = (request['id'], int(request['version']))
-        if action == 'delete':
-            result = conn.execute('DELETE FROM tasks WHERE id=? AND version=?', key)
-        elif action == 'complete':
-            result = conn.execute('UPDATE tasks SET completed=?,version=version+1 WHERE id=? AND version=?', (int(bool(request['completed'])), *key))
-        else:
-            result = conn.execute('UPDATE tasks SET title=?,date=?,version=version+1 WHERE id=? AND version=?', (title, date, *key))
-        if result.rowcount != 1:
-            raise ValueError('待办已变化，请刷新后再试')
 
 
 def snapshot(database, begin, end):

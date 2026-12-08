@@ -15,9 +15,11 @@ int sensorRank(const QString &name) {
     return 0; // Never present GPU, disk or battery temperature as CPU temperature.
 }
 }
-StationMetrics::Network StationMetrics::network() const {
+StationMetrics::Network StationMetrics::network(bool *snapshotValid) const {
     Network result;
-    const auto lines=read(m_proc+"/net/dev").split('\n');
+    const auto contents=read(m_proc+"/net/dev");
+    if(snapshotValid)*snapshotValid=contents.contains("Receive") && QFileInfo(m_sys+"/class/net").isDir();
+    const auto lines=contents.split('\n');
     for(const auto &line:lines) {
         const int colon=line.indexOf(':');if(colon<0)continue;
         const auto name=line.left(colon).trimmed();const auto path=m_sys+"/class/net/"+name;

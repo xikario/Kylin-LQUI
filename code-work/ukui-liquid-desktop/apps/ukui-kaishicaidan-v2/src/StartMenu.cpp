@@ -1,3 +1,4 @@
+#include "../../../shared/desktop-launch/TaskbarShortcut.h"
 #include "../../../shared/desktop-launch/DesktopEntryFile.h"
 #include "LiquidDialog.h"
 #include "../../../shared/icon-style/IconPolicy.h"
@@ -2594,6 +2595,12 @@ void StartMenu::positionAboveStartButton()
     move(menuX, menuY);
 }
 
+void StartMenu::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    m_popupOutline = PopupStyle::shape(QRectF(rect()).adjusted(.5,.5,-.5,-.5), PopupStyle::Radius-.5);
+}
+
 void StartMenu::paintEvent(QPaintEvent *event)
 {
     QPainter p(this);
@@ -2611,28 +2618,30 @@ void StartMenu::paintEvent(QPaintEvent *event)
         panelPath.addRoundedRect(panelRect, StartMenuTheme::kCornerRadius,
                                  StartMenuTheme::kCornerRadius);
         if (m_skin == Skin::EcoLiquid) {
+            p.save();
+            DockPopupMotion::applyPaintTransform(p, QRectF(r), m_popupEdge, m_popupProgress);
             if (m_nextKdeGlassView && !m_nextKdeGlassView->image().isNull()
                 && LquiEffects::liveCapture() && LquiEffects::glassMaterial()) {
                 p.drawImage(QPoint(0, 0), m_nextKdeGlassView->image());
-                // Responsive reflected light, not repeated framebuffer capture.
-                // Child widgets do not receive or lose any pointer events.
-                p.save();
-                QPainterPath silhouette;
-                silhouette.addRoundedRect(panelRect,PopupStyle::Radius,PopupStyle::Radius);
-                p.setClipPath(silhouette, Qt::IntersectClip);
-                QRadialGradient reflection(m_glassLightPos,180);
-                reflection.setColorAt(0,QColor(255,255,255,66));
-                reflection.setColorAt(0.4,QColor(230,245,255,22));
-                reflection.setColorAt(1,QColor(255,255,255,0));
-                p.setBrush(Qt::NoBrush);
-                p.setPen(QPen(QBrush(reflection),.9));
-                p.drawPath(silhouette);
-                p.restore();
+                // Only the cached material and rim are composited during the fade.
+                if (m_popupProgress <= 0. || m_popupProgress >= .999) {
+                    p.save();
+                    p.setClipPath(m_popupOutline, Qt::IntersectClip);
+                    QRadialGradient reflection(m_glassLightPos,180);
+                    reflection.setColorAt(0,QColor(255,255,255,66));
+                    reflection.setColorAt(0.4,QColor(230,245,255,22));
+                    reflection.setColorAt(1,QColor(255,255,255,0));
+                    p.setBrush(Qt::NoBrush);
+                    p.setPen(QPen(QBrush(reflection),.9));
+                    p.drawPath(m_popupOutline);
+                    p.restore();
+                }
                 PopupStyle::paintEdge(p, QRectF(rect()), PopupStyle::Radius);
             } else {
                 // Readable fallback when capture is unavailable (e.g. Wayland).
                 PopupStyle::paintFallback(p, QRectF(rect()), PopupStyle::Radius);
             }
+            p.restore();
         } else {
             p.fillPath(panelPath, m_palette.panelBg);
         }
@@ -2677,8 +2686,8 @@ void StartMenu::drawLeftRail(QPainter &p)
     const qreal innerRadius = 28.0;
 
     QPainterPath railClip;
-    railClip.addRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5),
-                            cornerRadius, cornerRadius);
+    if (m_skin == Skin::EcoLiquid) railClip = m_popupOutline;
+    else railClip.addRoundedRect(QRectF(r).adjusted(.5,.5,-.5,-.5), cornerRadius, cornerRadius);
 
     QPainterPath railPath;
     railPath.moveTo(0.5, cornerRadius);
@@ -3938,6 +3947,9 @@ void StartMenu::showAppContextMenu(const AppEntry &app, const QPoint &globalPos)
         app.pinned
         ? QString::fromUtf8("从已固定取消")
         : QString::fromUtf8("固定到已固定"));
+    QAction *actPinTaskbar = menu.addAction(
+        themedIcon({"ukui-fixed-symbolic", "list-add"}),
+        QString::fromUtf8("固定到任务栏"));
     QAction *actOpen = menu.addAction(themedIcon({"document-open", "system-run", "go-next"}),
                                       QString::fromUtf8("打开"));
     QAction *actOpenDir = menu.addAction(themedIcon({"folder-open", "folder", "inode-directory"}),
@@ -3965,6 +3977,11 @@ void StartMenu::showAppContextMenu(const AppEntry &app, const QPoint &globalPos)
         else
             AppRegistry::pinApp(app.desktopPath);
         rebuildAppList();
+    } else if (chosen == actPinTaskbar) {
+        TaskbarShortcut::pin(app.desktopPath, this, [this] {
+            LiquidDialog::warning(this, QString::fromUtf8("固定到任务栏"),
+                QString::fromUtf8("固定失败，请检查快捷方式及任务栏服务。"));
+        });
     } else if (chosen == actOpen) {
         launchAppEntry(app);
     } else if (chosen == actOpenDir) {

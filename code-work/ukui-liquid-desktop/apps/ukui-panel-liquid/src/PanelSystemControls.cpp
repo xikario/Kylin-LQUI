@@ -8,6 +8,7 @@
 #include <QPixmapCache>
 #include <QtMath>
 #include <QWidget>
+#include <QWindow>
 #include <dlfcn.h>
 namespace {
 using GridSize=QSize (*)(QLayout*);
@@ -133,7 +134,7 @@ void PanelSystemControls::sync(){
 bool PanelSystemControls::eventFilter(QObject *object,QEvent *event){
     // OEM paintEvent unconditionally resets every item to a square. Draw the
     // current native icon ourselves so compact geometry remains stable.
-    if(event->type()==QEvent::Paint&&originals.contains(qobject_cast<QAbstractButton*>(object))&&LquiControl::enabled()){
+    if(event->type()==QEvent::Paint&&originals.contains(qobject_cast<QAbstractButton*>(object))&&qApp->property("liquidSystemControlsEnabled").toBool()){
         auto *button=qobject_cast<QAbstractButton*>(object);QPainter painter(button);painter.setRenderHints(QPainter::Antialiasing|QPainter::SmoothPixmapTransform);
         if(button->isDown()){painter.setPen(Qt::NoPen);painter.setBrush(QColor(155,195,230,40));painter.drawRoundedRect(button->rect().adjusted(1,3,-1,-3),7,7);}
         const int size=qMin(20,qMax(16,button->iconSize().width()));const QPixmap icon=readableIcon(button,qCeil(size*button->devicePixelRatioF()));painter.drawPixmap(QRect((button->width()-size)/2,(button->height()-size)/2,size,size),icon);
@@ -147,20 +148,36 @@ bool PanelSystemControls::eventFilter(QObject *object,QEvent *event){
     // Overflow items keep their OEM geometry and are not in the main-window
     // sync set. Route their primary action too, without compacting that popup.
     if(page.isEmpty()&&widget->inherits("StatusNotifierButton"))page=role(widget);
-    if(!page.isEmpty()&&LquiControl::enabled()){
+    const auto type=event->type();
+    const bool input=type==QEvent::Enter||type==QEvent::FocusIn||type==QEvent::MouseButtonPress||
+        type==QEvent::MouseButtonDblClick||type==QEvent::MouseButtonRelease||type==QEvent::KeyPress||type==QEvent::KeyRelease;
+    if(input && !page.isEmpty() && LquiControl::enabled()){
         auto *button=qobject_cast<QAbstractButton*>(widget);
-        const bool overflow=home&&widget->window()!=home->window();
-        if(!overflow&&(event->type()==QEvent::Enter||event->type()==QEvent::FocusIn)){
-            QWidget *anchor=home?home.data():widget;
-            LquiControl::prepare(page,QRect(anchor->mapToGlobal(QPoint()),anchor->size()));
+        if(!button)return false;
+        QWidget *window=widget->window();
+        const bool overflow=!window->inherits("UKUIPanel") && (window->objectName()=="liquidTrayOverflow" || window->windowType()==Qt::Popup);
+        QWidget *anchor=widget;
+        for(auto *parent=widget;parent;parent=parent->parentWidget()){
+            if(parent->objectName()=="StatusNotifier_outwidget"){anchor=parent;break;}
+            if(parent==window)break;
         }
+        if(overflow){
+            // An overflow popup is a separate window. Anchor to the tray that
+            // opened it, including when it belongs to a secondary panel.
+            for(auto *parent=window->parentWidget();parent;parent=parent->parentWidget()){
+                if(!parent->window()->inherits("UKUIPanel"))continue;
+                if(auto *tray=parent->window()->findChild<QWidget*>("StatusNotifier_outwidget"))anchor=tray;
+                break;
+            }
+            if(anchor==widget && home && home->window()->windowHandle() && window->windowHandle()
+                    && home->window()->windowHandle()->screen()==window->windowHandle()->screen())anchor=home;
+        }
+        const QRect area(anchor->mapToGlobal(QPoint()),anchor->size());
+        if(!overflow && (type==QEvent::Enter||type==QEvent::FocusIn))LquiControl::prepare(page,area);
         const auto activate=[&]{
             const auto revision=++activationRevision;
-            QWidget *anchor=home?home.data():widget;const QRect area(anchor->mapToGlobal(QPoint()),anchor->size());
             if(overflow){
-                // Do not capture tray icons into the control center's glass.
-                // Let the compositor remove the overflow before sampling.
-                widget->window()->hide();
+                window->hide();
                 QTimer::singleShot(140,this,[this,revision,page,area]{if(revision==activationRevision)LquiControl::open(page,area);});return true;
             }
             return LquiControl::open(page,area);
@@ -180,9 +197,7 @@ bool PanelSystemControls::eventFilter(QObject *object,QEvent *event){
             if(key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter||key->key()==Qt::Key_Space){if(event->type()==QEvent::KeyRelease&&!key->isAutoRepeat())activate();event->accept();return true;}
         }
     }
-    if(widget->inherits("StatusNotifierButton")&&event->type()==QEvent::Paint&&page.isEmpty()&&!role(widget).isEmpty())schedule();
     const bool related=widget==home||widget==cluster||widget->objectName()=="aiStationOrb"||widget->objectName()=="ukui-panel_plugin_QFrame_calendar"||widget->inherits("StatusNotifierButton")||widget->inherits("UKUIPanel")||widget->objectName().startsWith("StatusNotifier_");
     if(related&&(event->type()==QEvent::Move||event->type()==QEvent::Hide||event->type()==QEvent::Resize||event->type()==QEvent::LayoutRequest||event->type()==QEvent::Show||event->type()==QEvent::ChildPolished))schedule();
-    if(widget->objectName()=="BackgroundWidget"&&event->type()==QEvent::Paint&&LquiControl::enabled())sync();
     return false;
 }

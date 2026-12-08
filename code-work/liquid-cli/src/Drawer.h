@@ -9,6 +9,7 @@
 #include "Conversation.h"
 #include "AgentClient.h"
 class QLabel;
+class QBoxLayout;
 class QPushButton;
 class QVBoxLayout;
 class QDialog;
@@ -42,10 +43,11 @@ public:
     void processCapture(const QImage &image,const QString &action);
     void clearConversation();
     bool startNewConversation();
-    void prepareResident();
     QWidget *settingsBridgeRoot();
 public slots:
+    Q_SCRIPTABLE void PetChatAt(const QString &character,int x,int y,int width,int height);
     Q_SCRIPTABLE void Show();
+    Q_SCRIPTABLE void ShowAt(int x,int y,int width,int height);
     Q_SCRIPTABLE void Hide();
     Q_SCRIPTABLE void Toggle();
     Q_SCRIPTABLE void ToggleAt(int x,int y,int width,int height);
@@ -53,8 +55,13 @@ public slots:
     Q_SCRIPTABLE void Preferences();
     Q_SCRIPTABLE void PreferencesAt(int x,int y,int width,int height);
     Q_SCRIPTABLE bool ImportDropAt(const QString &manifest,int x,int y,int width,int height);
+    // A quick action chosen at the orb after a drop: send it with a matching prompt.
+    Q_SCRIPTABLE bool ImportDropActionAt(const QString &manifest,const QString &action,int x,int y,int width,int height);
+    Q_SCRIPTABLE QVariantMap PdfSnapshot(const QString &uri) const;
+    Q_SCRIPTABLE QString PdfAsk(const QString &uri,const QString &question,const QString &context);
     Q_SCRIPTABLE void Reload();
     Q_SCRIPTABLE QString State() const;
+    Q_SCRIPTABLE QString PreviewGeometry(int width,int height,int anchorX,int anchorY,int anchorWidth,int anchorHeight) const;
     Q_SCRIPTABLE void Quit();
 protected:
     void paintEvent(QPaintEvent *) override;
@@ -63,14 +70,25 @@ protected:
     void closeEvent(QCloseEvent *) override;
     void keyPressEvent(QKeyEvent *) override;
     bool eventFilter(QObject *,QEvent *) override;
+signals:
+    Q_SCRIPTABLE void PdfChanged();
 private:
+    void notifyPdf();
+    bool pdfUpdateQueued=false;
+    QString chatCharacter,turnCharacter;
+    void setChatCharacter(const QString &id);
+    void revealChatAt(const QString &character,const QRect &anchor);
+    void reactPet(const QString &phase,const QString &text={});
     friend class Edge;
+    friend class CliTest;
     void buildInterface();
     void connectClient();
-    void sendMessage(const QString &,const QStringList &,bool clearComposer);
-    void reveal(bool activate);
+    void sendMessage(const QString &,const QStringList &,bool clearComposer,const QString &character={},const QString &pdfContext={});
+    void reveal(bool activate,const QRect &anchor={});
+    QRect openingAnchor(const QRect &supplied) const;
     void animate(bool show);
-    void place(qreal value);
+    void positionDrawer();
+    void setProgress(qreal value);
     void positionEdge();
     void syncPanelEntry();
     void captureBackdrop();
@@ -89,28 +107,33 @@ private:
     void loadDraft();
     Settings effectiveSettings() const;
     void updateReplyMode();
+    void syncFolderCli();
+    QLabel *folderCliLabel=nullptr;
+    QTimer folderCliRetry;
     Settings settings;
     Conversation history;
     AgentClient *backend=nullptr;
     Edge *edge=nullptr;
     ChatView *view=nullptr;
     Composer *input=nullptr;
+    QBoxLayout *identityLayout=nullptr;
+    QLabel *petPortrait=nullptr;
+    QPushButton *petTools=nullptr;
     QLabel *statusLabel=nullptr,*contextLabel=nullptr,*replyModeLabel=nullptr;
     QPushButton *pin=nullptr,*contextButton=nullptr,*quickReplyButton=nullptr,*newConversationButton=nullptr;
     QWidget *replyModeRow=nullptr;
     QVBoxLayout *notices=nullptr;
     QPointer<QWidget> compactNotice;
     QTimer hideTimer;
-    // Keeps the hidden drawer's glass matched to the orb, so opening never
-    // has to build it synchronously (290-420 ms on the FTG340).
-    QTimer warmTimer;int warmAttempts=0;bool warmedOnce=false,gpuWarmed=false;
     QVariantAnimation motion;
     QPointer<QDialog> preferences;
-    QImage material,previousMaterial,lastCapture;
+    QImage material,previousMaterial,lastCapture,paperSurface;
     QVariantAnimation fadeAnimation;qreal fade=1;
     QByteArray lastSignature;QSize materialSize;quint64 openSerial=0;
     std::unique_ptr<NextKdeGlassView> launcherMaterial;
+    QRect placementFor(const QSize &requested,const QRect &anchor) const;
     QRect panelAnchor;
+    int popupEdge=3;
     bool panelHosted=false,lightSurface=false;
     int answerIndex=-1,builds=0;
     qint64 compactDismissedAt=0;

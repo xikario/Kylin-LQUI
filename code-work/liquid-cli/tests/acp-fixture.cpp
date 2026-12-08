@@ -1,4 +1,4 @@
-// Offline peer for the two official ACP surfaces. Qwen uses loadSession and
+// Offline peer for ACP CLI invocations. Qwen uses loadSession and
 // modes; DSH uses session/resume, grouped model choices and no modes/commands.
 #include <QCoreApplication>
 #include <QDir>
@@ -75,6 +75,16 @@ void handle(const QJsonObject &m) {
         if(text.contains("APPROVE"))events<<QJsonObject{{"approval",true}};
         events<<QJsonObject{{"sessionUpdate","tool_call_update"},{"toolCallId","x1"},{"status","completed"}};
         for(const auto &part:QStringList{"收到：",text,QString(" · 图片 %1 张").arg(images)})events<<QJsonObject{{"sessionUpdate","agent_message_chunk"},{"content",QJsonObject{{"type","text"},{"text",part}}}};
+        if (text.startsWith("NOTICE_TEST\n")) {
+            const QString raw = text.section('\n', 1);
+            auto notice = QJsonObject{{"sessionUpdate", "agent_message_chunk"},
+                                      {"content", QJsonObject{{"type", "text"}, {"text", raw}}}};
+            events << notice; // Same words sent by the model itself.
+            notice["_meta"] = QJsonObject{{"claudeCode", QJsonObject{{"kind","informational"},{"level","warning"}}}};
+            events << notice << notice;
+            notice["content"] = QJsonObject{{"type","text"},{"text","Another warning"}};
+            events << notice;
+        }
         if(text.contains("SLOW"))for(int i=0;i<50;++i)events<<QJsonObject{{"sessionUpdate","agent_message_chunk"},{"content",QJsonObject{{"type","text"},{"text","…"}}}};
         events<<QJsonObject{{"sessionUpdate","usage_update"},{"used",1200},{"size",400000}};
         pump.start(text.contains("SLOW")?100:10);return;
@@ -83,8 +93,9 @@ void handle(const QJsonObject &m) {
 }
 }
 int main(int argc,char **argv) {
-    QCoreApplication app(argc,argv);if(argc<3)return 2;record=QString::fromLocal8Bit(argv[1]);deepseek=QString(argv[2])=="--profile";
-    if(deepseek?(argc!=4||QString(argv[3])!="acp"):QString(argv[2])!="--acp")return 2;
+    QCoreApplication app(argc,argv);if(argc<2)return 2;record=QString::fromLocal8Bit(argv[1]);
+    const bool claude=argc==2;deepseek=claude||QString(argv[2])=="--profile";
+    if(!claude && (deepseek ? (argc!=4||QString(argv[3])!="acp") : (argc!=3||(QString(argv[2])!="--acp"&&QString(argv[2])!="acp"))))return 2;
     QFile f(record);if(f.open(QIODevice::WriteOnly))f.write(QJsonDocument(QJsonObject{{"cwd",QDir::currentPath()},{"deepseek",deepseek},{"arguments",QJsonArray::fromStringList(app.arguments().mid(2))}}).toJson());f.close();
     QObject::connect(&pump,&QTimer::timeout,&app,step);QByteArray buffer;auto *notifier=new QSocketNotifier(0,QSocketNotifier::Read,&app);
     QObject::connect(notifier,&QSocketNotifier::activated,&app,[&](int){char bytes[8192];const auto n=read(0,bytes,sizeof(bytes));if(n<=0){app.quit();return;}buffer.append(bytes,int(n));int nl;

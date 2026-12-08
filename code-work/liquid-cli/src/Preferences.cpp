@@ -1,4 +1,14 @@
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QStandardPaths>
+#include <QProcessEnvironment>
+#include <QProcess>
+#include <QRegularExpression>
 #include "Drawer.h"
+#include "DshCredentials.h"
+#include "CommandCodeEndpoint.h"
+#include "AcpClient.h"
+#include "PetEntry.h"
 #include "CodexOptions.h"
 #include "SettingsBridge.h"
 #include "ResidentStartup.h"
@@ -53,7 +63,7 @@ void Drawer::Preferences() {
     dialog->setFont(font());
     dialog->setObjectName("cliPreferences");
     dialog->setProperty("lquiDiscardOnLeave",true);
-    dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->setWindowTitle("AI小站设置");dialog->setWindowIcon(QIcon(":/icons/app.svg"));
+    dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->setWindowTitle("AI小站设置");dialog->setWindowIcon(qApp->windowIcon());
     const auto available=screen->availableGeometry();dialog->resize(qMin(540,available.width()-30),qMin(720,available.height()-40));
     const auto colors=UiColors::forSurface(lightSurface);dialog->setPalette(colors.palette(dialog->palette()));
     dialog->setStyleSheet(QString(
@@ -92,8 +102,41 @@ void Drawer::Preferences() {
         auto *w=new QComboBox(fields);w->setObjectName(name);for(const auto &i:items)w->addItem(i.first,i.second);
         w->setCurrentIndex(qMax(0,w->findData(current)));form->addRow(label,w);return w;
     };
+    QSettings entry(PetEntry::path(),QSettings::IniFormat);
+    auto *entryMode=choice("入口模式","settingCornerEntry",{{"AI 小站","station"},{"AI 宠物","pet"}},entry.value("entry/mode","station").toString());
+    auto *character=choice("宠物形象","settingPetCharacter",PetEntry::characters(),entry.value("entry/character","claude").toString());
+    auto *idleMotion=new QCheckBox(fields);
+    idleMotion->setObjectName("settingTaskbarPetIdleMotion");
+    idleMotion->setChecked(entry.value(PetEntry::idleMotionKey,false).toBool());
+    form->addRow("右侧宠物空闲动画",idleMotion);
+    character->setEnabled(entryMode->currentData()=="pet");
+    idleMotion->setEnabled(character->isEnabled());
+    connect(idleMotion,&QCheckBox::toggled,dialog,[](bool on){
+        QSettings saved(PetEntry::path(),QSettings::IniFormat);
+        saved.setValue(PetEntry::idleMotionKey,on);saved.sync();
+    });
+    const auto saveEntry=[this,entryMode,character,idleMotion] {
+        const bool pet=entryMode->currentData()=="pet";
+        character->setEnabled(pet);
+        idleMotion->setEnabled(pet);
+        QSettings saved(PetEntry::path(),QSettings::IniFormat);
+        saved.setValue("entry/mode",entryMode->currentData());saved.setValue("entry/character",character->currentData());saved.sync();
+        if(opened||!chatCharacter.isEmpty())setChatCharacter(PetEntry::activeCharacter(saved));
+    };
+    connect(entryMode,QOverload<int>::of(&QComboBox::activated),dialog,saveEntry);
+    connect(character,QOverload<int>::of(&QComboBox::activated),dialog,saveEntry);
     auto draft=std::make_shared<Settings>(settings);
-    auto *backendChoice=choice("AI 后台","settingBackend",{{"Codex","codex"},{"千问 Qwen Code","qwen"},{"DeepSeek Harness","deepseek"}},settings.backend);
+    auto *backendChoice=choice("AI 后台","settingBackend",{{"Codex","codex"},{"Claude Code","claude"},{"DeepSeek Harness","deepseek"},{"Command Code","commandcode-cli"}},settings.backend);
+    // What the selected backend can do, and whether its program is installed.
+    auto *capability=new QLabel(fields);capability->setObjectName("backendCapability");capability->setWordWrap(true);capability->setTextFormat(Qt::PlainText);
+    form->addRow(QString(),capability);
+    auto *harnessRow=new QWidget(fields);auto *harnessButtons=new QHBoxLayout(harnessRow);harnessButtons->setContentsMargins(0,0,0,0);
+    auto *dshCredentials=new QPushButton("配置阿里云 API Key…",harnessRow);dshCredentials->setObjectName("configureDshAliKey");
+    auto *officialCredentials=new QPushButton("配置 DeepSeek 官方 API…",harnessRow);officialCredentials->setObjectName("configureDshOfficialKey");
+    harnessButtons->addWidget(dshCredentials);harnessButtons->addWidget(officialCredentials);harnessButtons->addStretch();
+    form->addRow("模型服务",harnessRow);
+    auto *cmdEndpoint=new QPushButton("配置 API 地址与模型…",fields);
+    cmdEndpoint->setObjectName("configureCommandCodeEndpoint");form->addRow("模型服务",cmdEndpoint);
     auto *replyDefault=choice("默认问答模式","settingDefaultReplyMode",{{"普通思考","normal"},{"快问快答","quick"}},settings.defaultReplyMode);
     replyDefault->setAccessibleName("默认问答模式");
     auto *replyHelp=new QLabel("默认模式下次启动生效。普通思考与快问快答分别保存模型配置和聊天上下文。",fields);
@@ -203,6 +246,13 @@ void Drawer::Preferences() {
     });
     connect(quickEffort,&QSlider::valueChanged,dialog,[=]{saveQuick();});
     connect(quickFast,&QCheckBox::toggled,dialog,[=]{saveQuick();});
+    const auto modelLabel=[=](const QString &id){
+        if(draft->backend=="deepseek"){
+            const auto pair=QJsonDocument::fromJson(id.toUtf8()).array();
+            if(pair.size()==2&&pair.at(1).isString())return pair.at(1).toString();
+        }
+        return id;
+    };
     const auto followText=[=]{return draft->backend=="codex"?QString("跟随 Codex 配置"):QString("跟随会话配置");};
     auto updateEfforts=[=](const QString &wanted){
         QString selected=model->currentData().toString();const bool follow=selected.isEmpty();if(follow)selected=catalog->model;
@@ -278,6 +328,8 @@ void Drawer::Preferences() {
         if(auto *caption=qobject_cast<QLabel*>(form->labelForField(modelRow)))caption->setText(codex?"普通思考模型":"模型版本");
         if(auto *caption=qobject_cast<QLabel*>(form->labelForField(effort->parentWidget())))caption->setText(codex?"普通思考强度":"思考强度");
         sessionMode->setVisible(!codex);form->labelForField(sessionMode)->setVisible(!codex);
+        cmdEndpoint->setVisible(draft->backend=="commandcode-cli");form->labelForField(cmdEndpoint)->setVisible(draft->backend=="commandcode-cli");
+        harnessRow->setVisible(draft->backend=="deepseek");form->labelForField(harnessRow)->setVisible(draft->backend=="deepseek");
         {const QSignalBlocker block(sessionMode);sessionMode->clear();sessionMode->addItem("跟随会话配置",QString());if(!draft->sessionMode.isEmpty())sessionMode->addItem(draft->sessionMode,draft->sessionMode);sessionMode->setCurrentIndex(qMax(0,sessionMode->findData(draft->sessionMode)));}
         updateEfforts(draft->reasoningEffort);
         updateQuickOptions(draft->quickReasoningEffort);
@@ -298,9 +350,9 @@ void Drawer::Preferences() {
         });
         connect(current,&AgentClient::modelsReady,dialog,[=](const QJsonArray &models,const QString &defaultModel,const QString &strength){
             if(*probe!=current)return;catalog->models=models;catalog->model=defaultModel;catalog->effort=strength;
-            {const QSignalBlocker block(model);model->clear();model->addItem(followText()+(defaultModel.isEmpty()?QString():" · "+defaultModel),QString());
+            {const QSignalBlocker block(model);model->clear();model->addItem(followText()+(defaultModel.isEmpty()?QString():" · "+modelLabel(defaultModel)),QString());
                 for(const auto &v:models){const auto m=v.toObject();const QString id=m.value("model").toString();if(id.isEmpty()||m.value("hidden").toBool())continue;model->addItem(m.value("displayName").toString(id),id);model->setItemData(model->count()-1,id,Qt::ToolTipRole);}
-                if(!draft->model.isEmpty()&&model->findData(draft->model)<0)model->addItem(draft->model+"（当前配置）",draft->model);
+                if(!draft->model.isEmpty()&&model->findData(draft->model)<0)model->addItem(modelLabel(draft->model)+"（当前配置）",draft->model);
                 model->setCurrentIndex(qMax(0,model->findData(draft->model)));}
             updateEfforts(draft->reasoningEffort);catalog->ready=true;model->setEnabled(true);refresh->setEnabled(true);
             if(draft->backend=="codex"){
@@ -314,10 +366,69 @@ void Drawer::Preferences() {
         connect(current,&AgentClient::modelsFailed,dialog,[=](const QString &error){if(*probe!=current)return;modelStatus->setText("读取失败："+error.left(220));refresh->setEnabled(true);model->setEnabled(true);});
         current->discoverModels();
     });
+    auto loginCheck=std::make_shared<int>(0);
+    const auto updateCapability=[=]{
+        const QString id=draft->backend;
+        // First word of the command line, as the desktop session would resolve it.
+        QString program=command->text().trimmed();
+        if(program.startsWith('"')||program.startsWith('\''))program=program.mid(1).section(program.at(0),0,0);else program=program.section(QRegularExpression("\\s+"),0,0);
+        QStringList dirs=qEnvironmentVariable("PATH").split(':',QString::SkipEmptyParts);dirs.prepend(QDir::homePath()+"/.local/bin");
+        const QString found=program.contains('/')?(QFileInfo(program).isExecutable()?program:QString()):QStandardPaths::findExecutable(program,dirs);
+        const QString name=Settings::backendName(id);
+        const QString install=id=="codex"?QString("npm i -g @openai/codex"):id=="claude"?QString("安装 Claude Code 和 @agentclientprotocol/claude-agent-acp"):id=="qwen"?QString("npm i -g @qwen-code/qwen-code"):id=="commandcode-cli"?QString("npm i -g command-code（需要 Node 22 以上）"):QString("按 DeepSeek Harness 的说明安装 dsh");
+        QString text="需要在本机安装 "+name+" 命令行。可读写本机文件、运行命令："+(id=="codex"?QString("受“执行权限”设置控制。"):QString("每次操作前在小站里请你确认。"));
+        if(found.isEmpty())text+="\n未找到命令 "+(program.isEmpty()?Settings::defaultCommand(id):program)+"，当前不可用。安装方法："+install+"。";
+        else text+="\n已找到："+found;
+        if (id == "claude") {
+            text = "Claude Code 使用本机 CLI 的模型与凭据，工具请求按所选会话模式处理。";
+            text += found.isEmpty() ? "\n找不到适配器启动命令。" + install : "\n适配器启动命令：" + found;
+        }
+        if(id=="commandcode-cli"&&!found.isEmpty())text+="\n首次使用请在终端运行 cmd login 登录（小站不代为登录）。";
+        capability->setText(text);
+        if(id!="commandcode-cli"||found.isEmpty())return;
+        // Login state is only known to the CLI itself; ask it without blocking.
+        const int ticket=++*loginCheck;auto *status=new QProcess(capability);
+        connect(status,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),capability,[=]{
+            status->deleteLater();if(ticket!=*loginCheck||draft->backend!="commandcode-cli")return;
+            const QString out=QString::fromUtf8(status->readAllStandardOutput()+status->readAllStandardError());
+            if(out.contains("Not authenticated",Qt::CaseInsensitive))capability->setText(capability->text().replace("首次使用请在终端运行 cmd login 登录（小站不代为登录）。","尚未登录：请在终端运行 cmd login 登录后再使用（小站不代为登录）。"));
+            else if(out.contains("Authenticated",Qt::CaseInsensitive)||out.contains("Logged in",Qt::CaseInsensitive))capability->setText(capability->text().replace("首次使用请在终端运行 cmd login 登录（小站不代为登录）。","已登录 Command Code。"));
+        });
+        QTimer::singleShot(6000,status,[status]{if(status->state()!=QProcess::NotRunning)status->kill();});
+        auto env=QProcessEnvironment::systemEnvironment();env.insert("PATH",QDir::homePath()+"/.local/bin:"+env.value("PATH"));env.insert("NO_COLOR","1");
+        status->setProcessEnvironment(env);status->start(found,{"status"});
+    };
+    connect(command,&QLineEdit::editingFinished,dialog,[=]{updateCapability();});
     connect(backendChoice,QOverload<int>::of(&QComboBox::activated),dialog,[=]{
-        collectSelection();draft->selectBackend(backendChoice->currentData().toString());resetBackend();refresh->click();
+        collectSelection();draft->selectBackend(backendChoice->currentData().toString());resetBackend();updateCapability();refresh->click();
     });
-    resetBackend();
+    auto saveProviderModel=[=](const QString &id,const QString &selected){
+        if(selected.isEmpty())return false;
+        auto next=settings;
+        if(next.backend==id)next.model=selected;
+        else {
+            auto profile=next.backendProfiles.value(id).toObject();
+            profile["model"]=selected;next.backendProfiles[id]=profile;
+        }
+        QString error;if(!next.save(&error))return false;
+        applySettings(next);draft->model=selected;
+        if(settings.backend==id)
+            if(auto *acp=qobject_cast<AcpClient*>(backend))acp->providerSettingsChanged();
+        if(auto *lookup=probe->data()){lookup->disconnect(dialog);lookup->stop();lookup->deleteLater();*probe=nullptr;}
+        refresh->setEnabled(true);
+        if(model->findData(selected)<0)model->addItem(modelLabel(selected),selected);
+        model->setCurrentIndex(model->findData(selected));refresh->click();
+        return true;
+    };
+    auto configureHarness=[=](DshService service){
+        showDshCredentials(dialog,service,[=](const QString &selected){return saveProviderModel("deepseek",selected);});
+    };
+    connect(dshCredentials,&QPushButton::clicked,dialog,[=]{configureHarness(DshService::Aliyun);});
+    connect(officialCredentials,&QPushButton::clicked,dialog,[=]{configureHarness(DshService::Official);});
+    connect(cmdEndpoint,&QPushButton::clicked,dialog,[=]{
+        showCommandCodeEndpoint(dialog,draft->model,[=](const QString &chosen){return saveProviderModel("commandcode-cli",chosen);});
+    });
+    resetBackend();updateCapability();
     auto *restoreDefaults=new QPushButton("恢复外观与日常设置默认值",dialog);restoreDefaults->setObjectName("restoreAppearanceDefaults");layout->addWidget(restoreDefaults,0,Qt::AlignLeft);
     connect(restoreDefaults,&QPushButton::clicked,dialog,[=]{
         const Settings defaults;
@@ -340,15 +451,31 @@ void Drawer::Preferences() {
         clearConversation();note->setText("已清空。下一条消息会开始新的对话。");
     });
     auto *buttons=new QDialogButtonBox(QDialogButtonBox::Apply|QDialogButtonBox::Close,dialog);buttons->button(QDialogButtonBox::Apply)->setText("应用");buttons->button(QDialogButtonBox::Close)->setText("关闭");layout->addWidget(buttons);
+    auto *applyBackend=buttons->button(QDialogButtonBox::Apply);
+    applyBackend->setObjectName("applyBackendSettings");
+    applyBackend->setText("应用连接设置");
+    dialog->setProperty("settingsCommit","applyBackendSettings");
+    const auto updatePending=[=]{
+        const bool pending=backendChoice->currentData().toString()!=settings.backend ||
+            command->text()!=settings.command || directory->text()!=settings.directory ||
+            permissions->currentData().toString()!=settings.permissions;
+        dialog->setProperty("settingsDirty",pending);
+        dialog->setProperty("settingsIssue",QString());
+    };
+    connect(backendChoice,QOverload<int>::of(&QComboBox::currentIndexChanged),dialog,updatePending);
+    connect(permissions,QOverload<int>::of(&QComboBox::currentIndexChanged),dialog,updatePending);
+    connect(command,&QLineEdit::textChanged,dialog,updatePending);
+    connect(directory,&QLineEdit::textChanged,dialog,updatePending);
+    const auto applyError=[=](const QString &text){note->setText(text);dialog->setProperty("settingsIssue",text);};
     connect(buttons->button(QDialogButtonBox::Apply),&QPushButton::clicked,dialog,[=]{
-        if(!QDir(directory->text()).exists()||command->text().trimmed().isEmpty()){note->setText("请填写存在的目录和有效的 CLI 命令。");return;}
-        if(draft->backend!=settings.backend&&backend->busy()){note->setText("请先停止当前回复再切换后台。");return;}
+        if(!QDir(directory->text()).exists()||command->text().trimmed().isEmpty()){applyError("请填写存在的目录和有效的 CLI 命令。");return;}
+        if(draft->backend!=settings.backend&&backend->busy()){applyError("请先停止当前回复再切换后台。");return;}
         collectSelection();auto next=*draft;next.width=width->value();next.height=height->value();next.residentOnLogin=resident->isChecked();next.hideDelay=delay->value();next.fontSize=font->value();
         next.translationLanguage=translation->text();next.directory=directory->text();next.command=command->text();next.permissions=permissions->currentData().toString();next.contextLimitK=limit->value();next.idleStopMinutes=idle->value();next.defaultReplyMode=replyDefault->currentData().toString();next.normalize();
-        if(backend->busy()&&(next.backend!=settings.backend||next.command!=settings.command||next.directory!=settings.directory||next.permissions!=settings.permissions)){note->setText("请先停止当前回复，再更改后台、命令、目录或权限。");return;}
-        QString error;if(!ResidentStartup::save(resident->isChecked(),&error)){note->setText("启动项保存失败："+error);return;}if(!next.save(&error)){note->setText("保存失败："+error);return;}
+        if(backend->busy()&&(next.backend!=settings.backend||next.command!=settings.command||next.directory!=settings.directory||next.permissions!=settings.permissions)){applyError("请先停止当前回复，再更改后台、命令、目录或权限。");return;}
+        QString error;if(!ResidentStartup::save(resident->isChecked(),&error)){applyError("启动项保存失败："+error);return;}if(!next.save(&error)){applyError("保存失败："+error);return;}
         previewTimer->stop();saveTimer->stop();*immediateDirty=false;*savedResident=resident->isChecked();*appliedTranslation=next.translationLanguage;
-        applySettings(next);updateModelStatus();note->setText("已应用并保存。");
+        applySettings(next);updateModelStatus();updatePending();note->setText("连接设置已应用。");
     });
     connect(buttons->button(QDialogButtonBox::Close),&QPushButton::clicked,dialog,&QDialog::close);
     for(auto *surface:QList<QWidget*>{fields,scroll->viewport()}) {
@@ -388,11 +515,12 @@ void Drawer::Preferences() {
     describe(refresh,"刷新模型","读取 CLI 模型和可用强度；ACP 会创建临时会话，不发送消息。");
     describe(clear,"开始新对话","清空聊天记录和附图；操作前会再次确认。");
     describe(restoreDefaults,"恢复默认","恢复 AI 小站外观与日常选项的程序默认值，并立即保存。保留账号配置、后台、命令、工作目录、权限、模型选择和全部聊天记录。");
-    describe(buttons->button(QDialogButtonBox::Apply),"应用","保存并应用窗口、外观和会话设置。");
+    describe(applyBackend,"应用连接设置","应用所选后台、CLI 命令、工作目录与执行权限。窗口宽高和字号即时保存。");
     describe(buttons->button(QDialogButtonBox::Close),"关闭","关闭设置，保留已应用的选项。");
     for(const auto &item:QList<QPair<QString,QString>>{{"liquidDialogClose","关闭设置"},{"liquidDialogMinimize","最小化设置"},{"liquidDialogTitle","拖动标题栏可移动设置窗。"}})
         if(auto *widget=dialog->findChild<QWidget*>(item.first))describe(widget,"",item.second);
     new SettingsHelp(dialog);
+    updatePending();
     dialog->setGeometry(preferencesGeometry(dialog->size()));applyStationWindowIdentity(dialog);if(!LquiSettings::buildingForm()){dialog->show();dialog->raise();dialog->activateWindow();}QTimer::singleShot(0,refresh,&QPushButton::click);
 }
 

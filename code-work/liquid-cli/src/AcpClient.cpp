@@ -1,4 +1,5 @@
 #include "AcpClient.h"
+#include "ClaudeBillingNotice.h"
 #include "AsyncProcessStop.h"
 #include <QCoreApplication>
 #include <QDir>
@@ -37,6 +38,7 @@ void AcpClient::setIdleTimeout(int ms){idle.setInterval(ms);if(ms<=0)idle.stop()
 void AcpClient::armIdle(){if(phase==Ready&&!busy()&&permissions.isEmpty()&&idle.interval()>0)idle.start();}
 void AcpClient::send(const QString &text,const QStringList &images) {
     if(busy()||discoveryOnly)return;
+    if(renewBeforeSend){stop();renewBeforeSend=false;}
     idle.stop();cancelled=false;queued=true;queuedText=text;queuedImages=images;
     if(phase==Stopped)launch();else runQueued();
 }
@@ -63,6 +65,10 @@ void AcpClient::launch() {
             if(getsockopt(int(connection->socketDescriptor()),SOL_SOCKET,SO_PEERCRED,&peer,&n)||peer.uid!=getuid()||peer.pid!=guardPid){connection->deleteLater();continue;}
             guard=connection;connection->setParent(this);server->close();process=new QProcess(this);
             auto env=QProcessEnvironment::systemEnvironment();env.insert("PATH",QDir::homePath()+"/.local/bin:"+env.value("PATH"));env.insert("NO_COLOR","1");
+            if (settings.backend == "claude" && !env.contains("CLAUDE_CODE_EXECUTABLE")) {
+                const auto cli = QStandardPaths::findExecutable("claude", env.value("PATH").split(':', QString::SkipEmptyParts));
+                if (!cli.isEmpty()) env.insert("CLAUDE_CODE_EXECUTABLE", cli);
+            }
             process->setProcessEnvironment(env);
             connect(process,&QProcess::readyReadStandardOutput,this,&AcpClient::readLines);
             connect(process,&QProcess::readyReadStandardError,this,[this]{
@@ -71,7 +77,10 @@ void AcpClient::launch() {
             });
             connect(process,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,[this]{processGone(settings.cliName+" 已退出；请检查 CLI 安装和登录配置");});
             connect(process,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){if(e==QProcess::FailedToStart)processGone("无法启动 "+settings.cliName);});
-            const QString suffix=settings.backend=="qwen"?" --acp":" --profile acp";
+            QString suffix;
+            if (settings.backend == "deepseek") suffix = " --profile acp";
+            else if (settings.backend == "qwen") suffix = " --acp";
+            else if (settings.backend == "commandcode-cli") suffix = " acp";
             process->start(helper,{"--run",unit,hex(settings.directory),hex("exec "+settings.command+suffix)});
             phase=Initializing;initialize();
         }
@@ -92,8 +101,10 @@ void AcpClient::initialize() {
 }
 QString AcpClient::failure(const QJsonObject &error) const {
     QString text=error.value("message").toString("CLI 返回错误");
+    if (settings.backend == "deepseek" && text.contains("AccessDenied.Unpurchased"))
+        return QStringLiteral("模型服务商拒绝了请求（403 AccessDenied.Unpurchased）。请检查当前账号的套餐和所选模型的调用权限。");
     if(error.value("code").toInt()==-32000||text.contains("auth",Qt::CaseInsensitive)||text.contains("API key",Qt::CaseInsensitive))
-        text+=settings.backend=="qwen"?"；请先在终端运行 qwen 完成登录或配置模型提供商":"；请先配置 DeepSeek Harness 的模型提供商和凭据";
+        text+=settings.backend=="claude"?"；请检查所选 Claude Code 配置的登录状态或服务商凭据":settings.backend=="qwen"?"；请先在终端运行 qwen 完成登录或配置模型提供商":settings.backend=="commandcode-cli"?"；请先在终端运行 cmd login 登录 Command Code":"；请先配置 DeepSeek Harness 的模型提供商和凭据";
     return text.left(700);
 }
 void AcpClient::openSession() {
@@ -200,6 +211,7 @@ void AcpClient::emitCatalog() {
 }
 void AcpClient::runQueued() {
     if(phase!=Ready||!queued||promptActive)return;
+    billingNoticeReceived=false;
     queued=false;promptActive=true;cancelled=false;++turnEpoch;output.clear();separateOutput=false;toolKinds.clear();finishedTools.clear();commands=edits=searches=tools=0;clock.start();
     emit status(compactActive?"正在压缩上下文…":"输入中…");
     configureSession(settings,[this](const QString &error){
@@ -261,8 +273,15 @@ void AcpClient::notification(const QString &method,const QJsonObject &params) {
     if(type=="usage_update"){emit contextUsage(qint64(update.value("used").toDouble()),qint64(update.value("size").toDouble()));return;}
     if(type=="agent_message_chunk"&&!compactActive) {
         const auto content=update.value("content").toObject();if(content.value("type")!="text")return;
+        const auto chunk = content.value("text").toString();
+        const auto source = update.value("_meta").toObject().value("claudeCode").toObject();
+        if (settings.backend == "claude" && source.value("kind") == "informational"
+            && source.value("level") == "warning" && ClaudeBillingNotice::footerStart(chunk) == 0) {
+            billingNoticeReceived = true;
+            return;
+        }
         if(separateOutput&&!output.isEmpty()&&!output.endsWith('\n'))output+="\n\n";separateOutput=false;
-        output+=content.value("text").toString();emit answer(output);return;
+        output+=chunk;emit answer(output);return;
     }
     if(type=="agent_thought_chunk"){separateOutput=true;return;}
     if(type=="tool_call"||type=="tool_call_update") {
@@ -313,7 +332,9 @@ void AcpClient::interrupt() {
 QString AcpClient::summary() const {
     QStringList parts;if(commands)parts<<QString("运行 %1 条命令").arg(commands);if(edits)parts<<QString("修改 %1 个文件").arg(edits);
     if(searches)parts<<QString("搜索 %1 次").arg(searches);if(tools)parts<<QString("调用 %1 次工具").arg(tools);
-    if(clock.isValid()&&clock.elapsed()>=3000)parts<<QString("用时 %1 秒").arg(clock.elapsed()/1000);return parts.join(" · ");
+    if(clock.isValid()&&clock.elapsed()>=3000)parts<<QString("用时 %1 秒").arg(clock.elapsed()/1000);
+    if (billingNoticeReceived) parts << ClaudeBillingNotice::footnote;
+    return parts.join(" · ");
 }
 void AcpClient::finishTurn(const QString &state,const QString &error) {
     if(!promptActive)return;promptActive=false;cancelPermissions();

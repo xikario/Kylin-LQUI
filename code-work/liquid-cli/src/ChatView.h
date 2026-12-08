@@ -12,7 +12,7 @@ class ChatView:public QScrollArea {
 public:
     explicit ChatView(QWidget *parent=nullptr);
     void setTextPoint(int point);
-    void setColors(bool light);
+    void setColors(bool light,const QString &character={});
     void reset(const QVector<ChatMessage> &messages);
     void append(const ChatMessage &message);
     void updateLast(const ChatMessage &message);
@@ -21,6 +21,8 @@ public:
     int rowCount() const;
     void followBottom();
 protected:
+    void showEvent(QShowEvent *) override;
+    void hideEvent(QHideEvent *) override;
     void resizeEvent(QResizeEvent *event) override;
 private:
     QWidget *buildRow(const ChatMessage &message);
@@ -35,8 +37,9 @@ private:
     QLabel *dots=nullptr;
     QPushButton *earlier=nullptr;
     QTimer dotTimer,lastTimer;
-    ChatMessage pendingLast;
+    bool lastDirty=false;
     bool follow=true;
     int point=11;
     bool lightSurface=false;
+    QString petId;
 };

@@ -1,4 +1,5 @@
 #include "Conversation.h"
+#include "ClaudeBillingNotice.h"
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -12,8 +13,9 @@
 #include <QHash>
 
 Conversation::Conversation(QString folder):base(folder.isEmpty()?QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)+"/liquid-cli":std::move(folder)),root(base){}
-void Conversation::useBackend(const QString &id,bool quickReply) {
-    root=id=="qwen"||id=="deepseek"?base+"/backends/"+id:base;
+void Conversation::useBackend(const QString &requested,bool quickReply) {
+    const auto id=requested=="commandcode"?QStringLiteral("commandcode-cli"):requested;
+    root=id=="claude"||id=="qwen"||id=="deepseek"||id=="commandcode-cli"?base+"/backends/"+id:base;
     if(id=="codex"&&quickReply)root+="/quick-reply";
     items.clear();threadId.clear();contextTokens=0;contextWindow=0;
     writable=true;
@@ -29,11 +31,23 @@ bool Conversation::load() {
     threadId=o.value("threadId").toString();
     contextTokens=qint64(o.value("contextTokens").toDouble());contextWindow=qint64(o.value("contextWindow").toDouble());
     items.clear();
+    const bool legacyClaude = root == base + "/backends/claude" && o.value("version").toInt(1) == 1;
     for(const auto v:o.value("messages").toArray()) {
         const auto m=v.toObject();ChatMessage c;
         c.role=m.value("role").toString();c.text=m.value("text").toString();c.meta=m.value("meta").toString();
-        c.time=qint64(m.value("time").toDouble());
         for(const auto i:m.value("images").toArray())c.images<<i.toString();
+        if (legacyClaude && c.role == "assistant") {
+            const int at = ClaudeBillingNotice::footerStart(c.text);
+            if (at >= 0) {
+                c.text.truncate(at);
+                if (!c.meta.isEmpty()) c.meta += QStringLiteral(" · ");
+                c.meta += ClaudeBillingNotice::footnote;
+                if (c.text.isEmpty() && c.images.isEmpty()) {
+                    c.role = "note"; c.text = c.meta; c.meta.clear();
+                }
+            }
+        }
+        c.time=qint64(m.value("time").toDouble());
         if(c.role=="user"||c.role=="assistant"||c.role=="note")items<<c;
     }
     writable=true;return true;
@@ -47,7 +61,7 @@ bool Conversation::save(QString *error) const {
         if(!m.images.isEmpty())o["images"]=QJsonArray::fromStringList(m.images);
         list<<o;
     }
-    const QJsonObject doc{{"version",1},{"threadId",threadId},{"contextTokens",double(contextTokens)},
+    const QJsonObject doc{{"version",2},{"threadId",threadId},{"contextTokens",double(contextTokens)},
         {"contextWindow",double(contextWindow)},{"messages",list}};
     QSaveFile f(root+"/conversation.json");
     if(!f.open(QIODevice::WriteOnly)){if(error)*error=f.errorString();return false;}

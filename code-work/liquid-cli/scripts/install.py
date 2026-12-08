@@ -59,7 +59,7 @@ def install():
             shutil.copy2(str(ROOT / "assets/app.svg"), str(icons / "liquid-cli.svg"))
             desktop = home / ".local/share/applications/liquid-cli.desktop"
             desktop.parent.mkdir(parents=True, exist_ok=True)
-            desktop.write_text("[Desktop Entry]\nType=Application\nName=AI小站\nComment=AI小站 · Codex / 千问 / DeepSeek\nExec=%s --show\nIcon=%s\nTerminal=false\nCategories=Utility;System;\nStartupWMClass=liquid-cli\nStartupNotify=false\n" % (launcher, icons / "liquid-cli.svg"))
+            desktop.write_text("[Desktop Entry]\nType=Application\nName=AI小站\nComment=AI小站 · Codex / Claude Code / DeepSeek Harness / Command Code\nExec=%s --show\nIcon=%s\nTerminal=false\nCategories=Utility;System;\nStartupWMClass=liquid-cli\nStartupNotify=false\n" % (launcher, icons / "liquid-cli.svg"))
             autostart = home / ".config/autostart/kylin-lqui-ai-station.desktop"
             autostart.parent.mkdir(parents=True, exist_ok=True)
             # Install the requested resident UI; no model backend is launched.

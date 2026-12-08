@@ -1,4 +1,5 @@
 #include "Settings.h"
+#include "FolderCli.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -11,11 +12,12 @@ Settings Settings::load(const QString &path) {
     s.file=path.isEmpty()?QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)+"/liquid-cli/settings.json":path;
     s.directory=QDir::homePath();
     s.command="codex";
-    // Read only the user's existing launcher. Never change Peony configuration.
+    // Older installations may still have a standalone launcher in Peony.
     QFile peony(QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)+"/peony-manager/cli-profiles.json");
     if(peony.open(QIODevice::ReadOnly)) {
         const auto p=QJsonDocument::fromJson(peony.readAll()).object();
-        s.command=p.value("command").toString(s.command);
+        const auto command=p.value("command").toString(s.command);
+        if (!command.startsWith(FolderCli::prefix)) s.command=command;
     }
     QFile f(s.file);
     if(f.open(QIODevice::ReadOnly)) {
@@ -39,11 +41,22 @@ Settings Settings::load(const QString &path) {
         s.backend=o.value("backend").toString("codex");s.sessionMode=o.value("sessionMode").toString();
         s.backendProfiles=o.value("backendProfiles").toObject();
     }
-    s.normalize();return s;
+    // Restore the saved Codex profile when opening a retired Qwen selection.
+    if (s.backend == "qwen") s.selectBackend("codex");
+    else s.normalize();
+    return s;
 }
 void Settings::normalize() {
+    // The old HTTP route had different model IDs, permissions and session files.
+    // Restore the user's CLI profile (or its defaults) before launching anything.
+    if(backend=="commandcode"){
+        directory=QDir::homePath();
+        selectBackend("commandcode-cli");
+        return;
+    }
+    backendProfiles.remove("commandcode");
     if(defaultReplyMode!="quick")defaultReplyMode="normal";
-    if(backend!="qwen"&&backend!="deepseek")backend="codex";
+    if(backend!="claude"&&backend!="qwen"&&backend!="deepseek"&&backend!="commandcode-cli")backend="codex";
     cliName=backendName(backend);
     width=qBound(360,width,1000);height=qBound(420,height,1400);animationMs=qBound(80,animationMs,500);
     liquid=qBound(0,liquid,100);darken=qBound(0,darken,65);hideDelay=qBound(200,hideDelay,3000);fontSize=qBound(8,fontSize,20);
@@ -59,9 +72,10 @@ void Settings::normalize() {
     quickModel=quickModel.trimmed();if(quickModel.isEmpty())quickModel="gpt-6-luna";
     quickReasoningEffort=quickReasoningEffort.trimmed();
 }
-QString Settings::backendName(const QString &id) {return id=="qwen"?QString("千问 Qwen Code"):id=="deepseek"?QString("DeepSeek Harness"):QString("Codex");}
-QString Settings::defaultCommand(const QString &id) {return id=="qwen"?QString("qwen"):id=="deepseek"?QString("dsh"):QString("codex");}
-void Settings::selectBackend(const QString &id) {
+QString Settings::backendName(const QString &id) {return id=="claude"?QString("Claude Code"):id=="qwen"?QString("千问 Qwen Code"):id=="deepseek"?QString("DeepSeek Harness"):id=="commandcode-cli"?QString("Command Code"):QString("Codex");}
+QString Settings::defaultCommand(const QString &id) {return id=="claude"?QString("claude-agent-acp"):id=="qwen"?QString("qwen"):id=="deepseek"?QString("dsh"):id=="commandcode-cli"?QString("cmd"):QString("codex");}
+void Settings::selectBackend(const QString &requested) {
+    const auto id=requested=="commandcode"?QStringLiteral("commandcode-cli"):requested;
     if(id==backend)return;
     backendProfiles[backend]=QJsonObject{{"command",command},{"directory",directory},{"model",model},{"reasoningEffort",reasoningEffort},{"sessionMode",sessionMode},{"permissions",permissions}};
     backend=id;const auto p=backendProfiles.value(id).toObject();

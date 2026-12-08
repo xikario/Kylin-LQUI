@@ -1,6 +1,6 @@
 # AI小站
 
-由任务栏小球唤起的液态 AI 对话窗口，支持 Codex、千问 Qwen Code 和 DeepSeek Harness，使用 Qt5 原生界面。0.2.0 起由终端抽屉改为聊天框。
+由任务栏小球唤起的液态 AI 对话窗口，支持 Codex、Claude Code、DeepSeek Harness 和 Command Code，使用 Qt5 原生界面。0.2.0 起由终端抽屉改为聊天框。
 
 ## 用起来
 
@@ -18,6 +18,7 @@
 - **停止**：回复期间发送按钮变为停止键。
 - **新对话**：顶部“＋”为当前模式开启空白对话，旧记录及其附图保存到该模式目录的 `archives/`，保留原线程编号；另一模式不受影响。输入框内的草稿可继续用于新对话。回复、压缩或截图期间不可新建，归档失败时保留原对话。
 - **图片**：截图按钮先隐藏侧边栏再框选。截图工具的「✓」复制到剪贴板，「✓↓」把图片放入聊天草稿，不自动发送。也可直接粘贴或拖入图片。
+- **长截图**：从宠物菜单选「现在截图」或「延时 3 秒截图」，框住可滚动的正文，点击工具栏「长截图」。上下滚动时自动补齐两端，重复经过的内容不会重复加入。提示可以滚动后开始翻页。短暂重绘会自动重试；持续找不到重叠时才显示橙色提示，可往回滚到已截过的段落继续。点「完成」返回标注、复制或放入输入框；「取消」返回最初的截图。选区占满屏幕时，把鼠标移到右上角可唤出完成按钮。
 - **每个后台一个对话**：Codex 的聊天记录和附图继续保存在 `~/.local/share/liquid-cli/`，千问和 DeepSeek 分别使用其中的 `backends/qwen/`、`backends/deepseek/`（文件仅本人可读）。各自保存会话编号与草稿，切换回来可继续原对话。如果线程无法恢复，会提示并从新上下文继续，聊天记录不受影响。
 - **压缩提醒**：标题栏显示当前上下文用量。超过阈值（默认 256K）时，对话下方会出现提示，由你决定立即压缩还是稍后。Codex 调用自己的压缩接口；ACP 后台仅在声明压缩命令后开放此操作，聊天记录不变。
 - **审批**：执行权限默认跟随 `~/.codex/config.toml`。只有 Codex 请求审批时才会出现“允许 / 本次对话都允许 / 拒绝”卡片。设置里也可选“每次询问”“工作目录内自动”“完全放开”。
@@ -31,7 +32,7 @@
 AI小站是独立程序，由任务栏 AI 小球按需启动。Fences 不再提供显示开关、设置页或随 Fences 启动的联动。
 
 - 点击小球展开/收起，右键设置在小球附近打开。
-- 把文件、文件夹、文字、链接或图片拖到小球，内容会追加到输入区。本地文件使用绝对路径，图片另附为图像附件；不会自动发送或启动模型任务。
+- 把文件、文件夹、文字、链接或图片拖到任务栏入口后，可选择翻译、总结等动作，或选“放入输入框”保留草稿。窗口按拖入时设置的宠物角色或 AI 小站打开，并沿用当前 AI 后台。
 - 输入框至少三行，内容较多时自动增高至八行，再显示滚动条。拖入后的草稿和正常退出时的草稿会保存，下次启动恢复。
 - 每项设置停留一秒显示统一说明气泡；“压缩提醒”最高 765K，此值不扩大模型实际上下文。
 
@@ -86,15 +87,22 @@ python3 scripts/install.py
 
 所有数值使用横向滑块。字体、输入提示、链接、代码块和按钮图标按玻璃背景统一对比色；设置也使用壁纸玻璃背景。左麒麟与右 AI 的短光晕/微光仅在进入和点击时播放约 420ms，局部约 30fps，结束后动画对象停止、覆盖层隐藏。
 
-## 千问与 DeepSeek 接入
+## AI 后台接入
 
-设置中的“AI 后台”可以选择 Codex、千问 Qwen Code、DeepSeek Harness；点击“应用”切换。正在回复时先停止当前任务。启动命令、模型、思考强度和会话模式分别保存，原有 Codex 设置与记录自动沿用。
+设置中的“AI 后台”可以选择 Codex、Claude Code、DeepSeek Harness 和 Command Code；点击“应用”切换。正在回复时先停止当前任务。启动命令、模型、思考强度和会话模式分别保存，原有 Codex 设置与记录自动沿用。
 
 | 后台 | 默认命令 | 小站自动添加的协议参数 |
 |---|---|---|
 | Codex | `codex` | `app-server` |
-| 千问 Qwen Code | `qwen` | `--acp` |
+| Claude Code | `claude-agent-acp` | 无 |
+| Command Code | `cmd` | `acp` |
 | DeepSeek Harness | `dsh` | `--profile acp` |
+
+Claude Code 使用本机的 `claude` 和 [Claude ACP 适配器](https://github.com/agentclientprotocol/claude-agent-acp)。可通过 `npm install -g @agentclientprotocol/claude-agent-acp` 安装适配器。默认跟随 CLI 配置；使用独立服务商时，在“CLI 命令”中指定设置了 `CLAUDE_CONFIG_DIR` 的适配器启动脚本。Claude Code 的会话和草稿单独保存在 `backends/claude/`。
+
+Command Code 使用本机的 `cmd`。首次使用在终端执行 `cmd login`；在设置中选择 Command Code，点“配置 API 地址与模型”填写 Base URL 和该服务的 Key，获取模型后选择并保存。本机命令行已登录时，默认官方地址可使用登录凭据。自定义服务写入 CLI 的 `~/.commandcode/providers.json`，其密钥按地址独立保存在 `auth.json` 中。切换后台时点击主设置的“应用”。
+
+在“任务栏 AI 助手”选择 DeepSeek Harness 后，可打开“配置阿里云 API Key”或“配置 DeepSeek 官方 API”。点击“获取模型”读取当前服务的对话模型列表，选定模型后，“测试连接”会发起一次简短调用，“保存配置”会更新 Harness 的默认服务和模型。阿里云 Token Plan、百炼通用和 DeepSeek 官方各用独立密钥。切换 AI 后台仍需点击设置页的“应用”。
 
 使用前自行安装对应官方 CLI 并完成其登录或模型提供商配置。小站沿用 CLI 的凭据与环境，不代装 CLI，也不读取、复制账号令牌。自定义启动命令只填写程序及必要的其他参数，协议参数由小站添加。
 
@@ -110,10 +118,10 @@ ACP 接入使用官方协商的能力与配置：
 
 接入依据：[Qwen Code 官方架构](https://qwenlm.github.io/qwen-code-docs/en/developers/architecture/)、[DeepSeek 官方 ACP 合约](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md)、[ACP v1 协议](https://agentclientprotocol.com/protocol/v1/overview)。
 
-`tests/acp-fixture.cpp` 是离线协议对端，覆盖两种启动参数、分组模型与强度切换、图片编码、授权与停止、两种会话恢复方式及历史回放过滤；不登录账号、不调用真实模型。本次接入没有执行真实千问或 DeepSeek 联调。
+`tests/acp-fixture.cpp` 是离线协议对端，覆盖两种启动参数、分组模型与强度切换、图片编码、授权与停止、两种会话恢复方式及历史回放过滤；不登录账号、不调用真实模型。千问仅通过离线协议测试，已从后台选择器移除。DeepSeek Harness 使用 `acp` 配置；模型能列出后，仍需调用服务商验证账号对该模型的权限。
 
 ## Kylin-LQUI 0.2.2 · 登录常驻
 
-`--resident` 只保持 GUI 并预热背景，不展开窗口、不连接模型；重复调用不切换界面状态。安装器创建 `~/.config/autostart/kylin-lqui-ai-station.desktop`，设置中的“界面常驻”可改变下一次登录策略，模型后台休眠是独立选项。面板重新出现时会更新隐藏背景预热位置。
+`--resident` 只保持 GUI，不展开窗口、不连接模型；重复调用不切换界面状态。安装器创建 `~/.config/autostart/kylin-lqui-ai-station.desktop`，设置中的“界面常驻”可改变下一次登录策略，模型后台休眠是独立选项。点击入口时使用该次点击的位置。快捷键等无坐标入口在展开时读取一次 Dock 位置。
 
 任务栏小球真实 Xdnd 图片拖入只协商 Copy，进入草稿并保留原图；文件记录绝对路径，不自动发送。聊天、草稿和后台会话按原配置位置保留。

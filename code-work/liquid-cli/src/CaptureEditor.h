@@ -1,9 +1,13 @@
 #pragma once
 #include <QDialog>
+#include <QPointer>
 #include <QImage>
 #include <QVector>
 #include <QColor>
 class QGraphicsView;
+class QGraphicsPixmapItem;
+class QScreen;
+class ScrollCapture;
 class QGraphicsScene;
 class QGraphicsItem;
 class QGraphicsPathItem;
@@ -33,6 +37,7 @@ private:
     void setTool(Tool tool);
     void positionTools();
     void fitImage();
+    void startScroll();
     void finish(const QString &action);
     void undo();
     void redo();
@@ -44,6 +49,11 @@ private:
     QString action;
     QGraphicsView *view=nullptr;
     QGraphicsScene *scene=nullptr;
+    QGraphicsPixmapItem *background=nullptr;
+    QPointer<QScreen> captureScreen;
+    QPointer<ScrollCapture> scrollCapture;
+    QPushButton *scrollButton=nullptr;
+    bool longImage=false;
     QGraphicsPathItem *stroke=nullptr;
     QVector<QGraphicsItem*> marks,undone;
     QVector<QPointF> points;

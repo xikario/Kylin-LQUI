@@ -1,4 +1,6 @@
 #include "CaptureEditor.h"
+#include "ScrollCapture.h"
+#include <QScrollBar>
 #include <QGraphicsView>
 #include <QGraphicsScene>
 #include <QGraphicsPathItem>
@@ -52,11 +54,12 @@ CaptureEditor::CaptureEditor(QImage image,QWidget *parent,const QRect &selection
     setObjectName("captureEditor");setWindowTitle("Kylin-LQUI · 截图工具");
     setWindowFlags(Qt::Tool|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint);setAttribute(Qt::WA_TranslucentBackground);
     auto *screen=QGuiApplication::screenAt(anchor.isValid()?anchor.center():QCursor::pos());if(!screen)screen=QGuiApplication::primaryScreen();
+    if(anchor.isValid())captureScreen=screen;
     workArea=screen->availableGeometry().adjusted(8,8,-8,-8);
     setStyleSheet("QDialog{background:transparent;} QFrame#captureToolbar,QFrame#captureOptions{background:#2c3038;border:1px solid #565d69;border-radius:8px;} QPushButton{background:transparent;color:#e8edf5;border:0;border-radius:5px;padding:0;} QPushButton:hover{background:#444d5c;} QPushButton:checked{background:#35577b;} QPushButton:disabled{color:#737c8a;} QLineEdit{background:#20262e;color:#edf5fc;border:1px solid #5b6878;border-radius:4px;padding:4px;} QSlider::groove:horizontal{height:3px;background:#69778a;} QSlider::handle:horizontal{width:10px;margin:-4px 0;background:#b9dbff;border-radius:5px;} QMenu{background:#2c3038;color:#edf5fc;border:1px solid #657184;border-radius:6px;padding:5px;} QMenu::item{padding:7px 17px;} QMenu::item:selected{background:#42648a;}");
     layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(5);
     scene=new QGraphicsScene(this);scene->setSceneRect(QRectF(QPointF(),source.size()));
-    auto *background=scene->addPixmap(QPixmap::fromImage(source));background->setZValue(-1);background->setAcceptedMouseButtons(Qt::NoButton);
+    background=scene->addPixmap(QPixmap::fromImage(source));background->setZValue(-1);background->setAcceptedMouseButtons(Qt::NoButton);
     view=new QGraphicsView(scene,this);view->setObjectName("captureCanvas");view->setRenderHints(QPainter::Antialiasing|QPainter::SmoothPixmapTransform|QPainter::TextAntialiasing);
     view->setFrameShape(QFrame::NoFrame);view->setStyleSheet("QGraphicsView{background:transparent;border:1px solid #70adf2;}");view->viewport()->setAutoFillBackground(false);view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);view->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);view->setMouseTracking(true);view->viewport()->installEventFilter(this);
     layout->addWidget(view,0,Qt::AlignHCenter);
@@ -75,6 +78,9 @@ CaptureEditor::CaptureEditor(QImage image,QWidget *parent,const QRect &selection
     const QStringList labels{"查看","箭头","圆","矩形","文字","直线","手绘"};const QStringList names{"select","arrow","ellipse","rectangle","text","line","freehand"};
     for(int i=0;i<labels.size();++i){auto *b=button("captureTool_"+names[i],labels[i]);b->setIcon(toolIcon(names[i]));b->setCheckable(true);b->setChecked(i==0);group->addButton(b,i);connect(b,&QPushButton::clicked,this,[this,i]{setTool(static_cast<Tool>(i));});}
     const auto separator=[&]{auto *line=new QFrame(toolbar);line->setFrameShape(QFrame::VLine);line->setFixedHeight(18);line->setStyleSheet("color:#657080;");tools->addWidget(line);};
+    scrollButton=button("captureScroll","长截图 · 手动上下滚动");
+    scrollButton->setFixedWidth(51);scrollButton->setText("长截图");scrollButton->setVisible(anchor.isValid());
+    connect(scrollButton,&QPushButton::clicked,this,&CaptureEditor::startScroll);
     separator();undoButton=button("captureUndo","撤销 · Ctrl+Z");undoButton->setIcon(toolIcon("undo"));redoButton=button("captureRedo","重做 · Ctrl+Shift+Z");redoButton->setIcon(toolIcon("redo"));connect(undoButton,&QPushButton::clicked,this,&CaptureEditor::undo);connect(redoButton,&QPushButton::clicked,this,&CaptureEditor::redo);
     for(const auto &item:QList<QPair<QString,QString>>{{"翻译","translate"},{"识别","ocr"},{"总结","summary"}}){auto *action=button("captureAction_"+item.second,item.first+"截图，立即处理");action->setFixedWidth(39);action->setText(item.first);processing<<action;connect(action,&QPushButton::clicked,this,[this,item]{finish(item.second);});}
     separator();auto *cancel=button("captureCancel","取消 · Esc");cancel->setIcon(toolIcon("cancel",QColor("#ff6a71")));connect(cancel,&QPushButton::clicked,this,&QDialog::reject);
@@ -85,12 +91,41 @@ CaptureEditor::CaptureEditor(QImage image,QWidget *parent,const QRect &selection
     refreshUndo();positionTools();QTimer::singleShot(0,this,&CaptureEditor::fitImage);
 }
 CaptureEditor::~CaptureEditor(){clearRedo();}
-void CaptureEditor::fitImage(){if(view)view->fitInView(scene->sceneRect(),Qt::KeepAspectRatio);}
+void CaptureEditor::startScroll(){
+    if(scrollCapture||longImage||stroke||!captureScreen||!captureScreen->geometry().contains(anchor))return;
+    hide();
+    auto *capture=new ScrollCapture(captureScreen,anchor,source,this);
+    scrollCapture=capture;
+    connect(capture,&ScrollCapture::finished,this,[this,capture](const QImage &result,int addedAbove){
+        scrollCapture=nullptr;capture->deleteLater();
+        if(!result.isNull()&&result.height()>source.height()){
+            source=result;longImage=true;
+            for(auto *mark:marks)mark->moveBy(0,addedAbove);
+            for(auto *mark:undone)mark->moveBy(0,addedAbove);
+            background->setPixmap(QPixmap::fromImage(source));
+            scene->setSceneRect(QRectF(QPointF(),source.size()));
+            scrollButton->hide();
+            view->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+        }
+        auto *target=QGuiApplication::screenAt(anchor.center());
+        if(!target)target=QGuiApplication::primaryScreen();
+        if(target)workArea=target->availableGeometry().adjusted(8,8,-8,-8);
+        positionTools();show();raise();activateWindow();fitImage();
+        if(longImage)view->verticalScrollBar()->setValue(0);
+    });
+}
+void CaptureEditor::fitImage(){
+    if(!view)return;
+    if(!longImage){view->fitInView(scene->sceneRect(),Qt::KeepAspectRatio);return;}
+    const auto factor=qMax(1,view->viewport()->width()-2)/qreal(source.width());
+    view->setTransform(QTransform::fromScale(factor,factor));
+}
 void CaptureEditor::resizeEvent(QResizeEvent *event){QDialog::resizeEvent(event);if(view)QTimer::singleShot(0,this,&CaptureEditor::fitImage);}
 void CaptureEditor::positionTools(){
     if(placing)return;placing=true;
     const int chrome=toolbar->sizeHint().height()+(options->isHidden()?0:options->sizeHint().height()+5)+6;
     QSizeF natural=anchor.isValid()?QSizeF(anchor.size()):QSizeF(source.size())/devicePixelRatioF();
+    if(longImage)natural.setHeight(qMin(workArea.height()*.72,source.height()/qMax(1.,devicePixelRatioF())));
     const qreal factor=qMin(1.,qMin((workArea.width()-4)/qMax(1.,natural.width()),(workArea.height()-chrome-4)/qMax(1.,natural.height())));
     const QSize canvas(qMax(24,qRound(natural.width()*factor))+2,qMax(24,qRound(natural.height()*factor))+2);
     view->setFixedSize(canvas);const int width=qMax(canvas.width(),qMax(toolbar->sizeHint().width(),options->isHidden()?0:options->sizeHint().width()));
@@ -124,6 +159,7 @@ bool CaptureEditor::eventFilter(QObject *watched,QEvent *event) {
     return QDialog::eventFilter(watched,event);
 }
 QImage CaptureEditor::renderedImage() const {
+    if(marks.isEmpty())return source.convertToFormat(QImage::Format_ARGB32_Premultiplied);
     QImage image=source.convertToFormat(QImage::Format_ARGB32_Premultiplied);QPainter painter(&image);painter.setRenderHints(QPainter::Antialiasing|QPainter::TextAntialiasing|QPainter::SmoothPixmapTransform);
     scene->render(&painter,QRectF(QPointF(),source.size()),scene->sceneRect(),Qt::IgnoreAspectRatio);return image;
 }

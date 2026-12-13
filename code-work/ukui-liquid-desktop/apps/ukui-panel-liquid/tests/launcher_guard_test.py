@@ -128,4 +128,57 @@ class GuardTest(unittest.TestCase):
                 with self.assertRaises(SystemExit):guard.main()
                 spawn.assert_not_called()
 
+    def test_isolated_crash_after_stable_uptime_recovers_in_liquid_mode(self):
+        class FakeChild:
+            def __init__(self,pid,code):self.pid=pid;self._code=code
+            def poll(self):return None
+            def send_signal(self,_sig):pass
+            def wait(self):return self._code
+        children=[FakeChild(101,-signal.SIGSEGV),FakeChild(102,0)]
+        with patch.object(guard.subprocess,'Popen',side_effect=children) as spawn, \
+                patch.object(guard.time,'monotonic',side_effect=[0.0,130.0,131.0,132.0,132.0]), \
+                patch.object(guard,'panel_running',return_value=True), \
+                patch.object(guard.os,'execve',side_effect=SystemExit) as native:
+            self.assertEqual(guard.main(),0)
+            self.assertEqual(spawn.call_count,2)
+            native.assert_not_called()
+        self.assertFalse((self.root/'kylin-lqui-panel-failed.json').exists())
+        events=self.events()
+        self.assertIn('liquid-recover',[e['event'] for e in events])
+
+    def test_repeated_crash_within_recovery_cooldown_trips_circuit_breaker(self):
+        class FakeChild:
+            def __init__(self,pid,code):self.pid=pid;self._code=code
+            def poll(self):return None
+            def send_signal(self,_sig):pass
+            def wait(self):return self._code
+        children=[FakeChild(101,-signal.SIGSEGV),FakeChild(102,-signal.SIGSEGV)]
+        with patch.object(guard.subprocess,'Popen',side_effect=children) as spawn, \
+                patch.object(guard.time,'monotonic',side_effect=[0.0,130.0,131.0,300.0]), \
+                patch.object(guard.os,'execve',side_effect=SystemExit) as native:
+            with self.assertRaises(SystemExit):guard.main()
+            self.assertEqual(spawn.call_count,2)
+            self.assertEqual(native.call_args[0][1],[str(self.panel)])
+        self.assertTrue((self.root/'kylin-lqui-panel-failed.json').is_file())
+        self.assertIn('liquid-recover',[e['event'] for e in self.events()])
+        self.assertIn('native-fallback',[e['event'] for e in self.events()])
+
+    def test_recovery_aborts_if_host_or_plugin_changed(self):
+        plugin=self.root/'.local/lib/ukui-panel-liquid/plugins/styles/libukuiliquidpanel.so'
+        class MutatingChild:
+            pid=101
+            def poll(self):return None
+            def send_signal(self,_sig):pass
+            def wait(self):
+                plugin.write_bytes(b'mutated')
+                return -signal.SIGSEGV
+        with patch.object(guard.subprocess,'Popen',return_value=MutatingChild()) as spawn, \
+                patch.object(guard.time,'monotonic',side_effect=[0.0,130.0]), \
+                patch.object(guard.os,'execve',side_effect=SystemExit) as native:
+            with self.assertRaises(SystemExit):guard.main()
+            self.assertEqual(spawn.call_count,1)
+            native.assert_called_once()
+        reasons=[e.get('reason') for e in self.events() if e['event']=='native-fallback']
+        self.assertEqual(reasons,['recovery-compat-mismatch'])
+
 if __name__=='__main__':unittest.main()

@@ -54,5 +54,16 @@ class LoginTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'did not stop'):module.ensure_panel(io.StringIO())
             spawn.assert_not_called()
 
+    def test_long_lived_panel_does_not_inherit_session_log_fd(self):
+        state={}
+        def spawn(*args,**kwargs):
+            state[456]=True
+            return Mock(pid=456)
+        with patch.object(module,'panels',side_effect=lambda:state.copy()),patch.object(module,'wait_for',return_value=True),patch.object(module.time,'sleep'),patch.object(module.subprocess,'Popen',side_effect=spawn) as popen:
+            module.ensure_panel(io.StringIO())
+        kwargs=popen.call_args.kwargs
+        self.assertEqual(kwargs['stdout'],module.subprocess.DEVNULL)
+        self.assertEqual(kwargs['stderr'],module.subprocess.DEVNULL)
+
 
 if __name__=='__main__':unittest.main()

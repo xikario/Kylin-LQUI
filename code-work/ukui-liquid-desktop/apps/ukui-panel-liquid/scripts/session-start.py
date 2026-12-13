@@ -63,7 +63,8 @@ def ensure_panel(log):
         if not wait_for(lambda: not panels(), 8):
             raise RuntimeError('Session panel did not stop; no duplicate launched')
     child = subprocess.Popen([str(launcher)], stdin=subprocess.DEVNULL,
-                             stdout=log, stderr=log, start_new_session=True)
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
     if wait_for(lambda: any(panels().values()), 15):
         print('Liquid plugin loaded; PID '+str(child.pid), file=log, flush=True)
         return
@@ -76,7 +77,8 @@ def ensure_panel(log):
             raise RuntimeError('Panel still running without plugin; inspect log')
     if not panels():
         subprocess.Popen(['/usr/bin/ukui-panel'], stdin=subprocess.DEVNULL,
-                         stdout=log, stderr=log, start_new_session=True)
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
     raise RuntimeError('Liquid plugin failed to load; native panel retained/restored')
 
 

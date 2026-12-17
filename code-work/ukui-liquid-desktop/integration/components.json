@@ -102,6 +102,30 @@
       ]
     },
     {
+      "id": "liquid-dock",
+      "name": "独立液态任务栏",
+      "layer": "shell",
+      "source": "apps/kylin-liquid-dock",
+      "processNames": [
+        "kylin-liquid-dock",
+        "kylin-liquid-do"
+      ],
+      "services": [
+        "org.kde.StatusNotifierWatcher"
+      ],
+      "configuration": [
+        "~/.config/ukui/liquid-panel.ini"
+      ],
+      "hosting": "Independent Qt/X11 dock process; systemd --user supervised",
+      "monitor": {
+        "label": "独立液态任务栏",
+        "idle": "未运行"
+      },
+      "executables": [
+        "kylin-liquid-dock"
+      ]
+    },
+    {
       "id": "panel",
       "name": "液态任务栏与 Dock",
       "layer": "shell",

@@ -1,0 +1,11 @@
+[Unit]
+Description=Confirm visible Fences desktop before releasing the UKUI desktop module
+Requisite=ukui-fences.service
+After=ukui-fences.service
+PartOf=ukui-fences.service
+Wants=kylin-liquid-login-check.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/libexec/ukui-liquid-desktop/session_bridge.py --reconcile
+TimeoutStartSec=42

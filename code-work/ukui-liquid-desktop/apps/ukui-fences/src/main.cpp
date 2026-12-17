@@ -1,6 +1,7 @@
 #include "../../../shared/settings/FencesSettings.h"
 #include "LiquidPopup.h"
 #include "../../../shared/async-work/BackgroundTask.h"
+#include "CrashTrace.h"
 #include <QApplication>
 #include <QDebug>
 #include <QDBusError>
@@ -23,6 +24,7 @@
 #include "MenuStyle.h"
 #include "DesktopLayerWatch.h"
 #include "DesktopCoverWatch.h"
+#include "FencesSafeMode.h"
 
 namespace {
 
@@ -117,6 +119,8 @@ void setupTrayIcon(DesktopCanvas &canvas, const QIcon &icon)
 
 int main(int argc, char *argv[])
 {
+    applyFencesSafeModeEnvironment();
+    LquiCrashGuard::install("ukui-fences");
     // A process launched by the session manager itself may inherit DESKTOP_SESSION
     // before UKUI exports its Qt integration variables to child applications.
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORMTHEME") &&
@@ -166,7 +170,7 @@ int main(int argc, char *argv[])
         return 0;
 
     QPointer<StartupWallpaperCover> cover;
-    if(!args.contains("--hide")) {
+    if(!args.contains("--hide") && !fencesSafeMode()) {
         const QImage poster=VideoWallpaperCache::poster(QSettings().value("wallpaper/videoPath").toString());
         if(!poster.isNull()) {
             cover=new StartupWallpaperCover(poster);

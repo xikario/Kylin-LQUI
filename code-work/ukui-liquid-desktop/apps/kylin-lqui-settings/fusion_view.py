@@ -1,6 +1,7 @@
 import datetime,json,math,html
 from PyQt5 import QtCore,QtGui,QtWidgets
 import popup_style
+from ui_tokens import RADII
 from low_cost_effects import attach_button,install_effects
 from glass_widgets import GlassCard,CardChevron,AudioDeviceButton,glyph,blurred_capture
 
@@ -11,27 +12,28 @@ QLabel{background:transparent;color:#eef3fa;}
 QLabel[muted="true"]{color:#dde6f0;font-size:11px;}
 QLabel#centerTitle{font-size:15px;font-weight:600;}
 QLabel[cardTitle="true"]{font-size:14px;font-weight:600;}
-QPushButton,QToolButton{background:rgba(220,235,255,20);color:#eef4ff;border:0;border-radius:10px;padding:6px;}
+QPushButton,QToolButton{background:rgba(220,235,255,20);color:#eef4ff;border:0;border-radius:%(control)spx;padding:6px;}
 QPushButton:hover,QToolButton:hover{background:rgba(220,235,255,45);}
 QPushButton:pressed,QToolButton:pressed{background:rgba(220,235,255,70);}
 QPushButton[accent="true"]:disabled{color:#e5f2ff;background:rgba(135,195,235,40);}
 QPushButton:disabled,QToolButton:disabled{color:#a0acba;background:rgba(180,205,230,8);}
-QToolButton[round="true"]{border-radius:21px;background:rgba(230,239,252,38);}
+QToolButton[round="true"]{border-radius:%(pill)spx;background:rgba(230,239,252,38);}
 QToolButton[round="true"]:checked{background:#ccdfed;}
 QPushButton[flatText="true"]{background:transparent;text-align:left;padding:1px;}
 QPushButton[quickAction="true"]{background:transparent;text-align:center;padding:0;}
 QPushButton[quickAction="true"]:checked{background:rgba(80,145,190,45);}
-QPushButton[audioDevice="true"]{background:rgba(220,235,255,15);border:1px solid rgba(215,234,255,24);border-radius:10px;padding:0;}
+QPushButton[audioDevice="true"]{background:rgba(220,235,255,15);border:1px solid rgba(215,234,255,24);border-radius:%(item)spx;padding:0;}
 QPushButton[audioDevice="true"][current="true"]{background:rgba(135,195,235,40);border:1px solid rgba(190,225,250,95);}
-QPushButton[powerProfile="true"]{text-align:left;background:rgba(220,235,255,15);border:1px solid rgba(215,234,255,24);border-radius:10px;padding:6px 10px;}
+QPushButton[powerProfile="true"]{text-align:left;background:rgba(220,235,255,15);border:1px solid rgba(215,234,255,24);border-radius:%(item)spx;padding:6px 10px;}
 QPushButton[powerProfile="true"][current="true"]{color:#eef4ff;background:rgba(135,195,235,40);border:1px solid rgba(190,225,250,95);}
 QPushButton[primary="true"]{background:#c18037;}
-QComboBox,QLineEdit{background:rgba(10,18,28,125);color:#f1f5ff;border:1px solid rgba(215,234,255,65);border-radius:8px;padding:6px;}
+QComboBox,QLineEdit{background:rgba(10,18,28,125);color:#f1f5ff;border:1px solid rgba(215,234,255,65);border-radius:%(control)spx;padding:6px;}
+QComboBox:focus,QLineEdit:focus,QPushButton:focus,QToolButton:focus{border-radius:%(control)spx;}
 QComboBox::drop-down{border:0;width:24px;}
 QComboBox QAbstractItemView{background:#293b4e;color:#f1f5ff;selection-background-color:#527b9c;}
 QSlider::groove:horizontal{height:7px;background:rgba(230,240,255,55);border-radius:3px;}
 QSlider::sub-page:horizontal{background:#d5e7f6;border-radius:3px;}
-QSlider::handle:horizontal{width:17px;margin:-5px 0;background:#eef6ff;border:1px solid #b8ccdc;border-radius:8px;}
+QSlider::handle:horizontal{width:17px;margin:-5px 0;background:#eef6ff;border:1px solid #b8ccdc;border-radius:%(control)spx;}
 QScrollBar:vertical{width:10px;background:transparent;margin:2px;}
 QScrollBar::handle:vertical{background:#8d9eae;min-height:20px;border-radius:2px;}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}
@@ -40,7 +42,7 @@ QTextBrowser{background:transparent;color:#eef3fa;border:0;padding:0;}
 QToolTip{background:#eef4fa;color:#27394d;border:1px solid #a7bdcf;padding:6px;}
 QCalendarWidget QWidget{background:#293c50;}
 QCalendarWidget QAbstractItemView{background:#293c50;color:#eff6ff;}
-'''
+''' % RADII
 class FusionView:
     def paintEvent(self,event):
         p=QtGui.QPainter(self);p.setCompositionMode(QtGui.QPainter.CompositionMode_Source);p.fillRect(self.rect(),QtCore.Qt.transparent)

@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QColor>
+#include "SpacePresentation.h"
 #include <QByteArray>
 #include <QImage>
 #include <QJsonObject>
@@ -10,6 +11,7 @@
 #include <QPoint>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -174,6 +176,11 @@ class SmartSpaceWidget : public QWidget
     QString knowledgeDbPath() const;
     QString skillDirectoryPath() const;
     QString providerConfigPath() const;
+    QString cloudOcrConfigPath() const;
+    QString cloudOcrUsageLogPath() const;
+    QJsonObject loadCloudOcrConfig() const;
+    bool saveCloudOcrConfig(const QJsonObject &config) const;
+    QString cloudOcrUsageSummaryText() const;
     QStringList defaultRoots() const;
     void startIndexing();
     void startIdleFullIndex();
@@ -183,6 +190,7 @@ class SmartSpaceWidget : public QWidget
     bool loadIndex();
     struct IndexSnapshot {
         QVector<SmartSpaceEntry> entries;
+        QStringList roots;
         QString statusPrefix, statusSuffix, error;
         bool valid = false;
     };
@@ -245,6 +253,19 @@ class SmartSpaceWidget : public QWidget
     QStringList m_indexedExtensions;
     QStringList m_visibleExtensions;
     QStringList m_selectedCategories;
+    QVector<AiSpaceUi::PathBoundary> m_excludedBoundaries;
+    QVector<AiSpaceUi::PathBoundary> m_scopeBoundaries;
+    QSet<QString> m_hiddenFolderSet;
+    QSet<QString> m_visibleExtensionSet;
+    bool m_visibleAllowOther = false;
+    QStringList m_cachedExcludedFolders;
+    QStringList m_cachedRoots;
+    QStringList m_snapshotRoots;
+    QStringList m_cachedHiddenFolders;
+    QStringList m_cachedVisibleExtensions;
+    QString m_cachedScopePath;
+    bool m_filterCacheInitialized = false;
+    void refreshFilterCache(const QStringList &extraRoots = {});
     QString m_providerConfig;
     QString m_providerApprovedDigest;
     QPointer<QProcess> m_providerAuditProcess;
@@ -286,6 +307,7 @@ class SmartSpaceWidget : public QWidget
     QHash<QString, QString> m_knowledgeExtractionStates;
     QHash<QString, QString> m_knowledgeAvailability;
     QJsonObject m_knowledgeLastObject;
+    QJsonObject m_lastCloudOcrSummary;
     QColor m_surfaceColor{15, 23, 42};
     QColor m_cardColor{2, 6, 23, 180};
     QColor m_borderColor{148, 163, 184, 45};

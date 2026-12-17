@@ -1,0 +1,10 @@
+[Unit]
+Description=Native Peony desktop during an explicit Kylin-LQUI hand-off
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/peony-qt-desktop -w -d
+TimeoutStopSec=5
+KillMode=process

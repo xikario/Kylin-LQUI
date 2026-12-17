@@ -23,7 +23,7 @@ class JsonReader:
     def more(self):
         self.buffer = self.buffer[self.position :]
         self.position = 0
-        value = self.source.read(65536)
+        value = self.source.read(524288)
         self.eof = not value
         self.buffer += value
 
@@ -139,6 +139,23 @@ class ReuseMap(MutableMapping):
     def __len__(self):
         return self.db.execute("SELECT count(*) FROM items").fetchone()[0]
 
+    def bulk_load(self, pairs):
+        for idx, (key, value) in enumerate(pairs, 1):
+            self.db.execute(
+                "INSERT OR REPLACE INTO items VALUES(?,?)",
+                (key, json.dumps(value, ensure_ascii=False, separators=(",", ":"))),
+            )
+            if idx % 1000 == 0:
+                self.db.commit()
+        self.db.commit()
+
+    def keys_set(self):
+        return {row[0] for row in self.db.execute("SELECT path FROM items")}
+
+    def clear(self):
+        self.db.execute("DELETE FROM items")
+        self.db.commit()
+
     def close(self):
         if self.db is not None:
             self.db.close()
@@ -163,8 +180,7 @@ class RecordList:
         self.db.executescript(
             """PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
             PRAGMA cache_size=-4096; PRAGMA temp_store=FILE;
-            CREATE TABLE records(position INTEGER PRIMARY KEY,json TEXT,size INTEGER,path TEXT);
-            CREATE INDEX records_size ON records(size,path);"""
+            CREATE TABLE records(position INTEGER PRIMARY KEY,json TEXT,size INTEGER,path TEXT);"""
         )
         self.ordered = False
         self.count = 0
@@ -187,6 +203,9 @@ class RecordList:
     def extend(self, values):
         for value in values:
             self.append(value)
+            if self.count % 1000 == 0:
+                self.db.commit()
+        self.db.commit()
 
     def __iter__(self):
         order = "size,path COLLATE NOCASE" if self.ordered else "position"
@@ -221,6 +240,7 @@ class RecordList:
         self.count = min(self.count, count)
 
     def sort_by_size(self):
+        self.db.execute("CREATE INDEX IF NOT EXISTS records_size ON records(size,path)")
         self.ordered = True
 
     def close(self):

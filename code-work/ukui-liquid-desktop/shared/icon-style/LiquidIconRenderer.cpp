@@ -11,7 +11,13 @@ void LiquidIconRenderer::drawInteraction(QPainter &p, const QRectF &rect,
     p.save();
     QColor border=selected?accent:QColor(Qt::white);border.setAlpha(selected?205:105);
     p.setPen(QPen(border,selected?1.5:1.));
-    p.setBrush(QColor(255,255,255,hovered?18:8));
+    QLinearGradient wash(rect.topLeft(),rect.bottomLeft());
+    QColor tint=selected ? accent : QColor(Qt::white);
+    tint.setAlpha(selected ? 72 : 38);
+    wash.setColorAt(0,tint);
+    tint.setAlpha(selected ? 38 : 9);
+    wash.setColorAt(1,tint);
+    p.setBrush(wash);
     p.drawRoundedRect(rect.adjusted(.75,.75,-.75,-.75),rect.width()*.235,rect.width()*.235);
     p.restore();
 }

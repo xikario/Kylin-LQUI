@@ -11,7 +11,7 @@
 | 后台进程 | `src/KnowledgeJobController.cpp`、`src/JsonWorkerRequest.cpp` | 建库进程组生命周期；有界 JSON 请求、进度、超时与错误 |
 | 清单加载与预览 | `src/IndexSnapshotLoader.cpp`、`src/PreviewPane.cpp` | 后台读取流式清单、正文与图片预览 |
 | 清单与续跑 | `scripts/smart_space_indexer.py`、`scripts/snapshot_io.py` | 文件清单、磁盘复用缓存、两种清单格式、单次目录遍历 |
-| 建库与资源 | `scripts/knowledge_jobs.py`、`scripts/job_recovery.py`、`scripts/ocr_budget.py` | 扫描 → 文本 → 可选 OCR；资源限额、互斥和中断会话恢复 |
+| 建库与资源 | `scripts/knowledge_jobs.py`、`scripts/job_scheduler.py`、`native/src/scheduler.rs`、`scripts/job_recovery.py`、`scripts/ocr_budget.py` | 扫描 → 文本 → 可选 OCR；资源限额、互斥和中断会话恢复 |
 | 提取 | `scripts/smart_space_extract.py`、`scripts/text_safety.py`、`scripts/xml_safety.py`、`scripts/legacy_ppt.py` | 格式识别、有界文本、结构化正文、旧版演示和明确的部分提取 |
 | 知识库与查询 | `scripts/smart_space_knowledge.py`、`scripts/knowledge_library.py`、`scripts/failure_store.py` | SQLite / FTS、AIKB、索引迁移、只读查询、分类与修订号 |
 | OCR 与扩展数据源 | `scripts/ocr_environment.py`、`scripts/ocr_cache.py`、`scripts/provider_policy.py` | 语言预检、容量账本、外部程序身份和配置授权 |

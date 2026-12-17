@@ -55,14 +55,17 @@ int main(int argc,char **argv) {
         }
     }
     QImage large(3840,2160,QImage::Format_RGB32);large.fill(QColor(130,180,220));
-    QElapsedTimer timer;timer.start();const auto material=LiquidMaterial::prepare(large);
+    QElapsedTimer timer;timer.start();
+    auto material=LiquidMaterial::prepare(large);
+    if(!material.body.isNull()){qCritical()<<"prepare must defer CPU diffusion";return 1;}
+    LiquidMaterial::ensureDiffused(material);
     qInfo()<<"PASS material parity; 4K CPU preparation ms"<<timer.elapsed();
     if(qEnvironmentVariableIsSet("UKUI_LIQUID_MATERIAL_BENCHMARK")) {
         QList<qint64> original,shared;
         for(int i=0;i<9;++i) {
             timer.restart();const QImage a=legacyDiffuse(large,large.size(),2,3),b=legacyDiffuse(large,large.size(),1,2);
             original<<timer.elapsed();
-            timer.restart();const auto prepared=LiquidMaterial::prepare(large);shared<<timer.elapsed();
+            timer.restart();auto prepared=LiquidMaterial::prepare(large);LiquidMaterial::ensureDiffused(prepared);shared<<timer.elapsed();
             if(prepared.body!=a || prepared.clear!=b)return 2;
         }
         std::sort(original.begin(),original.end());std::sort(shared.begin(),shared.end());

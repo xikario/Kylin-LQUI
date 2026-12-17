@@ -18,6 +18,7 @@
 #include "SettingsHelp.h"
 #include "WindowIdentity.h"
 #include <QComboBox>
+#include <QCompleter>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFormLayout>
@@ -158,7 +159,18 @@ void Drawer::Preferences() {
     auto *width=number("窗口宽度","settingWidth",settings.width,360,1000," px",10);auto *height=number("窗口高度","settingHeight",settings.height,420,1400," px",10);
     auto *delay=number("失焦后收起","settingDelay",settings.hideDelay,200,3000," ms",50);
     auto *font=number("文字大小","settingFont",settings.fontSize,8,20," pt");
-    auto *translation=new QLineEdit(settings.translationLanguage,fields);translation->setObjectName("settingTranslationLanguage");translation->setMaxLength(80);translation->setToolTip("截图翻译的目标语言；点击翻译立即发送截图进行处理。");form->addRow("截图翻译语言",translation);
+    auto *translation=new QComboBox(fields);
+    translation->setObjectName("settingTranslationLanguage");
+    translation->setEditable(true);
+    translation->setInsertPolicy(QComboBox::NoInsert);
+    translation->addItems({"简体中文","繁体中文","英语","日语","韩语","法语","德语","西班牙语",
+                           "俄语","阿拉伯语","葡萄牙语","越南语","泰语"});
+    translation->lineEdit()->setMaxLength(80);
+    translation->lineEdit()->setPlaceholderText("搜索或输入自定义语言");
+    translation->completer()->setCompletionMode(QCompleter::PopupCompletion);
+    translation->completer()->setFilterMode(Qt::MatchContains);
+    translation->setCurrentText(settings.translationLanguage);
+    form->addRow("截图翻译语言",translation);
     auto *dictationNote=new QLabel("Codex 听写暂未接入。当前桌面客户端单次上限为 9 分 55 秒（26.928.21956 版本）。",fields);dictationNote->setObjectName("dictationAvailability");dictationNote->setWordWrap(true);form->addRow("语音听写",dictationNote);
     auto *directory=new QLineEdit(settings.directory,fields);directory->setObjectName("settingDirectory");form->addRow("工作目录",directory);
     auto *command=new QLineEdit(settings.command,fields);command->setObjectName("settingCommand");form->addRow("CLI 命令",command);
@@ -312,7 +324,14 @@ void Drawer::Preferences() {
     for(auto *slider:QList<QSlider*>{width,height,delay,font,limit,idle})
         connect(slider,&QSlider::valueChanged,dialog,[=]{applyImmediate();});
     connect(replyDefault,QOverload<int>::of(&QComboBox::activated),dialog,[=]{applyImmediate();});
-    connect(translation,&QLineEdit::editingFinished,dialog,[=]{*appliedTranslation=translation->text();applyImmediate();});
+    auto commitLanguage=[=]{
+        QString value=translation->currentText().trimmed();
+        if(value.isEmpty())value=Settings().translationLanguage;
+        translation->setCurrentText(value);
+        if(*appliedTranslation!=value){*appliedTranslation=value;applyImmediate();}
+    };
+    connect(translation,QOverload<int>::of(&QComboBox::activated),dialog,commitLanguage);
+    connect(translation->lineEdit(),&QLineEdit::editingFinished,dialog,commitLanguage);
     connect(resident,&QCheckBox::toggled,dialog,[=]{applyImmediate();});
     const auto resetBackend=[=]{
         modelReference->hide();
@@ -436,7 +455,7 @@ void Drawer::Preferences() {
         *applyingImmediate=true;
         width->setValue(defaults.width);height->setValue(defaults.height);
         delay->setValue(defaults.hideDelay);
-        font->setValue(defaults.fontSize);translation->setText(defaults.translationLanguage);*appliedTranslation=defaults.translationLanguage;limit->setValue(defaults.contextLimitK);idle->setValue(defaults.idleStopMinutes);
+        font->setValue(defaults.fontSize);translation->setCurrentText(defaults.translationLanguage);*appliedTranslation=defaults.translationLanguage;limit->setValue(defaults.contextLimitK);idle->setValue(defaults.idleStopMinutes);
         resident->setChecked(defaults.residentOnLogin);
         *applyingImmediate=false;applyImmediate();
     });
@@ -471,7 +490,7 @@ void Drawer::Preferences() {
         if(!QDir(directory->text()).exists()||command->text().trimmed().isEmpty()){applyError("请填写存在的目录和有效的 CLI 命令。");return;}
         if(draft->backend!=settings.backend&&backend->busy()){applyError("请先停止当前回复再切换后台。");return;}
         collectSelection();auto next=*draft;next.width=width->value();next.height=height->value();next.residentOnLogin=resident->isChecked();next.hideDelay=delay->value();next.fontSize=font->value();
-        next.translationLanguage=translation->text();next.directory=directory->text();next.command=command->text();next.permissions=permissions->currentData().toString();next.contextLimitK=limit->value();next.idleStopMinutes=idle->value();next.defaultReplyMode=replyDefault->currentData().toString();next.normalize();
+        next.translationLanguage=translation->currentText();next.directory=directory->text();next.command=command->text();next.permissions=permissions->currentData().toString();next.contextLimitK=limit->value();next.idleStopMinutes=idle->value();next.defaultReplyMode=replyDefault->currentData().toString();next.normalize();
         if(backend->busy()&&(next.backend!=settings.backend||next.command!=settings.command||next.directory!=settings.directory||next.permissions!=settings.permissions)){applyError("请先停止当前回复，再更改后台、命令、目录或权限。");return;}
         QString error;if(!ResidentStartup::save(resident->isChecked(),&error)){applyError("启动项保存失败："+error);return;}if(!next.save(&error)){applyError("保存失败："+error);return;}
         previewTimer->stop();saveTimer->stop();*immediateDirty=false;*savedResident=resident->isChecked();*appliedTranslation=next.translationLanguage;
@@ -483,7 +502,7 @@ void Drawer::Preferences() {
         surface->setAutoFillBackground(false);
     }
     const QList<QPair<QString,QString>> help{
-        {"settingTranslationLanguage","截图翻译使用的目标语言。点击翻译后立即处理截图，不会发送已有草稿。"},
+        {"settingTranslationLanguage","选择或输入目标语言，确认后即时保存。点击翻译后立即处理截图，不会发送已有草稿。"},
         {"settingResident","只保持界面常驻并预热背景；不会提前连接模型。模型后台休眠不关闭窗口进程。"},
         {"settingBackend","选择 CLI 后台；每个后台分别保留聊天和草稿，点击应用后切换。"},
         {"settingDefaultReplyMode","选择下次启动时使用快问快答还是普通思考；即时保存，不打断当前对话。两种模式分别保存模型配置和上下文。"},

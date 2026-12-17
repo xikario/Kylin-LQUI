@@ -341,6 +341,14 @@ private slots:
         controller.request(QPoint(300,300));QTest::qWait(180);QVERIFY(menu.isVisible());
         menu.close();QTest::qWait(150);QVERIFY(!menu.isVisible());
     }
+    void restartEngineMenuItem() {
+        CandidateWindow window;PanelAgent agent(window);QMenu *menu=nullptr;
+        for(auto *w:QApplication::topLevelWidgets()) if(w->objectName()=="liquidTrayMenu") menu=qobject_cast<QMenu *>(w);
+        QVERIFY(menu);
+        bool found=false;
+        for(auto *action:menu->actions()) if(action->text().contains(QStringLiteral("重启输入法引擎"))) found=true;
+        QVERIFY(found);
+    }
     void menuSurvivesPropertyUpdates() {
         CandidateWindow window;PanelAgent agent(window);QMenu *menu=nullptr;
         for(auto *w:QApplication::topLevelWidgets()) if(w->objectName()=="liquidTrayMenu") menu=qobject_cast<QMenu *>(w);

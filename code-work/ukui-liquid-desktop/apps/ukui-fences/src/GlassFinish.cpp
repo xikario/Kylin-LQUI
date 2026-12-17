@@ -118,44 +118,59 @@ QImage withScrim(const QImage &source, Scrim preset)
 QPainterPath squirclePath(const QRectF &rect, qreal radius)
 {
     // Pointer paints and desklet clips reuse the outline built for this geometry.
-    static thread_local QCache<QVector<qreal>, QPainterPath> outlines(128);
-    const QVector<qreal> key{rect.x(), rect.y(), rect.width(), rect.height(), radius};
+    static thread_local QCache<QVector<qint64>, QPainterPath> outlines(128);
+    const QVector<qint64> key{
+        qRound64(rect.x() * 100.0), qRound64(rect.y() * 100.0),
+        qRound64(rect.width() * 100.0), qRound64(rect.height() * 100.0),
+        qRound64(radius * 100.0)
+    };
     if (const auto *cached = outlines.object(key)) return *cached;
     const auto path = GlassCorners::path(rect, radius);
     outlines.insert(key, new QPainterPath(path));
     return path;
 }
 
-QImage withEdge(const QImage &source, const QPainterPath &outline, bool clip)
+QImage withEdge(const QImage &source, const QPainterPath &outline, bool clip, qreal radius)
 {
     if (source.isNull() || outline.isEmpty()) return source;
     QImage image = source.convertToFormat(QImage::Format_ARGB32_Premultiplied);
     image.setDevicePixelRatio(source.devicePixelRatio());
     QPainter p(&image);
-    p.setRenderHint(QPainter::Antialiasing);
+    p.setRenderHint(QPainter::Antialiasing, true);
     if (clip) {
         QImage mask(image.size(), QImage::Format_ARGB32_Premultiplied);
         mask.setDevicePixelRatio(image.devicePixelRatio());
         mask.fill(Qt::transparent);
-        { QPainter m(&mask); m.setRenderHint(QPainter::Antialiasing); m.fillPath(outline, Qt::white); }
+        {
+            QPainter m(&mask);
+            m.setRenderHint(QPainter::Antialiasing, true);
+            m.fillPath(outline, Qt::white);
+        }
         p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
         p.drawImage(0, 0, mask);
     }
-    // Only add light where glass already exists, and only inside the outline.
+    // Reuse the source alpha; do not clip again with Qt's low-precision path.
     p.setCompositionMode(QPainter::CompositionMode_SourceAtop);
-    p.setClipPath(outline);
     const QRectF bounds = outline.boundingRect();
     QLinearGradient light(bounds.topLeft(), bounds.bottomRight());
-    light.setColorAt(0, QColor(255, 255, 255, 52));
+    light.setColorAt(0.0, QColor(255, 255, 255, 52));
     light.setColorAt(0.45, QColor(255, 255, 255, 22));
-    light.setColorAt(1, QColor(255, 255, 255, 18));
-    p.setPen(QPen(QBrush(light), 2.0));  // half of the stroke lies inside the clip
+    light.setColorAt(1.0, QColor(255, 255, 255, 18));
+    // The shaped stroke is centered on the boundary, not inset. SourceAtop
+    // discards its outer half, leaving one logical pixel of inner highlight.
+    const qreal stroke = radius > 0.0 ? 1.0 : 2.0;
+    p.setPen(QPen(QBrush(light), stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     p.setBrush(Qt::NoBrush);
-    p.drawPath(outline);
+    if (radius > 0.0) {
+        p.drawPath(GlassCorners::path(bounds.adjusted(0.5, 0.5, -0.5, -0.5),
+                                      qMax(1.0, radius - 0.5)));
+    } else {
+        p.drawPath(outline);
+    }
     return image;
 }
 
-QImage withElevation(const QImage &source, const QPainterPath &outline)
+QImage withElevation(const QImage &source, const QPainterPath &outline, qreal taper)
 {
     if (source.isNull() || outline.isEmpty()) return source;
     const QRectF bounds = outline.boundingRect();
@@ -168,6 +183,21 @@ QImage withElevation(const QImage &source, const QPainterPath &outline)
     QPainter p(&image);
     p.setRenderHint(QPainter::Antialiasing);
     p.setCompositionMode(QPainter::CompositionMode_DestinationOver);
+    if (taper > 0) {
+        // Fade towards both corners instead of ending in a horizontal step.
+        const qreal reach = qMin(bounds.width()*.49, taper*1.45);
+        const qreal step = 1./source.devicePixelRatioF();
+        for (qreal y=0; y<depth; y+=step) {
+            QLinearGradient edge(bounds.left(),0,bounds.right(),0);
+            const QColor ink(0,0,0,qRound(32*qMax(0.,1.-(y+.5*step)/depth)));
+            const qreal t=reach/bounds.width();
+            edge.setColorAt(0,Qt::transparent);edge.setColorAt(t,ink);
+            edge.setColorAt(1-t,ink);edge.setColorAt(1,Qt::transparent);
+            p.fillRect(QRectF(bounds.left(),bottom+y,bounds.width(),qMin(step,depth-y)),edge);
+        }
+        p.end();
+        return image;
+    }
     p.setClipRect(QRectF(bounds.left(), bottom, bounds.width(), depth));
     QLinearGradient fade(0, bottom, 0, bottom + depth);
     fade.setColorAt(0, QColor(0, 0, 0, 36));

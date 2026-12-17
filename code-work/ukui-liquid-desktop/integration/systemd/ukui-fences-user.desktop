@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=ukui-fences
+Name[zh_CN]=ukui-fences 桌面分区
+Comment=Start ukui-fences via systemd --user
+Comment[zh_CN]=通过 systemd --user 启动 ukui-fences 桌面分区
+Exec=/bin/sh -c "systemctl --user import-environment DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP QT_QPA_PLATFORMTHEME QT_IM_MODULE GTK_IM_MODULE XMODIFIERS LANG; systemctl --user --no-block start ukui-fences.service ukui-fences-takeover.service"
+Icon=ukui-fences
+Terminal=false
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=0
+X-Kylin-Lqui-Systemd=true

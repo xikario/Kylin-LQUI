@@ -201,6 +201,22 @@ class ReviewRegressions(unittest.TestCase):
         finally:
             cache.db.close()
 
+    def test_cache_rejects_non_page_ledger_entry_before_eviction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "cache"
+            other = Path(tmp) / "keep.txt"
+            other.write_text("keep")
+            cache = ocr_cache.PageCache(folder)
+            try:
+                with cache.db:
+                    cache.db.execute("INSERT INTO pages VALUES(?,1,0)", (str(other),))
+                    cache.db.execute("UPDATE counters SET total=1,entries=1")
+                with self.assertRaisesRegex(OSError, "invalid cache ledger"):
+                    cache.save(folder / ("0" * 64 + ".txt"), "x", 1)
+                self.assertEqual(other.read_text(), "keep")
+            finally:
+                cache.db.close()
+
     def test_empty_ocr_pages_are_also_bounded(self):
         folder = self.root / "cache"
         cache = ocr_cache.PageCache(folder)

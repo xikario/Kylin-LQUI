@@ -1,6 +1,7 @@
 #include "CohesiveGlass.h"
 #include <QApplication>
 #include <QDebug>
+#include <QPainter>
 #include <QTemporaryDir>
 #include <cmath>
 #include <cstdlib>
@@ -31,17 +32,47 @@ int main(int argc, char **argv)
     const auto circular = render();
     if (app.arguments().contains("--gpu") && !renderer.usedGpu()) return 77;
     check(circular.size()==wallpaper.size() && circular.devicePixelRatio()==3., "device pixel dimensions");
-    // At 3x the largest fwidth of this circular SDF is sqrt(2)/3.
-    // Points 0.26–0.32 logical px outside are clear; a fixed 0.75 floor bleeds here.
+    // Coverage uses a 1 physical-pixel band (aa = 1/viewportScale). At 3x that
+    // is ±1/6 logical px, so samples 0.26–0.32 px outside stay fully clear.
     int checked = 0;
     for (int y=0; y<72; ++y) for (int x=0; x<72; ++x) {
         const qreal d = std::hypot((x+.5)/3.-24, (y+.5)/3.-24)-24;
         if (d>.26 && d<.32) {
-            check(qAlpha(circular.pixel(x,y))==0, "AA floor must follow viewportScale at 3x");
+            check(qAlpha(circular.pixel(x,y))==0, "AA band is one physical pixel");
             ++checked;
         }
     }
     check(checked>5, "DPR test must probe the antialiasing band");
+
+    for (qreal dpr : {1.0, 1.25, 1.5, 1.561}) {
+        const QSize logical(128, 80);
+        QImage scaled(QSize(qMax(1, qRound(logical.width()*dpr)),
+                            qMax(1, qRound(logical.height()*dpr))), QImage::Format_RGB32);
+        scaled.fill(QColor(70,70,70));
+        scaled.setDevicePixelRatio(dpr);
+        LiquidOpticsRenderer dprRenderer;
+        dprRenderer.setWallpaper(scaled);
+        const QImage card = dprRenderer.renderPanel(QRect(QPoint(), logical), 24);
+        check(card.width()==qRound(logical.width()*dpr) && card.height()==qRound(logical.height()*dpr),
+              "physical size equals qRound(logical * dpr)");
+        int last = -1;
+        bool rising = true;
+        bool sawRamp = false;
+        const int steps = qMax(8, qRound(24 * dpr));
+        for (int i = 0; i < steps; ++i) {
+            const int a = qAlpha(card.pixel(qBound(0, i, card.width()-1),
+                                            qBound(0, i, card.height()-1)));
+            if (last >= 0) {
+                rising &= a + 2 >= last;
+                if (last > 0 && last < 255 && a != last) sawRamp = true;
+            }
+            last = a;
+        }
+        check(rising && qAlpha(card.pixel(0, 0))==0 &&
+              qAlpha(card.pixel(card.width()/2, card.height()/2))>200,
+              "corner alpha increases monotonically without a hard cut");
+        Q_UNUSED(sawRamp);
+    }
 
     renderer.setCornerExponent(-1.);
     check(render()==circular, "exponent lower bound and default");

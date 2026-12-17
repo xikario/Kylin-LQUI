@@ -31,6 +31,9 @@ exit 73
     auto color=[&]{return canvas.wallpaperBackdrop(QRect(canvas.mapToGlobal(QPoint()),QSize(10,10)),1).pixelColor(5,5);};
     check(!canvas.startVideoWallpaperTrial(root+"/missing.mp4"),"missing trial media rejected without changing the wallpaper");
     QFile media(root+"/trial.mp4");media.open(QIODevice::WriteOnly);media.write("fixture");media.close();
+    qputenv("UKUI_FENCES_SAFE_MODE","1");
+    check(!canvas.startVideoWallpaperTrial(media.fileName()),"safe mode skips video wallpaper");
+    qunsetenv("UKUI_FENCES_SAFE_MODE");
     check(canvas.startVideoWallpaperTrial(media.fileName()),"valid local trial request accepted");
     canvas.stopVideoWallpaperTrial();settle(500);
     check(!state().value("active").toBool()&&color().red()>180,"cancel during first-frame extraction drops stale completion and restores original");

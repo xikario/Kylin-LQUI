@@ -85,7 +85,9 @@ class FollowupReview(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             return worker.open_db(str(self.path))
 
-    def add(self, db, ident, status="partial", issues=None, kind="pdf", original=None):
+    def add(
+        self, db, ident, status="partial", issues=None, kind="pdf", original=None, present=False
+    ):
         original = original or self.root / ("missing-%s.pdf" % ident)
         db.execute(
             "INSERT INTO documents(id,path,name,content_hash) VALUES(?,?,?,?)",
@@ -108,7 +110,7 @@ class FollowupReview(unittest.TestCase):
             (ident, status, json.dumps(issues or []), kind),
         )
         failure_store.store_metrics(db, ident, status, issues or [], kind)
-        worker.mark_availability(db, ident, False)
+        worker.mark_availability(db, ident, present)
         return original
 
     def old_absent(self, db, ident):
@@ -166,7 +168,7 @@ class FollowupReview(unittest.TestCase):
         ), contextlib.redirect_stdout(
             output
         ):
-            worker.build_locked(args,{})
+            worker.build_locked(args, {})
         return json.loads(output.getvalue().splitlines()[-1])
 
     def test_legacy_media_ocr_is_reused_and_signature_upgraded(self):
@@ -354,6 +356,7 @@ raise SystemExit(jobs.main())
             self.add(
                 db,
                 ident,
+                present=True,
                 issues=[
                     "format_limited",
                     "page_needs_ocr:2",
@@ -373,9 +376,48 @@ raise SystemExit(jobs.main())
         self.assertEqual(answer["ocrPending"]["emptyOcrPages"], 3000)
         self.assertEqual(answer["ocrPending"]["statisticsSource"], "summary")
 
+    def test_unseen_documents_excluded_from_ocr_pending_summary_and_legacy_scan(self):
+        db = self.database()
+        self.add(db, 1, present=True, issues=["page_needs_ocr:1", "page_needs_ocr:2"])
+        self.add(db, 2, issues=["image_needs_ocr"])
+        self.add(db, 3, issues=["page_needs_ocr:3"])
+        db.commit()
+        db.close()
+
+        fast_stats = lib.stats(self.path, True, True)
+        self.assertEqual(fast_stats["ocrPending"]["statisticsSource"], "summary")
+        self.assertEqual(fast_stats["ocrPending"]["documents"], 1)
+        self.assertEqual(fast_stats["ocrPending"]["pdfPages"], 2)
+        self.assertEqual(fast_stats["ocrPending"]["images"], 0)
+        self.assertEqual(fast_stats["ocrPending"]["actionableDocuments"], 1)
+        self.assertEqual(fast_stats["retainedAbsent"], 2)
+
+        # Verify min_bytes / ocr_mode actionable filtering distinguishes small skipped images.
+        db = self.database()
+        self.add(db, 4, present=True, issues=["image_needs_ocr"])
+        db.execute("UPDATE documents SET size=8192 WHERE id=4")
+        db.commit()
+        db.close()
+        filtered = lib.stats(self.path, True, True, ocr_min_bytes=30720, ocr_mode="all-pending")
+        self.assertEqual(filtered["ocrPending"]["images"], 1)
+        self.assertEqual(filtered["ocrPending"]["smallSkippedImages"], 1)
+        self.assertEqual(filtered["ocrPending"]["actionableImages"], 0)
+        self.assertEqual(filtered["ocrPending"]["actionableDocuments"], 1)
+
+        # Also verify legacy-scan fallback (when extraction_summary is missing) excludes unseen rows.
+        db = self.database()
+        db.execute("DELETE FROM extraction_summary")
+        db.commit()
+        db.close()
+        legacy_stats = lib.stats(self.path, True, False)
+        self.assertEqual(legacy_stats["ocrPending"]["statisticsSource"], "legacy-scan")
+        self.assertEqual(legacy_stats["ocrPending"]["documents"], 2)
+        self.assertEqual(legacy_stats["ocrPending"]["pdfPages"], 2)
+        self.assertEqual(legacy_stats["ocrPending"]["images"], 1)
+
     def test_legacy_fast_stats_unknown_then_explicit_upgrade(self):
         db = self.database()
-        self.add(db, 1, issues=["page_needs_ocr:1"])
+        self.add(db, 1, present=True, issues=["page_needs_ocr:1"])
         db.execute("DELETE FROM extraction_summary")
         db.commit()
         db.close()
@@ -391,7 +433,7 @@ raise SystemExit(jobs.main())
 
     def test_changed_issues_invalidate_summary_until_build(self):
         db = self.database()
-        self.add(db, 1, issues=["page_needs_ocr:1"])
+        self.add(db, 1, present=True, issues=["page_needs_ocr:1"])
         db.commit()
         db.execute(
             'UPDATE extraction_state SET issues_json=\'["page_needs_ocr:5","page_needs_ocr:6"]\''
@@ -593,7 +635,7 @@ raise SystemExit(jobs.main())
             worker.time, "monotonic", side_effect=lambda: clock[0]
         ), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(InterruptedError):
-                worker.build_locked(args,{})
+                worker.build_locked(args, {})
         self.assertEqual(lib.stats(self.path)["documents"], 2)
 
     def test_real_sqlite_quota_failure_preserves_text_and_explains_upgrade(self):

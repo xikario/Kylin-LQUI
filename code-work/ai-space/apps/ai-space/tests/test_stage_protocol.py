@@ -82,9 +82,9 @@ class LegacyWorkbookDiagnosticsTest(unittest.TestCase):
             import xlrd
 
             stdout = io.StringIO()
-            with mock.patch.object(xlrd, "open_workbook", open_workbook), contextlib.redirect_stdout(
-                stdout
-            ):
+            with mock.patch.object(
+                xlrd, "open_workbook", open_workbook
+            ), contextlib.redirect_stdout(stdout):
                 self.assertEqual(list(extract.Extraction(path).extract_xls()), [])
             self.assertEqual(stdout.getvalue(), "")
             self.assertEqual(released, [True])

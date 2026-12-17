@@ -54,9 +54,11 @@ static QImage wallpaper(QSize logical, qreal dpr)
 #include "selection_drag_test.h"
 #include "file_interaction_test.h"
 #include "fence_features_test.h"
+#include "fence_studio_test.h"
 #include "desklet_test.h"
 #include "music_test.h"
 #include "calendar_test.h"
+#include "widget_studio_test.h"
 #include "appearance_test.h"
 #include "desktop_refresh_test.h"
 #include "settings_center_test.h"
@@ -193,6 +195,10 @@ int main(int argc, char **argv)
     LiquidPopup::install(app);
     app.setOrganizationName("kylin");
     app.setApplicationName("ukui-fences");
+    if (app.arguments().value(1)=="--widget-studio" && argc==4)
+        return runWidgetStudio(isolated.path(),app.arguments().at(2),app.arguments().at(3));
+    if (app.arguments().value(1)=="--studio-preview" && argc==4)
+        return runFenceStudio(isolated.path(),app.arguments().at(2),app.arguments().at(3));
     if (app.arguments().contains("--surface-polish-only"))return desktopSurfacePolishTest(isolated.path());
     if (app.arguments().contains("--optional-desktop-only"))return optionalDesktopTest();
     if (app.arguments().contains("--fence-view-only"))

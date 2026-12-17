@@ -1,0 +1,7 @@
+[Unit]
+Description=Kylin-LQUI desktop recovery
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/kylin-lqui-recovery

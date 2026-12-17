@@ -7,6 +7,7 @@ and unsupported content are explicit, never a claim of perfect fidelity.
 """
 import datetime
 import hashlib
+import native_worker
 import os
 import posixpath
 import re
@@ -79,6 +80,7 @@ def run_to_file(arguments, output, timeout=120):
         result = run_ocr(arguments, stdout=handle, timeout=timeout)
     if result.returncode:
         raise RuntimeError("%s failed (%s)" % (Path(arguments[0]).name, result.returncode))
+    return getattr(result, "backend", "python")
 
 
 def detect_kind(path):
@@ -145,12 +147,135 @@ class Extraction:
         self.issues = []
         self.kind = "unknown"
         self.blocks = 0
+        self.backend = "python"
 
     def partial(self, reason):
         if self.status != "failed":
             self.status = "partial"
         if reason not in self.issues:
             self.issues.append(reason)
+
+    def decoded(self, spec, fallback, pages=False):
+        # A decoder may die after blocks have already entered the document savepoint.
+        # Verify the whole emitted prefix before resuming; never replay pages into OCR.
+        if not native_worker.enabled():
+            yield from fallback()
+            return
+        spec.update(limit=document_char_limit())
+        count = 0
+        prefix = hashlib.sha256()
+        stream = native_worker.records(spec)
+
+        def track(digest, loc, text):
+            loc = str(loc)
+            if pages:
+                digest.update(f"{len(loc)}:{loc}{len(text)}:{text}".encode("utf-8"))
+            else:
+                digest.update((loc + "\0" + text + "\0").encode("utf-8"))
+
+        issues = []
+        try:
+            for row in stream:
+                if not isinstance(row, list) or not row:
+                    break
+                if not pages and row[0] == "blocks" and len(row) == 2:
+                    data = row[1]
+                    if not isinstance(data, str) or not data.endswith("\0"):
+                        break
+                    fields = data[:-1].split("\0")
+                    if len(fields) % 2 or len(fields) > 512 or not all(fields):
+                        break
+                    count += len(fields) // 2
+                    prefix.update(data.encode("utf-8"))
+                    self.backend = "rust"
+                    pairs = iter(fields)
+                    yield from zip(pairs, pairs)
+                    continue
+                if row[0] == "done" and len(row) in (1, 2):
+                    if next(stream, False) is not False:
+                        break
+                    for reason in issues + row[1:]:
+                        self.partial(reason)
+                    self.backend = "rust"
+                    return
+                if row[0] == "partial" and len(row) == 2 and isinstance(row[1], str):
+                    if row[1] not in issues:
+                        issues.append(row[1])
+                    continue
+                if (
+                    len(row) != 3
+                    or row[0] != ("page" if pages else "block")
+                    or not isinstance(row[2], str)
+                    or (row[1] != count + 1 if pages else not isinstance(row[1], str))
+                ):
+                    break
+                count += 1
+                track(prefix, row[1], row[2])
+                self.backend = "rust"
+                yield row[1], row[2]
+        except (ValueError, OSError, subprocess.SubprocessError):
+            pass
+        finally:
+            stream.close()
+        self.backend = "python"
+        other = hashlib.sha256()
+        for loc, text in fallback():
+            if not pages:
+                text = text.replace("\x00", " ").strip()
+                if not text:
+                    continue
+            if count:
+                track(other, loc, text)
+                count -= 1
+                if not count and prefix.digest() != other.digest():
+                    raise RuntimeError("decoder prefix changed; retry required")
+            else:
+                yield loc, text
+        if count:
+            raise RuntimeError("decoder prefix incomplete; retry required")
+
+    def compound(self, fallback):
+        # Only pass streams selected by the OLE codec, not unrelated attachments.
+        import olefile
+        import legacy_ppt
+
+        if self.kind == "ppt-binary" and (
+            legacy_ppt.MAX_RECORDS,
+            legacy_ppt.MAX_DEPTH,
+            legacy_ppt.MAX_SECONDS,
+            legacy_ppt.MAX_STREAM_BYTES,
+        ) != (1000000, 64, 30, 128 << 20):
+            yield from fallback()
+            return
+        with tempfile.TemporaryDirectory(prefix="smart-space-ole-") as scratch:
+            spec = dict(kind=self.kind)
+            try:
+                with olefile.OleFileIO(str(self.path)) as ole:
+                    names = (
+                        ["WordDocument", "0Table"]
+                        if self.kind == "doc"
+                        else ["PowerPoint Document", "Current User"]
+                    )
+                    for index, field in enumerate(("path", "other")):
+                        name = names[index]
+                        limit = 4096 if name == "Current User" else 128 << 20
+                        size = ole.get_size(name)
+                        if not isinstance(size, int) or size > limit:
+                            raise ValueError("OLE stream limit")
+                        path = Path(scratch) / field
+                        with ole.openstream(name) as stream, path.open("xb") as output:
+                            shutil.copyfileobj(stream, output, 65536)
+                        if path.stat().st_size != size:
+                            raise ValueError("short OLE stream")
+                        if name == "WordDocument":
+                            with path.open("rb") as handle:
+                                if handle.read(12)[11] & 2:
+                                    names[1] = "1Table"
+                        spec[field] = str(path)
+            except (OSError, ValueError, IndexError):
+                yield from fallback()
+                return
+            yield from self.decoded(spec, fallback)
 
     def __iter__(self):
         self.kind = detect_kind(self.path)
@@ -159,8 +284,25 @@ class Extraction:
             raise ValueError("unsupported container: " + self.kind)
         total_chars = 0
         maximum = document_char_limit()
-        for locator, text in handler():
-            text = text.replace("\x00", " ").strip()
+        if self.kind in {"text", "rtf", "docx", "xlsx", "pptx", "odf"} and native_worker.enabled():
+            spec = dict(kind=self.kind, path=str(self.path.absolute()))
+            if self.kind == "text":
+                with open_regular_binary(self.path) as stream:
+                    spec["encoding"] = text_encoding(stream.read(65536))
+                spec["summary"] = (
+                    self.path.suffix.lower() == ".log"
+                    and self.path.stat().st_size > LOG_SUMMARY_THRESHOLD
+                )
+            source = self.decoded(spec, handler)
+        elif self.kind in {"ppt-binary", "doc"} and native_worker.enabled():
+            source = self.compound(handler)
+        else:
+            source = handler()
+        for locator, text in source:
+            # Rust trimmed before applying the character budget. Trimming again
+            # would change a block cut at a space and invalidate citations.
+            if self.backend != "rust" or self.kind in {"pdf", "image", "xls"}:
+                text = text.replace("\x00", " ").strip()
             if text:
                 if total_chars + len(text) > maximum:
                     self.partial("document_text_limit:%d" % maximum)
@@ -452,6 +594,15 @@ class Extraction:
                         value = str(value).strip()
                         if value:
                             values.append((col_no, value))
+                    if values and native_worker.enabled():
+                        row = native_worker.request(
+                            "biff_row", dict(row=row_no + 1, cells=values, headers=headers)
+                        )
+                        if isinstance(row, list) and len(row) == 2:
+                            self.backend = "rust"
+                            headers = {int(k): v for k, v in row[0].items()}
+                            yield "工作表:%s 行%d" % (name, row_no + 1), row[1]
+                            continue
                     is_header = not headers and len(values) >= 2
                     if is_header:
                         headers = {col: value[:160] for col, value in values}
@@ -553,7 +704,9 @@ class Extraction:
             raise RuntimeError("pdftotext not installed")
         with tempfile.TemporaryDirectory(prefix="smart-space-pdf-") as tmp:
             target = Path(tmp) / "text.txt"
-            result = subprocess.run(
+            from ocr_budget import run_pdf_tool
+
+            result = run_pdf_tool(
                 [pdftotext, "-layout", "-enc", "UTF-8", str(self.path), str(target)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
@@ -563,21 +716,26 @@ class Extraction:
             if result.returncode:
                 detail = result.stderr[:300].decode("utf-8", errors="replace").strip()
                 raise RuntimeError("pdftotext failed (%d): %s" % (result.returncode, detail))
-            page = 0
-            with target.open(encoding="utf-8") as stream:
-                buffer = ""
-                while True:
-                    value = stream.read(65536)
-                    buffer += value
-                    while "\f" in buffer:
-                        text, buffer = buffer.split("\f", 1)
-                        page += 1
-                        yield from self.pdf_page(text, page, tmp)
-                    if not value:
-                        if buffer.strip():
-                            page += 1
-                            yield from self.pdf_page(buffer, page, tmp)
-                        break
+            spec = dict(kind="pdf-layer", path=str(target))
+            for page, text in self.decoded(spec, lambda: self.pdf_layer(target), pages=True):
+                yield from self.pdf_page(text, page, tmp)
+
+    @staticmethod
+    def pdf_layer(target):
+        page = 0
+        with target.open(encoding="utf-8") as stream:
+            buffer = ""
+            while True:
+                value = stream.read(65536)
+                buffer += value
+                while "\f" in buffer:
+                    text, buffer = buffer.split("\f", 1)
+                    page += 1
+                    yield page, text
+                if not value:
+                    if buffer.strip():
+                        yield page + 1, buffer
+                    break
 
     def pdf_page(self, text, page, tmp):
         if text.strip():
@@ -586,7 +744,9 @@ class Extraction:
             if self.progress:
                 self.progress(dict(unit="currentPage", value=page))
             value = self.ocr_page(page, tmp)
-            if value.strip():
+            if value is None:
+                self.partial("page_needs_ocr:%d" % page)
+            elif value.strip():
                 yield "第 %d 页（OCR）" % page, value
             else:
                 self.partial("empty_ocr_page:%d" % page)
@@ -600,12 +760,9 @@ class Extraction:
         if not directory or os.environ.get("AI_SPACE_OCR_BYPASS_CACHE") == "1":
             return None
         path = self.ocr_cache_path(page)
-        try:
-            if path.is_file() and not path.is_symlink() and path.stat().st_size <= 2 * 1024 ** 2:
-                return path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            pass
-        return None
+        from ocr_cache import read
+
+        return read(path)
 
     def ocr_cache_path(self, page):
         info = self.path.stat()
@@ -617,19 +774,17 @@ class Extraction:
             info.st_ctime_ns,
         ):
             raise RuntimeError("source changed during OCR; cached pages not reused")
-        key = hashlib.sha256(
-            (
-                str(self.path.resolve())
-                + "|"
-                + str(self.source_revision)
-                + "|"
-                + str(page)
-                + "|"
-                + EXTRACTOR_VERSION
-                + "|"
-                + os.environ.get("AI_SPACE_OCR_LANGUAGES", "chi_sim+eng")
-            ).encode()
-        ).hexdigest()
+        key = native_worker.digest(
+            "|".join(
+                (
+                    str(self.path.resolve()),
+                    str(self.source_revision),
+                    str(page),
+                    EXTRACTOR_VERSION,
+                    os.environ.get("AI_SPACE_OCR_LANGUAGES", "chi_sim+eng"),
+                )
+            )
+        )
         return Path(os.environ["AI_SPACE_OCR_CACHE_DIR"]) / (key + ".txt")
 
     def save_ocr_cache(self, page, text):
@@ -656,6 +811,8 @@ class Extraction:
         cached = self.read_ocr_cache(page)
         if cached is not None:
             return cached
+        if os.environ.get("AI_SPACE_OCR_CACHE_ONLY") == "1":
+            return None
         result = self._ocr_page(page, tmp)
         self.save_ocr_cache(page, result)
         return result
@@ -698,17 +855,20 @@ class Extraction:
         if not self.ocr:
             self.partial("image_needs_ocr")
             return
-        if not shutil.which("tesseract"):
-            raise RuntimeError("tesseract not installed")
         cached = self.read_ocr_cache("image")
         if cached is not None:
             yield "图片全文（OCR）", cached
             return
+        if os.environ.get("AI_SPACE_OCR_CACHE_ONLY") == "1":
+            self.partial("image_needs_ocr")
+            return
+        if not shutil.which("tesseract"):
+            raise RuntimeError("tesseract not installed")
         with tempfile.TemporaryDirectory(prefix="smart-space-image-") as tmp:
             text = Path(tmp) / "ocr.txt"
             from ocr_environment import command
 
-            run_to_file(command(self.path), str(text), 120)
+            self.backend = run_to_file(command(self.path), str(text), 120)
             value = text.read_text(encoding="utf-8")
             self.save_ocr_cache("image", value)
             yield "图片全文（OCR）", value

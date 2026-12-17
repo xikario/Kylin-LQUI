@@ -30,25 +30,31 @@ SmartSpaceWidget::readIndexSnapshot(const QString &canonicalPath, const QString 
                                     const QStringList &excludedFolders, int maxItems)
 {
     IndexSnapshot snapshot;
-    auto pathExcluded = [&excludedFolders](const QString &path) {
-        for (const QString &folder : excludedFolders)
-            if (pathIsInside(path, folder))
-                return true;
-        return false;
-    };
     QJsonObject root;
     QVector<SmartSpaceEntry> loaded;
-    auto appendEntry = [&loaded, &pathExcluded](const QJsonObject &object) {
+    QVector<PathBoundary> excludedBoundaries;
+    auto extractRoots = [&snapshot](const QJsonObject &meta) {
+        snapshot.roots.clear();
+        for (const QJsonValue &value : meta.value(QStringLiteral("roots")).toArray()) {
+            const QString r = value.toString();
+            if (!r.isEmpty())
+                snapshot.roots << r;
+        }
+    };
+    auto appendEntry = [&loaded, &excludedBoundaries](const QJsonObject &object) {
         SmartSpaceEntry entry;
-        entry.path = normalizedPath(object.value(QStringLiteral("path")).toString());
-        entry.root = normalizedPath(object.value(QStringLiteral("root")).toString());
-        entry.parentPath = normalizedPath(object.value(QStringLiteral("parentPath")).toString());
+        entry.path = fastNormalizedPath(object.value(QStringLiteral("path")).toString());
+        entry.root = fastNormalizedPath(object.value(QStringLiteral("root")).toString());
+        entry.parentPath =
+            fastNormalizedPath(object.value(QStringLiteral("parentPath")).toString());
         if (entry.parentPath.isEmpty())
-            entry.parentPath = normalizedPath(QFileInfo(entry.path).absolutePath());
+            entry.parentPath = fastNormalizedPath(QFileInfo(entry.path).absolutePath());
         entry.name = object.value(QStringLiteral("name")).toString();
         if (entry.name.isEmpty())
             entry.name = QFileInfo(entry.path).fileName();
-        entry.suffix = object.value(QStringLiteral("suffix")).toString();
+        entry.suffix = object.value(QStringLiteral("suffix")).toString().toLower();
+        if (entry.suffix.startsWith(QLatin1Char('.')))
+            entry.suffix.remove(0, 1);
         if (entry.suffix.isEmpty() && !object.value(QStringLiteral("isDir")).toBool())
             entry.suffix = QFileInfo(entry.path).suffix().toLower();
         entry.category = object.value(QStringLiteral("category")).toString();
@@ -60,8 +66,8 @@ SmartSpaceWidget::readIndexSnapshot(const QString &canonicalPath, const QString 
         entry.size = static_cast<qint64>(object.value(QStringLiteral("size")).toDouble());
         entry.modified = QDateTime::fromString(object.value(QStringLiteral("modified")).toString(),
                                                Qt::ISODateWithMs);
-        if (!entry.path.isEmpty() && !pathExcluded(entry.path))
-            loaded.append(entry);
+        if (!entry.path.isEmpty() && !pathMatchesBoundaries(entry.path, excludedBoundaries))
+            loaded.append(std::move(entry));
     };
 
     bool loadedFromStream = false;
@@ -117,15 +123,19 @@ SmartSpaceWidget::readIndexSnapshot(const QString &canonicalPath, const QString 
                 value = qFromLittleEndian(encoded);
                 return true;
             };
-            auto readString = [&readExact, &readU32](QString &value) {
+            QByteArray encoded;
+            auto readString = [&readExact, &readU32, &encoded](QString &value) {
                 quint32 length = 0;
                 if (!readU32(length) || length > 64U * 1024U * 1024U)
                     return false;
-                QByteArray encoded;
+                if (length == 0) {
+                    value.clear();
+                    return true;
+                }
                 encoded.resize(static_cast<int>(length));
-                if (length > 0 && !readExact(encoded.data(), encoded.size()))
+                if (!readExact(encoded.data(), static_cast<int>(length)))
                     return false;
-                value = QString::fromUtf8(encoded);
+                value = QString::fromUtf8(encoded.constData(), static_cast<int>(length));
                 return true;
             };
 
@@ -177,8 +187,15 @@ SmartSpaceWidget::readIndexSnapshot(const QString &canonicalPath, const QString 
                     }
                 }
             }
-            if (streamOk)
+            if (streamOk) {
+                extractRoots(root);
+                if (!excludedFolders.isEmpty())
+                    excludedBoundaries = compilePathBoundaries(excludedFolders, snapshot.roots);
                 loaded.reserve(expectedItems);
+            }
+            QString lastRawRoot;
+            QString lastCleanRoot;
+            QString lastParentPath;
             while (streamOk && parsedItems < expectedItems) {
                 quint8 flags = 0;
                 qint64 size = 0;
@@ -196,19 +213,53 @@ SmartSpaceWidget::readIndexSnapshot(const QString &canonicalPath, const QString 
                     break;
                 }
                 ++parsedItems;
-                entry.path = normalizedPath(entry.path);
-                entry.root = normalizedPath(entry.root);
-                entry.parentPath = normalizedPath(QFileInfo(entry.path).absolutePath());
-                if (entry.name.isEmpty())
-                    entry.name = QFileInfo(entry.path).fileName();
+                entry.path = fastNormalizedPath(entry.path);
+                if (entry.root == lastRawRoot) {
+                    entry.root = lastCleanRoot;
+                } else {
+                    lastRawRoot = entry.root;
+                    lastCleanRoot = fastNormalizedPath(entry.root);
+                    entry.root = lastCleanRoot;
+                }
                 entry.isDir = (flags & 1U) != 0;
-                if (!entry.isDir)
-                    entry.suffix = QFileInfo(entry.path).suffix().toLower();
+                const int slash = entry.path.lastIndexOf(QLatin1Char('/'));
+                if (slash >= 0 && entry.path.startsWith(QLatin1Char('/'))) {
+                    const int parentLen = slash == 0 ? 1 : slash;
+                    if (!lastParentPath.isEmpty() && lastParentPath.size() == parentLen &&
+                        entry.path.startsWith(lastParentPath)) {
+                        entry.parentPath = lastParentPath;
+                    } else {
+                        entry.parentPath = entry.path.left(parentLen);
+                        lastParentPath = entry.parentPath;
+                    }
+                    if (entry.name.isEmpty())
+                        entry.name = entry.path.mid(slash + 1);
+                    if (!entry.isDir) {
+                        const int dot = entry.path.lastIndexOf(QLatin1Char('.'));
+                        if (dot > slash && dot + 1 < entry.path.size()) {
+                            QString ext = entry.path.mid(dot + 1);
+                            for (QChar ch : ext) {
+                                if (ch.isUpper()) {
+                                    ext = ext.toLower();
+                                    break;
+                                }
+                            }
+                            entry.suffix = std::move(ext);
+                        }
+                    }
+                } else {
+                    const QFileInfo info(entry.path);
+                    entry.parentPath = fastNormalizedPath(info.absolutePath());
+                    if (entry.name.isEmpty())
+                        entry.name = info.fileName();
+                    if (!entry.isDir)
+                        entry.suffix = info.suffix().toLower();
+                }
                 entry.size = size;
                 if (modifiedMs >= 0)
                     entry.modified = QDateTime::fromMSecsSinceEpoch(modifiedMs, Qt::UTC);
-                if (!entry.path.isEmpty() && !pathExcluded(entry.path))
-                    loaded.append(entry);
+                if (!entry.path.isEmpty() && !pathMatchesBoundaries(entry.path, excludedBoundaries))
+                    loaded.append(std::move(entry));
             }
             int zlibError = Z_OK;
             gzerror(archive, &zlibError);
@@ -254,6 +305,9 @@ SmartSpaceWidget::readIndexSnapshot(const QString &canonicalPath, const QString 
             return snapshot;
         }
         root = document.object();
+        extractRoots(root);
+        if (!excludedFolders.isEmpty())
+            excludedBoundaries = compilePathBoundaries(excludedFolders, snapshot.roots);
         const QJsonArray items = root.value(QStringLiteral("items")).toArray();
         loaded.reserve(items.size());
         for (const QJsonValue &value : items)

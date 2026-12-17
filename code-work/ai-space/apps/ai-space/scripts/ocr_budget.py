@@ -38,6 +38,9 @@ def run_ocr(arguments, stdout=None, timeout=120):
     wall_timeout = max(1, float(timeout)) * 100.0 / percent + 5
     memory = max(512, min(8192, int(os.environ.get("AI_SPACE_OCR_MEMORY_MB", "1024")))) * 1024 ** 2
     check_memory_pressure("OCR 启动")
+    result = supervised(arguments, stdout, timeout, percent, memory)
+    if result is not None:
+        return result
     environment = dict(
         os.environ, OMP_THREAD_LIMIT="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1"
     )
@@ -105,3 +108,92 @@ def run_ocr(arguments, stdout=None, timeout=120):
                 except ProcessLookupError:
                     pass
             child.wait()
+
+
+def supervised(arguments, stdout, timeout, percent, memory):
+    """Stream stdout directly to the caller's file; control travels separately."""
+    import json
+    import threading
+    import native_worker
+
+    if not native_worker.enabled() or native_worker.request("capabilities") != 2:
+        return None
+    command = [
+        str(native_worker.BINARY),
+        "--tool",
+        str(os.getpid()),
+        str(percent),
+        str(memory // 1024 ** 2),
+        str(int(timeout * 1000)),
+        *arguments,
+    ]
+    try:
+        child = subprocess.Popen(
+            command, stdout=stdout, stderr=subprocess.PIPE, env=native_worker.local_env()
+        )
+    except OSError:
+        return None  # No program started. Never replay a started tool.
+
+    def cancel(*_):
+        raise InterruptedError("OCR task paused; completed documents retained")
+
+    main = threading.current_thread() is threading.main_thread()
+    old = signal.signal(signal.SIGTERM, cancel) if main else None
+    deadline = time.monotonic() + max(1, timeout) * 100.0 / percent + 10
+    try:
+        while True:
+            try:
+                output, control = child.communicate(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(arguments, timeout)
+                directory = os.environ.get("AI_SPACE_STORAGE_DIRECTORY")
+                if directory:
+                    from knowledge_library import storage_plan
+
+                    storage_plan(
+                        directory,
+                        0,
+                        float(os.environ.get("AI_SPACE_RESERVE_GIB", "2")),
+                        float(os.environ.get("AI_SPACE_MAX_GIB", "32")),
+                    )
+        if child.returncode or len(control) > 32768:
+            raise RuntimeError("OCR supervisor interrupted")
+        status = json.loads(control)
+        if status.get("stop") == "cancel":
+            raise InterruptedError("OCR task paused; completed documents retained")
+        if status.get("stop") == "memory":
+            raise ResourcePressureError("系统可用内存不足，OCR 任务已暂停，已提交进度保留")
+        if status.get("stop") == "timeout":
+            raise subprocess.TimeoutExpired(arguments, timeout)
+        if "error" in status:
+            raise OSError(status["error"])
+        result = subprocess.CompletedProcess(
+            arguments, status["code"], output, bytes(status["stderr"])
+        )
+        result.backend = "rust"
+        return result
+    finally:
+        if main:
+            signal.signal(signal.SIGTERM, old)
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=1.5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+        child.wait()
+        child.stderr.close()
+        if child.stdout:
+            child.stdout.close()
+
+
+def run_pdf_tool(arguments, stdout, stderr, timeout, check):
+    memory = max(512, min(8192, int(os.environ.get("AI_SPACE_OCR_MEMORY_MB", "1024")))) * 1024 ** 2
+    result = supervised(arguments, stdout, timeout, 100, memory)
+    if result is None:
+        return subprocess.run(arguments, stdout=stdout, stderr=stderr, timeout=timeout, check=check)
+    if check:
+        result.check_returncode()
+    return result

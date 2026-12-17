@@ -1,6 +1,7 @@
 #include "PanelController.h"
 #include "DockIconPaint.h"
 #include "LiquidPopup.h"
+#include "CrashTrace.h"
 #include <QApplication>
 #include <QProxyStyle>
 #include <QStylePlugin>
@@ -41,6 +42,7 @@ public:
         painter->restore();
     }
     PanelStyle():QProxyStyle(QStyleFactory::create("ukui-default")) {
+        LquiCrashGuard::install("ukui-panel-liquid");
         setObjectName("ukuiliquidpanel");
         // Qt requests the style during QApplication construction. Install only
         // once its event loop is ready and all UKUI startup attributes exist.

@@ -30,11 +30,14 @@ int main(int argc, char **argv)
     parser.setApplicationDescription(QStringLiteral("AI空间 · 本地文件、OCR与知识库检索"));
     parser.addHelpOption();
     parser.addVersionOption();
-    for (const auto &name : {"show", "hide", "toggle", "settings", "quit", "status", "autostart", "settings-service"})
+    for (const auto &name :
+         {"show", "hide", "toggle", "settings", "quit", "status", "autostart", "settings-service"})
         parser.addOption(QCommandLineOption(QStringList{name}, name));
     parser.process(app);
-    if(parser.isSet("settings")&&LquiSettings::open("space:general"))return 0;
-    if(parser.isSet("settings-service"))qputenv("LQUI_SETTINGS_SERVICE","1");
+    if (parser.isSet("settings") && LquiSettings::open("space:general"))
+        return 0;
+    if (parser.isSet("settings-service"))
+        qputenv("LQUI_SETTINGS_SERVICE", "1");
     const QString method = parser.isSet("quit")       ? "quit"
                            : parser.isSet("status")   ? "status"
                            : parser.isSet("settings") ? "showSettings"
@@ -63,15 +66,22 @@ int main(int argc, char **argv)
     if (!parser.isSet("autostart") && !parser.isSet("settings-service"))
         qputenv("AI_SPACE_EXPLICIT_SHOW", "1");
     AiSpaceController controller;
-    LquiSettings::Bridge settingsBridge("space",[&](const QString &){return controller.settingsBridgeRoot();},[]{return QJsonArray{QJsonObject{{"id","general"},{"title","AI 空间"}}};});
+    LquiSettings::Bridge settingsBridge(
+        "space", [&](const QString &) { return controller.settingsBridgeRoot(); },
+        [] {
+            return QJsonArray{QJsonObject{{"id", "general"}, {"title", "AI 空间"}}};
+        });
     settingsBridge.registerOnSession();
-    QDBusServiceWatcher settingsWatcher("org.kylin.Lqui.Settings",bus,QDBusServiceWatcher::WatchForUnregistration,&app);
-    QObject::connect(&settingsWatcher,&QDBusServiceWatcher::serviceUnregistered,&controller,[&]{controller.quitSettingsService();});
+    QDBusServiceWatcher settingsWatcher("org.kylin.Lqui.Settings", bus,
+                                        QDBusServiceWatcher::WatchForUnregistration, &app);
+    QObject::connect(&settingsWatcher, &QDBusServiceWatcher::serviceUnregistered, &controller,
+                     [&] { controller.quitSettingsService(); });
     if (!bus.registerObject("/aiSpace", &controller,
                             QDBusConnection::ExportScriptableSlots |
                                 QDBusConnection::ExportAllSignals))
         return 1;
-    controller.initialize(!parser.isSet("hide") && !parser.isSet("autostart") && !parser.isSet("settings-service"),
+    controller.initialize(!parser.isSet("hide") && !parser.isSet("autostart") &&
+                              !parser.isSet("settings-service"),
                           parser.isSet("settings"));
     return app.exec();
 }

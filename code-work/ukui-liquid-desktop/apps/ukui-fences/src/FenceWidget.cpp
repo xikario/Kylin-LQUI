@@ -7,6 +7,7 @@
 #include <memory>
 #include "FenceWidget.h"
 #include "GlassFinish.h"
+#include "FenceMaterial.h"
 #include "CohesiveGlass.h"
 #include "LiquidPopup.h"
 #include <QDebug>
@@ -72,6 +73,28 @@ namespace {
 
 constexpr const char *kInternalFileDragMime =
     "application/x-ukui-fences-file-drag";
+
+// The 34-DIP header is also a persisted collapsed height. Keep the hit box
+// and geometry stable; center the lighter glyph further inside the glass rim.
+constexpr int kFoldInset = 21;
+constexpr int kFoldHitWidth = 36;
+
+void paintFold(QPainter &p, QPointF center, QColor ink, qreal expansion, bool hot)
+{
+    p.save();
+    p.translate(center);
+    if (hot) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(255,255,255,33));
+        p.drawRoundedRect(QRectF(-12,-11,24,22),8,8);
+    }
+    p.rotate(180*expansion);
+    ink.setAlphaF(ink.alphaF()*(hot ? 1. : .84));
+    p.setPen(QPen(ink,1.5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+    const QPointF points[] = {{-4.5,-2.25},{0,2.25},{4.5,-2.25}};
+    p.drawPolyline(points,3);
+    p.restore();
+}
 
 QPixmap titleBadge(const QIcon &icon, const QString &name, int side, qreal dpr)
 {
@@ -211,6 +234,8 @@ FenceWidget::FenceWidget(const QString &title,
             QRegion damage;
             if (m_glassHover > 0) damage |= pointerRimDamage(rim, m_glassPointer, 110);
             if (next > 0) damage |= pointerRimDamage(rim, pos, 110);
+            const QRect foldArea(width()-kFoldHitWidth,0,kFoldHitWidth,TITLE_H);
+            if (foldArea.contains(pos) || foldArea.contains(m_glassPointer.toPoint())) damage |= foldArea;
             m_glassPointer = pos;
             m_glassHover = next;
             if (!damage.isEmpty()) update(damage);
@@ -1615,7 +1640,7 @@ QPainterPath FenceWidget::fenceShapePath(bool glass) const
     if (m_collapsed || m_magneticEdge == MagneticEdge::None ||
         m_magneticContour.size() < 2) {
         const qreal inset = glass ? CohesiveGlass::DesktopInset : 0.;
-        return GlassFinish::squirclePath(QRectF(rect()).adjusted(inset,inset,-inset,-inset), 18);
+        return GlassFinish::squirclePath(QRectF(rect()).adjusted(inset,inset,-inset,-inset), glass ? FenceMaterial::Radius : 18.);
     }
 
     if (m_magneticEdge == MagneticEdge::Left) {
@@ -1649,7 +1674,7 @@ QPainterPath FenceWidget::fenceShapePath(bool glass) const
     // 异形套索只负责替换被磁吸的一侧；其余边缘仍应遵循标准圆角。
     // 与圆角矩形求交可同时修复右侧/底部直角和窗口 mask 的锯齿外溢。
     const QPainterPath roundedBounds =
-        GlassFinish::squirclePath(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 18);
+        GlassFinish::squirclePath(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), glass ? FenceMaterial::Radius : 18.);
     return path.intersected(roundedBounds).simplified();
 }
 
@@ -1734,21 +1759,24 @@ void FenceWidget::prepareGlassCache()
             QElapsedTimer timer; timer.start();
             // Keep the analytic shader for ordinary fences. Magnetic contours use
             // their original mask and extend to the widget edge.
-            const QRect body = shaped ? rect() : bgPath.boundingRect().toRect();
-            auto panel = canvas->renderLiquidGlass(body.translated(pos()),18.,
+            const QRect body = shaped ? rect() : bgPath.boundingRect().toAlignedRect();
+            auto panel = canvas->renderLiquidGlass(body.translated(pos()),FenceMaterial::Radius,
                                                    shaped ? bgPath : QPainterPath(),true);
             if (panel.isNull()) return;
+            // GPU SDF and the CPU antialiased mask already own coverage.
             panel = GlassFinish::withEdge(GlassFinish::withScrim(panel,GlassFinish::scrim()),
-                                          bgPath.translated(-body.topLeft()));
+                                          bgPath.translated(-body.topLeft()),
+                                          /*clip=*/false, shaped ? -1.0 : FenceMaterial::Radius);
             if (shaped) {
                 m_glassImage = panel;
             } else {
                 const qreal dpr = panel.devicePixelRatioF();
-                QImage padded(size()*dpr,QImage::Format_ARGB32_Premultiplied);
+                const QSize physSize(qMax(1, qRound(width() * dpr)), qMax(1, qRound(height() * dpr)));
+                QImage padded(physSize, QImage::Format_ARGB32_Premultiplied);
                 padded.setDevicePixelRatio(dpr);
                 padded.fill(Qt::transparent);
-                { QPainter inset(&padded); inset.drawImage(body.topLeft(),panel); }
-                m_glassImage = GlassFinish::withElevation(padded,bgPath);
+                { QPainter inset(&padded); inset.drawImage(body.topLeft(), panel); }
+                m_glassImage = GlassFinish::withElevation(padded, bgPath, FenceMaterial::Radius);
             }
             qInfo().noquote() << QStringLiteral("[glass] fence %1x%2 rebuilt in %3 ms")
                 .arg(width()).arg(height()).arg(timer.elapsed());
@@ -1765,7 +1793,7 @@ void FenceWidget::paintCollapseDrawer(QPainter &p)
     const qreal fullH = m_collapseSnapshot.height() / dpr;
     const qreal w = width(), h = height(), sw = m_collapseSnapshot.width();
     constexpr qreal rim = 10;
-    p.setClipPath(GlassFinish::squirclePath(QRectF(rect()), 18), Qt::IntersectClip);
+    p.setClipPath(fenceShapePath(m_liquidGlassEnabled), Qt::IntersectClip);
     p.setRenderHint(QPainter::SmoothPixmapTransform);
     // Panel: keep glyphs at their size and carry the rounded lower rim with
     // the edge. During the spring overshoot stretch a thin strip above it.
@@ -1809,14 +1837,8 @@ void FenceWidget::paintCollapseDrawer(QPainter &p)
     }
     // The chevron turns with the drawer: down when shut, up when open.
     p.setClipping(false);
-    p.save();
-    p.translate(w - 16, TITLE_H / 2.0);
-    p.rotate(180 * t);
-    p.setPen(QPen(m_hasTitleFont ? m_titleFontColor : QColor(Qt::white), 1.8,
-                  Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    const QPointF chevron[3] = {{-5, -3}, {0, 3}, {5, -3}};
-    p.drawPolyline(chevron, 3);
-    p.restore();
+    paintFold(p, QPointF(w-kFoldInset,TITLE_H/2.+(m_liquidGlassEnabled ? 5*t : 0)),
+              m_hasTitleFont ? m_titleFontColor : QColor(Qt::white), t, false);
 }
 
 void FenceWidget::paintEvent(QPaintEvent *event)
@@ -1881,48 +1903,59 @@ void FenceWidget::paintEvent(QPaintEvent *event)
     }
     if (!glass || m_editMode) p.drawPath(bgPath);
 
-    // ── 标题图标 + 标题文字 ────────────────────────────────────
-    int titleX = qMax(glass ? 16 : 12, magneticContentInset());
-    const int iconSz = 16;
-    p.drawPixmap(titleX, (TITLE_H - iconSz) / 2,
-                 titleBadge(m_titleIcon, m_titleIconThemeName, iconSz, devicePixelRatioF()));
-    titleX += iconSz + 7;
-    QFont fTitle;
-    if (m_hasTitleFont && !m_titleFontFamily.isEmpty())
-        fTitle.setFamily(m_titleFontFamily);
-    fTitle.setPixelSize(m_hasTitleFont ? m_titleFontSize : 13);
-    fTitle.setBold(m_hasTitleFont ? m_titleFontBold : true);
-    fTitle.setItalic(m_hasTitleFont ? m_titleFontItalic : false);
-    p.setFont(fTitle);
-    p.setPen(m_hasTitleFont ? m_titleFontColor : Qt::white);
-    // 右侧留 50px：38 给数量文字 + 12 给折叠箭头区域
-    p.drawText(QRect(titleX, 0, width() - titleX - 50, TITLE_H),
-               Qt::AlignVCenter | Qt::AlignLeft, m_title);
-
-    // ── 数量文字（右侧留 30px 给箭头）───────────────────────
-    QFont fCount;
-    fCount.setPixelSize(11);
-    p.setFont(fCount);
-    p.setPen(QColor(255, 255, 255, 170));
-    if (!m_embeddedWidget) {
-        p.drawText(QRect(0, 0, width() - 32, TITLE_H),
-                   Qt::AlignVCenter | Qt::AlignRight,
-                   QString("(%1)").arg(m_icons.size()));
-    }
-
-    // ── 折叠箭头（最右 30px 范围内）────────────────────────
-    p.setPen(QPen(m_hasTitleFont ? m_titleFontColor : QColor(Qt::white), 1.8));
-    const int ax = width() - 16;
-    const int ay = TITLE_H / 2;
-    if (m_hideCollapseArrow) {
-    } else if (m_collapsed) {
-        // ▼
-        p.drawLine(ax - 5, ay - 3, ax,     ay + 3);
-        p.drawLine(ax,     ay + 3, ax + 5, ay - 3);
+    // Keep the personal badge and typeface, with a small status dot only
+    // when the user has cleared the badge. Count follows the actual text.
+    int titleX = qMax(glass ? 18 : 14, magneticContentInset());
+    const QColor ink = m_hasTitleFont ? m_titleFontColor : QColor(Qt::white);
+    const int centerY = TITLE_H/2 + (glass && !m_collapsed ? 5 : 0);
+    if (hasTitleIcon()) {
+        const int side = 18;
+        p.drawPixmap(titleX, centerY-side/2,
+                     titleBadge(m_titleIcon, m_titleIconThemeName, side, devicePixelRatioF()));
+        titleX += side + 7;
     } else {
-        // ▲
-        p.drawLine(ax - 5, ay + 3, ax,     ay - 3);
-        p.drawLine(ax,     ay - 3, ax + 5, ay + 3);
+        p.setPen(Qt::NoPen);
+        p.setBrush(glass ? QColor(132,232,215) : ink);
+        p.drawEllipse(QPointF(titleX+9,centerY),3.5,3.5);
+        titleX += 25;
+    }
+    QFont titleFont = font();
+    if (m_hasTitleFont && !m_titleFontFamily.isEmpty()) titleFont.setFamily(m_titleFontFamily);
+    titleFont.setPixelSize(m_hasTitleFont ? m_titleFontSize : 14);
+    titleFont.setWeight(m_hasTitleFont ? (m_titleFontBold ? QFont::Bold : QFont::Normal) : QFont::DemiBold);
+    titleFont.setItalic(m_hasTitleFont && m_titleFontItalic);
+    QFont countFont = font();
+    countFont.setPixelSize(12);
+    countFont.setWeight(QFont::Normal);
+    const QFontMetrics titleMetrics(titleFont), countMetrics(countFont);
+    const int available = qMax(0, width()-kFoldHitWidth-titleX-4);
+    const QString count = QString::number(m_icons.size());
+    const int countWidth = countMetrics.horizontalAdvance(count)+2;
+    const bool showCount = !m_embeddedWidget && available >= countWidth+8+titleMetrics.horizontalAdvance(QStringLiteral("…"));
+    const int textWidth = available - (showCount ? countWidth+8 : 0);
+    const QString caption = titleMetrics.elidedText(m_title,Qt::ElideRight,textWidth);
+    const QRect titleRect(titleX,centerY-TITLE_H/2,textWidth,TITLE_H);
+    p.setFont(titleFont);
+    const auto flags=Qt::AlignVCenter|Qt::AlignLeft|Qt::TextSingleLine;
+    if (glass && ink.lightness()>160) {
+        p.setPen(QColor(0,12,30,90));
+        p.drawText(titleRect.translated(0,1),flags,caption);
+    }
+    p.setPen(ink);
+    p.drawText(titleRect,flags,caption);
+    if (showCount) {
+        const int x=titleX+qMin(textWidth,titleMetrics.horizontalAdvance(caption))+8;
+        QColor secondary=ink;
+        secondary.setAlphaF(ink.alphaF()*.74);
+        p.setPen(secondary);
+        p.setFont(countFont);
+        p.drawText(QRect(x,centerY-TITLE_H/2,countWidth,TITLE_H),flags,count);
+    }
+    if (!m_hideCollapseArrow) {
+        const auto center=QPointF(width()-kFoldInset,centerY);
+        const bool hot=glass && m_glassHover>.25 && m_glassPointer.y()<TITLE_H
+            && m_glassPointer.x()>width()-kFoldHitWidth;
+        paintFold(p,center,ink,m_collapsed ? 0. : 1.,hot);
     }
 
     const int viewportH = contentViewportHeight();
@@ -2010,8 +2043,8 @@ void FenceWidget::mousePressEvent(QMouseEvent *e)
     setFocus(Qt::MouseFocusReason);
     emit interactionStarted(this);
 
-    // ── 单击标题栏右侧30px：折叠/展开（原来是双击，现改为单击）──
-    if (e->pos().y() < TITLE_H && e->pos().x() > width() - 30 &&
+    // The fold target stays clickable in layout editing mode.
+    if (e->pos().y() < TITLE_H && e->pos().x() > width() - kFoldHitWidth &&
         !(m_editMode && hitEdge(e->pos()) != None)) {
         setCollapsed(!m_collapsed);
         e->accept();

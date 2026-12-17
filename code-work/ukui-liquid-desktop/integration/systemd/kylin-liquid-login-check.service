@@ -1,0 +1,9 @@
+[Unit]
+Description=Verify Kylin-LQUI desktop and input registration after login
+After=ukui-fences-takeover.service fcitx-liquid-panel.service
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/libexec/ukui-liquid-desktop/desktop_health.py --record --wait 40
+TimeoutStartSec=55

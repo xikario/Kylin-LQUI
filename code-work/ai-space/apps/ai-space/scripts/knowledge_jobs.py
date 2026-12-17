@@ -5,8 +5,9 @@ import contextlib
 import fcntl
 import json
 import resource
+import native_worker
 import sqlite3
-from ocr_budget import check_memory_pressure
+from job_scheduler import StageQueue
 import os
 from pathlib import Path
 import signal
@@ -30,7 +31,7 @@ from knowledge_library import (
 STRAY_LINE_REPORT_LIMIT = 20
 
 
-def forward_stage_output(process, check_resources):
+def forward_stage_output(process, check_resources, on_done=None):
     """Forward bounded JSONL and retain the worker's actionable final error."""
     buffer = b""
     last_error = {}
@@ -53,8 +54,7 @@ def forward_stage_output(process, check_resources):
             stray_lines += 1
             if stray_lines <= STRAY_LINE_REPORT_LIMIT:
                 sys.stderr.write(
-                    "AI空间: 已忽略后台阶段的非协议输出: %s\n"
-                    % value[:200].decode("utf-8", "replace").rstrip()
+                    "AI空间: 已忽略后台阶段的非协议输出: %s\n" % value[:200].decode("utf-8", "replace").rstrip()
                 )
             return
         emit(**payload)
@@ -63,6 +63,8 @@ def forward_stage_output(process, check_resources):
             last_progress = payload
         elif payload.get("done"):
             last_progress = {}
+            if on_done is not None:
+                on_done(payload)
         if payload.get("done") and payload.get("error"):
             last_error = payload
 
@@ -128,7 +130,12 @@ def main():
     parser.add_argument(
         "--ocr-languages", default=os.environ.get("AI_SPACE_OCR_LANGUAGES", "chi_sim+eng")
     )
+    parser.add_argument("--cloud-ocr-config", default="")
     args = parser.parse_args()
+    queue = StageQueue(args)
+    previous_handlers = {
+        sig: signal.signal(sig, queue.cancel) for sig in (signal.SIGTERM, signal.SIGINT)
+    }
     process = None
     temp_session = None
     try:
@@ -203,15 +210,6 @@ def main():
         )
         scripts = Path(__file__).resolve().parent
 
-        pause_requested = False
-
-        def paused(signum, frame):
-            nonlocal pause_requested
-            # selectors may swallow InterruptedError raised inside a signal
-            # handler. Check cancellation outside select(), at the next tick.
-            pause_requested = True
-
-        signal.signal(signal.SIGTERM, paused)
         try:
             os.nice(15)
         except OSError:
@@ -228,27 +226,39 @@ def main():
 
         def run(stage, command):
             nonlocal process
-            temp_session.stage(stage)
-            emit(task="pipeline", stage=stage, phase="start")
             storage_plan(directory, 0, args.reserve_gib, args.max_gib)
-            memory = max(512, min(8192, args.ocr_memory)) * 1024 ** 2
-            check_memory_pressure("建库启动")
+            budget = queue.start(stage)
+            temp_session.stage(stage)
+            memory = budget["memory"] * 1024 ** 2
+            env["AI_SPACE_RUST_THREADS"] = str(budget["threads"])
+            emit(
+                task="pipeline",
+                stage=stage,
+                phase="start",
+                schedulerBackend=queue.backend,
+                rustThreads=budget["threads"],
+                memoryMiB=budget["memory"],
+            )
+            if queue.state["cancel"]:
+                queue.poll()
 
             def worker_limits():
                 resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
 
+            argv = [sys.executable, *map(str, command)]
+            use_native = queue.backend == "rust" and native_worker.request("capabilities") == 2
+            if use_native:
+                argv = [str(native_worker.BINARY), "--stage", str(memory), *argv]
             process = subprocess.Popen(
-                [sys.executable, *map(str, command)],
+                argv,
                 env=env,
                 stdout=subprocess.PIPE,
-                preexec_fn=worker_limits,
+                preexec_fn=None if use_native else worker_limits,
                 pass_fds=(lock.fileno(), temp_session.fileno()),
             )
 
             def check_resources():
-                if pause_requested:
-                    raise InterruptedError("任务已暂停；已提交进度保留，当前未提交批次可能需要重新处理")
-                check_memory_pressure("建库运行", starting=False)
+                queue.poll()
                 try:
                     guard_storage(database, args.reserve_gib, args.max_gib)
                     storage_plan(directory, 0, args.reserve_gib, args.max_gib)
@@ -265,8 +275,13 @@ def main():
                             raise upgrade_space_error(database, plan) from error
                     raise
 
-            error = forward_stage_output(process, check_resources)
-            if process.returncode:
+            last_done = {}
+            error = forward_stage_output(
+                process, check_resources, on_done=lambda payload: last_done.update(payload)
+            )
+            if queue.state["cancel"]:
+                queue.poll()
+            if process.returncode or error:
                 message = error.get("error") or "%s failed (exit %s); 已提交进度保留" % (
                     stage,
                     process.returncode,
@@ -275,10 +290,16 @@ def main():
                     raise InterruptedError(message)
                 raise RuntimeError(message)
             process = None
-            state = dict(stage=stage, completed_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+            queue.finish(stage)
+            state = dict(
+                stage=stage,
+                completed=queue.state["completed"],
+                completed_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+            )
             pending = catalog / "job.json.partial"
             pending.write_text(json.dumps(state))
             os.replace(pending, catalog / "job.json")
+            return last_done
 
         def preserve_previous():
             if args.previous_db:
@@ -299,7 +320,8 @@ def main():
                         if not any(r["path"] == str(previous) for r in libraries["libraries"]):
                             libraries["libraries"].append(row)
 
-        if args.retry_documents_json:
+        next_stage = queue.next_stage()
+        if next_stage == "retry":
             if args.ocr:
                 from ocr_environment import preflight
 
@@ -364,12 +386,13 @@ def main():
                 done=True,
                 task="pipeline",
                 phase="retry-complete",
+                schedulerBackend=queue.backend,
                 db=str(database),
                 retried=len(selected),
                 retryFailures=failures,
             )
             return 0
-        if not args.ocr_only and not args.text_only:
+        if next_stage == "manifest":
             run(
                 "manifest",
                 [
@@ -427,15 +450,17 @@ def main():
                 raise RuntimeError(
                     "Empty inventory: refused to prune an existing knowledge library; use a new storage folder for an empty library"
                 )
-            if args.manifest_only:
+            if queue.next_stage() is None:
                 emit(
                     done=True,
                     task="pipeline",
                     phase="manifest-complete",
+                    schedulerBackend=queue.backend,
                     stage="manifest",
                     message="文件清单已完成，请继续第 2 步文本建库",
                 )
                 return 0
+        if queue.next_stage() == "text":
             run(
                 "text",
                 [
@@ -455,11 +480,49 @@ def main():
                 ],
             )
         preserve_previous()
-        emit(task="pipeline", stage="text", phase="ready", db=str(database))
-        if args.ocr or args.ocr_only:
-            from ocr_environment import preflight
+        if not args.ocr_only:
+            emit(task="pipeline", stage="text", phase="ready", db=str(database))
+        cloud_ocr_summary = None
+        if queue.next_stage() == "cloud-ocr":
+            cfg_path = Path(args.cloud_ocr_config).expanduser()
+            cloud_cfg = {}
+            if cfg_path.is_file() and not cfg_path.is_symlink():
+                try:
+                    cloud_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError, UnicodeError):
+                    pass
+            if (
+                isinstance(cloud_cfg, dict)
+                and cloud_cfg.get("enabled")
+                and str(cloud_cfg.get("api_key", "")).strip()
+            ):
+                cloud_ocr_summary = run(
+                    "cloud-ocr",
+                    [
+                        scripts / "cloud_ocr_alibaba.py",
+                        "--db",
+                        database,
+                        "--cache-dir",
+                        directory / "ocr-cache",
+                        "--usage-log",
+                        directory / "cloud-ocr-usage.jsonl",
+                        "--config",
+                        cfg_path,
+                        "--ocr-languages",
+                        args.ocr_languages,
+                        "--jsonl",
+                    ],
+                )
+                if cloud_cfg.get("cache_only_local", True):
+                    env["AI_SPACE_OCR_CACHE_ONLY"] = "1"
+            else:
+                # Never mark a disabled cloud stage as completed.
+                queue.state["cloud"] = False
+        if queue.next_stage() == "ocr":
+            if env.get("AI_SPACE_OCR_CACHE_ONLY") != "1":
+                from ocr_environment import preflight
 
-            preflight()
+                preflight()
             if not database.exists():
                 raise ValueError("Run manifest and text stages before OCR")
             run(
@@ -481,15 +544,20 @@ def main():
                     args.overlap,
                 ],
             )
+        if queue.next_stage() is not None:
+            raise RuntimeError("建库任务未完成")
         summary = stats(database)
+        extra_fields = {"cloudOcr": cloud_ocr_summary} if cloud_ocr_summary else {}
         emit(
             done=True,
             task="pipeline",
             phase="complete",
+            schedulerBackend=queue.backend,
             ocr=args.ocr or args.ocr_only,
             db=str(database),
             documents=summary["documents"],
             extractionStates=summary["extractionStates"],
+            **extra_fields,
         )
         return 0
     except Exception as exc:
@@ -504,11 +572,19 @@ def main():
             error=message,
             errorType=type(exc).__name__,
             paused=isinstance(exc, InterruptedError),
+            schedulerBackend=queue.backend,
         )
         return 1
     finally:
         if process and process.poll() is None:
-            process.terminate()
+            # Qt starts a private session. Include parser grandchildren when
+            # memory pressure or a direct signal stops just the supervisor.
+            if os.getsid(0) == os.getpid():
+                os.killpg(os.getpid(), signal.SIGTERM)
+                os.killpg(os.getpid(), signal.SIGCONT)
+            else:
+                process.terminate()
+                process.send_signal(signal.SIGCONT)
             try:
                 process.wait(timeout=3)
             except subprocess.TimeoutExpired:
@@ -516,6 +592,8 @@ def main():
                 process.wait()
         if temp_session:
             temp_session.cleanup()
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
 
 
 if __name__ == "__main__":

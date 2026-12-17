@@ -1,6 +1,7 @@
 #include "GlassCorners.h"
 #include "LiquidMaterial.h"
 #include "LiquidOpticsRenderer.h"
+#include "ShapeField.h"
 #include "../../effects/EffectsPolicy.h"
 #include <QDebug>
 #include <QCoreApplication>
@@ -13,12 +14,12 @@
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLFunctions>
 #include <QOpenGLShaderProgram>
-#include <QOpenGLTexture>
 #include <QPainter>
 #include <QPainterPath>
 #include <QVector2D>
 #include <QVector4D>
 #include <cmath>
+#include <cstring>
 
 namespace {
 // Body diffusion (~7 logical pixels). Keep colour and large features intact.
@@ -32,46 +33,16 @@ QByteArray resource(const char *path)
     return file.readAll();
 }
 
-// Arbitrary magnetic contours: signed distance in logical pixels, encoded in
-// RG16 (1/64 px), plus independently antialiased coverage in B. Calculated only
-// when shape/geometry changes, never on pointer frames. Original GLSL is kept
-// untouched; the adapter uses this field in its distance/normal functions.
-QImage shapeField(const QPainterPath &path, QSize pixels, qreal dpr)
+QImage packedRgba(const QImage &src)
 {
-    if (path.isEmpty()) return {};
-    QImage mask(pixels, QImage::Format_ARGB32_Premultiplied);
-    mask.fill(Qt::transparent);
-    { QPainter p(&mask); p.setRenderHint(QPainter::Antialiasing); p.scale(dpr,dpr); p.fillPath(path,Qt::white); }
-    const QPolygonF polygon = path.toFillPolygon();
-    struct Segment { qreal x,y,dx,dy,inverseLength; };
-    QVector<Segment> segments;
-    segments.reserve(polygon.size());
-    for (int i=0; i+1<polygon.size(); ++i) {
-        const QPointF delta=polygon[i+1]-polygon[i];
-        const qreal length=QPointF::dotProduct(delta,delta);
-        segments.append({polygon[i].x(),polygon[i].y(),delta.x(),delta.y(),length>0 ? 1.0/length : 0});
-    }
-    QImage field(pixels, QImage::Format_RGB32);
-    for (int y=0; y<pixels.height(); ++y) {
-        auto *out = reinterpret_cast<QRgb *>(field.scanLine(y));
-        const auto *coverage = reinterpret_cast<const QRgb *>(mask.constScanLine(y));
-        for (int x=0; x<pixels.width(); ++x) {
-            const qreal px=(x+0.5)/dpr, py=(y+0.5)/dpr;
-            // Optical influence ends well before this distance.
-            qreal distanceSquared = 128*128;
-            for (const auto &edge : segments) {
-                const qreal ox=px-edge.x, oy=py-edge.y;
-                const qreal t=qBound(0.0,(ox*edge.dx+oy*edge.dy)*edge.inverseLength,1.0);
-                const qreal nx=ox-t*edge.dx, ny=oy-t*edge.dy;
-                distanceSquared=qMin(distanceSquared,nx*nx+ny*ny);
-            }
-            const int alpha=qAlpha(coverage[x]);
-            const qreal distance=std::sqrt(distanceSquared)*(alpha>=128 ? -1 : 1);
-            const int encoded=qBound(0,qRound(32768+distance*64),65535);
-            out[x]=qRgb(encoded/256,encoded%256,alpha);
-        }
-    }
-    return field;
+    QImage rgba = (src.format() == QImage::Format_RGBA8888)
+        ? src : src.convertToFormat(QImage::Format_RGBA8888);
+    if (rgba.bytesPerLine() == rgba.width() * 4) return rgba;
+    QImage packed(rgba.size(), QImage::Format_RGBA8888);
+    const int row = rgba.width() * 4;
+    for (int y = 0; y < rgba.height(); ++y)
+        std::memcpy(packed.scanLine(y), rgba.constScanLine(y), size_t(row));
+    return packed;
 }
 
 } // namespace
@@ -80,6 +51,47 @@ QImage shapeField(const QPainterPath &path, QSize pixels, qreal dpr)
 // input textures: only context, linked program and reusable output FBO.
 class LiquidOpticsRenderer::Backend {
 public:
+    struct TextureSlot {
+        GLuint id = 0;
+        QSize size;
+
+        void upload(QOpenGLFunctions *gl, const QImage &src) {
+            const QImage rgba = packedRgba(src);
+            if (id == 0) {
+                gl->glGenTextures(1, &id);
+                gl->glBindTexture(GL_TEXTURE_2D, id);
+                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            } else {
+                gl->glBindTexture(GL_TEXTURE_2D, id);
+            }
+            gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            if (size != rgba.size()) {
+                size = rgba.size();
+                gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, size.width(), size.height(),
+                                 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.constBits());
+            } else {
+                gl->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, size.width(), size.height(),
+                                    GL_RGBA, GL_UNSIGNED_BYTE, rgba.constBits());
+            }
+        }
+
+        void bind(QOpenGLFunctions *gl, GLenum unit) const {
+            gl->glActiveTexture(unit);
+            gl->glBindTexture(GL_TEXTURE_2D, id);
+        }
+
+        void destroy(QOpenGLFunctions *gl) {
+            if (id != 0) {
+                gl->glDeleteTextures(1, &id);
+                id = 0;
+                size = {};
+            }
+        }
+    };
+
     static std::shared_ptr<Backend> acquire() {
         Q_ASSERT(QCoreApplication::instance() &&
                  QThread::currentThread() == QCoreApplication::instance()->thread());
@@ -95,8 +107,20 @@ public:
     }
     ~Backend() {
         const bool current=context.isValid() && context.makeCurrent(&surface);
+        if (current) {
+            auto *gl = context.functions();
+            sourceSlot.destroy(gl);
+            shapeSlot.destroy(gl);
+        }
         framebuffer.reset();
+        kawaseDown1.reset();
+        kawaseDown2.reset();
+        kawaseUp1.reset();
+        kawaseBody.reset();
+        kawaseClear.reset();
         programStorage.reset();
+        kawaseDownProgram.reset();
+        kawaseUpProgram.reset();
         if (current) context.doneCurrent();
     }
 
@@ -112,7 +136,7 @@ public:
         qWarning() << "[LiquidGlass] reporting" << kind << "to session effects health";
         LquiEffects::reportFailure(QStringLiteral("liquid-glass"), QString::fromLatin1(kind), severe);
     }
-    QImage render(const QImage &body, const QImage &clear, QSize logical, qreal dpr,
+    QImage render(const QImage &source, const QRect &pixels, QSize logical, qreal dpr,
                   float radius, const QImage &shape, const LiquidOpticsRenderer &material,
                   int control, QVector2D smoke) {
         if (!attempted) {
@@ -125,8 +149,8 @@ public:
         }
         if (!ready || !context.makeCurrent(&surface)) return {};
         QElapsedTimer frame; frame.start();
-        const QImage result=draw(body, clear, logical, dpr, radius, shape, material, control, smoke);
-        context.doneCurrent(); // textures were released by draw() before this
+        const QImage result=draw(source, pixels, logical, dpr, radius, shape, material, control, smoke);
+        context.doneCurrent();
         if (result.isNull()) reportTrouble("gpu-render-failed", false);
         else if (++renderedFrames > WarmupFrames && frame.elapsed() > SlowFrameMs)
             reportTrouble("gpu-slow", false); // driver stall after warm-up
@@ -148,6 +172,9 @@ private:
         auto &program=*programStorage;
     const QByteArray vertex =
         "#version 120\nattribute vec2 aPosition; varying vec2 uv;\n"
+        "void main(){uv=vec2(aPosition.x*0.5+0.5,0.5-aPosition.y*0.5); gl_Position=vec4(aPosition,0.0,1.0);}";
+    const QByteArray kawaseVertex =
+        "#version 120\nattribute vec2 aPosition; varying vec2 uv;\n"
         "void main(){uv=(aPosition+1.0)*0.5; gl_Position=vec4(aPosition,0.0,1.0);}";
     QByteArray upstream=resource(":/liquid-optics/glass.glsl");
     const QByteArray snells=resource(":/liquid-optics/snells-glass.glsl");
@@ -158,18 +185,27 @@ private:
     upstream.replace("#include \"snells-glass.glsl\"", snells);
     upstream.replace("float roundedRectangleDist(", "float roundedBoxDist(");
     upstream.replace("vec2 gradSdRoundedBox(", "vec2 boxGradient(");
+    upstream.replace("processSnellSample(texUnit, uv,", "processSnellSample(texUnit, sourceUv,");
+    upstream.replace("clamp(baseUv + shiftG, 0.0, 1.0)",
+                     "clamp(baseUv + vec2(shiftG.x, -shiftG.y), 0.0, 1.0)");
+    upstream.replace("clamp(baseUv + shiftR, 0.0, 1.0)",
+                     "clamp(baseUv + vec2(shiftR.x, -shiftR.y), 0.0, 1.0)");
+    upstream.replace("clamp(baseUv + shiftB, 0.0, 1.0)",
+                     "clamp(baseUv + vec2(shiftB.x, -shiftB.y), 0.0, 1.0)");
     const QByteArray fragment = QByteArray(
         "#version 120\n#define texture texture2D\n"
-        "uniform sampler2D texUnit; uniform sampler2D bodyUnit; varying vec2 uv;\n"
-        "uniform vec2 halfpixel; uniform float viewportScale;\n"
+        "uniform sampler2D texUnit; uniform sampler2D bodyUnit; uniform sampler2D sourceUnit; varying vec2 uv;\n"
+        "uniform vec2 halfpixel; uniform float viewportScale; uniform vec2 sourceUvMin; uniform vec2 sourceUvMax; uniform float clarityAmount;\n"
         "uniform vec2 panelSize; uniform float panelRadius; uniform int controlMode;\n"
         "uniform float lightSurface; uniform float shadeStrength; uniform float highlightStrength; uniform float chromaStrength; uniform float liquidStrength;\n"
-        "uniform vec4 ambientTint; uniform int grainEnabled;\n"
+        "uniform vec4 ambientTint; uniform int grainEnabled; uniform int preciseCorners;\n"
         "uniform sampler2D shapeUnit; uniform int shaped; uniform int surfaceFinish; uniform vec2 adaptiveSmoke;\n"
+        "vec2 sourceUv;\n"
         "float roundedRectangleDist(vec2 p,vec2 b,vec4 r);\n"
         "vec2 gradSdRoundedBox(vec2 p,vec2 b,float r);\n") + upstream + R"GLSL(
 float contourDistance(vec2 position) {
-    vec2 encoded=texture2D(shapeUnit,clamp(position/panelSize+0.5,0.0,1.0)).rg;
+    vec2 opticalUv=clamp(position/panelSize+0.5,0.0,1.0);
+    vec2 encoded=texture2D(shapeUnit,vec2(opticalUv.x,1.0-opticalUv.y)).rg;
     return (dot(encoded,vec2(65280.0,255.0))-32768.0)/64.0;
 }
 float roundedRectangleDist(vec2 p,vec2 b,vec4 r) {
@@ -181,11 +217,12 @@ vec2 gradSdRoundedBox(vec2 p,vec2 b,float r) {
                 contourDistance(p+vec2(0.0,1.0))-contourDistance(p-vec2(0.0,1.0)))*0.5;
 }
 void main() {
+    sourceUv=mix(sourceUvMin,sourceUvMax,uv);
     vec2 halfSize=panelSize*0.5;
-    vec2 position=uv*panelSize-halfSize;
+    vec2 position=vec2(uv.x,1.0-uv.y)*panelSize-halfSize;
     vec4 radii=vec4(panelRadius);
     float d=roundedRectangleDist(position,halfSize,radii);
-    float aa = max(fwidth(d), 0.75 / max(viewportScale, 1.0));
+    float aa = 1.0 / max(viewportScale, 1.0);
     // Preserve upstream Snell optics but separate them from diffuse content.
     float inside=max(-d,0.0);
     float edgeFactor=1.0-clamp(inside/edgeSizePixels,0.0,1.0);
@@ -193,7 +230,7 @@ void main() {
     vec4 normalRadii=clamp(radii*2.0,min(64.0,min(halfSize.x,halfSize.y)),min(128.0,min(halfSize.x,halfSize.y)));
     if(controlMode>0)
         normalRadii=vec4(min(panelRadius*1.5,min(halfSize.x,halfSize.y)*0.9));
-    vec3 optical=texture2D(texUnit,uv).rgb;
+    vec3 optical=texture2D(texUnit,sourceUv).rgb;
     if(surfaceFinish==0 || refractionStrength>0.001)
         optical=snellsRefraction(position,halfSize,normalRadii,
             min(halfSize.x,halfSize.y),d,concave).color.rgb;
@@ -204,7 +241,13 @@ void main() {
                  *min(liquidStrength,1.0);
     }
     if(surfaceFinish==3)clearRim=0.0;
-    vec3 rgb=mix(texture2D(bodyUnit,uv).rgb,optical,clearRim);
+    vec3 bodyRgb=texture2D(bodyUnit,sourceUv).rgb;
+    if(clarityAmount>0.0) {
+        vec3 raw=texture2D(sourceUnit,sourceUv).rgb;
+        bodyRgb=mix(bodyRgb,raw,clarityAmount);
+        optical=mix(optical,raw,clarityAmount);
+    }
+    vec3 rgb=mix(bodyRgb,optical,clearRim);
     float lum=dot(rgb,vec3(0.299,0.587,0.114));
     // Neutral adaptive scrim: no blue pigment or near-opaque graphite fill.
     // White reaches ~145/255 in the body, clear edges keep 88% transmission.
@@ -213,7 +256,7 @@ void main() {
     // Nested glass samples the already-rendered panel, never icons/text.
     // Do not apply the panel's dark scrim or saturation a second time.
     if(controlMode>0) {
-        rgb=mix(texture2D(bodyUnit,uv).rgb,optical,1.0-smoothstep(2.0,12.0,inside));
+        rgb=mix(texture2D(bodyUnit,sourceUv).rgb,optical,1.0-smoothstep(2.0,12.0,inside));
         rgb=mix(rgb,vec3(1.0),controlMode==2 ? 0.035 : 0.075);
         if(controlMode==2) rgb*=0.91;
     }
@@ -244,7 +287,7 @@ void main() {
         // with a bounded slope, instead of a separate gray/black material on
         // each side of a bright-window boundary. Keep Snell only in a fine rim.
         float narrowRim=1.0-smoothstep(0.8,5.0,inside);
-        vec3 scene=mix(texture2D(bodyUnit,uv).rgb,optical,narrowRim*0.35);
+        vec3 scene=mix(texture2D(bodyUnit,sourceUv).rgb,optical,narrowRim*0.35);
         vec3 smoke=vec3(0.17+0.10*adaptiveSmoke.y)+(scene-vec3(adaptiveSmoke.y))*0.22;
         float line=exp(-pow((inside-1.0)/0.75,2.0));
         float inner=exp(-pow((inside-3.2)/1.6,2.0));
@@ -262,6 +305,17 @@ void main() {
     }
     float coverage=1.0-smoothstep(-aa*0.5,aa*0.5,d);
     if(shaped>0) coverage=texture2D(shapeUnit,uv).b;
+    else if(preciseCorners!=0 && abs(d)<aa &&
+            all(greaterThan(abs(position),halfSize-vec2(panelRadius)))) {
+        // Integrate only pixels crossing an arc. The optical samples stay at 1x.
+        vec2 pixelSize=panelSize/max(vec2(1.0),floor(panelSize*viewportScale+0.5));
+        float hits=0.0;
+        for(int j=0;j<4;++j) for(int i=0;i<4;++i) {
+            vec2 samplePos=position+(vec2(float(i),float(j))-1.5)*pixelSize*0.25;
+            hits+=1.0-step(0.0,roundedBoxDist(samplePos,halfSize,radii));
+        }
+        coverage=hits/16.0;
+    }
     // A subtractive tint leaves the strongest wallpaper channel unchanged.
     if (controlMode == 0) {
         float peak = max(max(ambientTint.r, ambientTint.g), ambientTint.b);
@@ -287,46 +341,173 @@ void main() {
         context.doneCurrent();
         return false;
     }
+    const QByteArray kawaseDownFrag =
+        "#version 120\nuniform sampler2D uTex; uniform vec2 uHalfPixel; uniform float uOffset;\n"
+        "varying vec2 uv;\nvoid main(){\n"
+        "vec4 sum=texture2D(uTex,uv)*4.0;\n"
+        "sum+=texture2D(uTex,uv-uHalfPixel*uOffset);\n"
+        "sum+=texture2D(uTex,uv+uHalfPixel*uOffset);\n"
+        "sum+=texture2D(uTex,uv+vec2(uHalfPixel.x,-uHalfPixel.y)*uOffset);\n"
+        "sum+=texture2D(uTex,uv-vec2(uHalfPixel.x,-uHalfPixel.y)*uOffset);\n"
+        "gl_FragColor=sum/8.0;}";
+    const QByteArray kawaseUpFrag =
+        "#version 120\nuniform sampler2D uTex; uniform vec2 uHalfPixel; uniform float uOffset;\n"
+        "varying vec2 uv;\nvoid main(){\n"
+        "vec2 o=uHalfPixel*uOffset;\n"
+        "vec4 sum=texture2D(uTex,uv+vec2(-o.x*2.0,0.0));\n"
+        "sum+=texture2D(uTex,uv+vec2(-o.x,o.y))*2.0;\n"
+        "sum+=texture2D(uTex,uv+vec2(0.0,o.y*2.0));\n"
+        "sum+=texture2D(uTex,uv+vec2(o.x,o.y))*2.0;\n"
+        "sum+=texture2D(uTex,uv+vec2(o.x*2.0,0.0));\n"
+        "sum+=texture2D(uTex,uv+vec2(o.x,-o.y))*2.0;\n"
+        "sum+=texture2D(uTex,uv+vec2(0.0,-o.y*2.0));\n"
+        "sum+=texture2D(uTex,uv+vec2(-o.x,-o.y))*2.0;\n"
+        "gl_FragColor=sum/12.0;}";
+    kawaseDownProgram=std::make_unique<QOpenGLShaderProgram>();
+    kawaseUpProgram=std::make_unique<QOpenGLShaderProgram>();
+    if (!kawaseDownProgram->addCacheableShaderFromSourceCode(QOpenGLShader::Vertex,kawaseVertex)
+        || !kawaseDownProgram->addCacheableShaderFromSourceCode(QOpenGLShader::Fragment,kawaseDownFrag)
+        || !kawaseDownProgram->link()) {
+        qWarning() << "[NextKdeGlass] kawase down shader:" << kawaseDownProgram->log();
+        context.doneCurrent();
+        return false;
+    }
+    if (!kawaseUpProgram->addCacheableShaderFromSourceCode(QOpenGLShader::Vertex,kawaseVertex)
+        || !kawaseUpProgram->addCacheableShaderFromSourceCode(QOpenGLShader::Fragment,kawaseUpFrag)
+        || !kawaseUpProgram->link()) {
+        qWarning() << "[NextKdeGlass] kawase up shader:" << kawaseUpProgram->log();
+        context.doneCurrent();
+        return false;
+    }
     context.doneCurrent();
     return true;
     }
 
-    QImage draw(const QImage &body, const QImage &clear, QSize logical, qreal dpr,
+    static void configureColorTexture(QOpenGLFunctions *gl, GLuint texture) {
+        gl->glBindTexture(GL_TEXTURE_2D, texture);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+
+    static QSize halfSizeOf(QSize size) {
+        return QSize(qMax(1, size.width() / 2), qMax(1, size.height() / 2));
+    }
+
+    std::unique_ptr<QOpenGLFramebufferObject> makeColorTarget(QOpenGLFunctions *gl, QSize size) {
+        auto fbo = std::make_unique<QOpenGLFramebufferObject>(size, QOpenGLFramebufferObject::NoAttachment);
+        if (!fbo->isValid()) return {};
+        configureColorTexture(gl, fbo->texture());
+        return fbo;
+    }
+
+    void drawTriangle(QOpenGLFunctions *gl, QOpenGLShaderProgram &program) {
+        const GLfloat triangle[]={-1,-1,3,-1,-1,3};
+        const int loc=program.attributeLocation("aPosition");
+        program.enableAttributeArray(loc);
+        program.setAttributeArray(loc,GL_FLOAT,triangle,2);
+        gl->glDrawArrays(GL_TRIANGLES,0,3);
+        program.disableAttributeArray(loc);
+    }
+
+    void kawasePass(QOpenGLFunctions *gl, QOpenGLShaderProgram &program, GLuint src,
+                    QOpenGLFramebufferObject &dst, QSize srcSize, float offset) {
+        dst.bind();
+        gl->glViewport(0, 0, dst.width(), dst.height());
+        gl->glActiveTexture(GL_TEXTURE0);
+        gl->glBindTexture(GL_TEXTURE_2D, src);
+        program.bind();
+        program.setUniformValue("uTex", 0);
+        program.setUniformValue("uHalfPixel", QVector2D(0.5f / dst.width(), 0.5f / dst.height()));
+        program.setUniformValue("uOffset", offset);
+        drawTriangle(gl, program);
+        program.release();
+        dst.release();
+        Q_UNUSED(srcSize);
+    }
+
+    bool ensureKawase(QOpenGLFunctions *gl, const QImage &source) {
+        if (source.isNull() || !kawaseDownProgram || !kawaseUpProgram) return false;
+        if (kawaseKey == source.cacheKey() && kawaseSize == source.size()
+            && kawaseBody && kawaseClear) return true;
+        sourceSlot.upload(gl, source);
+        const QSize full = source.size();
+        const QSize half = halfSizeOf(full);
+        const QSize quarter = halfSizeOf(half);
+        auto resetIfSize = [&](std::unique_ptr<QOpenGLFramebufferObject> &slot, QSize size) {
+            if (!slot || slot->size() != size) slot = makeColorTarget(gl, size);
+            return slot && slot->isValid();
+        };
+        if (!resetIfSize(kawaseDown1, half) || !resetIfSize(kawaseDown2, quarter)
+            || !resetIfSize(kawaseUp1, half) || !resetIfSize(kawaseBody, full)
+            || !resetIfSize(kawaseClear, full)) return false;
+
+        auto run = [&](float offset, QOpenGLFramebufferObject &output) {
+            kawasePass(gl, *kawaseDownProgram, sourceSlot.id, *kawaseDown1, full, offset);
+            kawasePass(gl, *kawaseDownProgram, kawaseDown1->texture(), *kawaseDown2, half, offset);
+            kawasePass(gl, *kawaseUpProgram, kawaseDown2->texture(), *kawaseUp1, quarter, offset);
+            kawasePass(gl, *kawaseUpProgram, kawaseUp1->texture(), output, half, offset);
+        };
+        run(1.0f, *kawaseBody);
+        run(0.5f, *kawaseClear);
+        kawaseKey = source.cacheKey();
+        kawaseSize = full;
+        return true;
+    }
+
+    QImage draw(const QImage &source, const QRect &pixels, QSize logical, qreal dpr,
                   float radius, const QImage &shape, const LiquidOpticsRenderer &material,
                   int control, QVector2D smoke) {
     const int finish = int(material.m_finish);
     const float refraction = material.m_refraction, liquidStrength = material.m_liquidStrength;
     auto *gl=context.functions();
     auto &program=*programStorage;
-    if (!framebuffer || framebuffer->size()!=body.size())
-        framebuffer=std::make_unique<QOpenGLFramebufferObject>(body.size());
+    if (source.isNull() || pixels.isEmpty()) return {};
+    sourceSlot.upload(gl, source);
+    const bool blurred = !control && ensureKawase(gl, source);
+    if (!framebuffer || framebuffer->size()!=pixels.size())
+        framebuffer=std::make_unique<QOpenGLFramebufferObject>(pixels.size());
     auto &fbo=*framebuffer;
     if (!fbo.isValid() || !fbo.bind()) return {};
-    QOpenGLTexture texture(clear.mirrored(), QOpenGLTexture::DontGenerateMipMaps);
-    QOpenGLTexture bodyTexture(body.mirrored(), QOpenGLTexture::DontGenerateMipMaps);
     QImage shapeInput=shape;
     if (shapeInput.isNull()) { shapeInput=QImage(1,1,QImage::Format_RGB32); shapeInput.fill(Qt::black); }
-    QOpenGLTexture shapeTexture(shapeInput.mirrored(), QOpenGLTexture::DontGenerateMipMaps);
-    if (!texture.isCreated() || !bodyTexture.isCreated() || !shapeTexture.isCreated()) { fbo.release(); return {}; }
-    texture.setMinMagFilters(QOpenGLTexture::Linear,QOpenGLTexture::Linear);
-    texture.setWrapMode(QOpenGLTexture::ClampToEdge);
-    bodyTexture.setMinMagFilters(QOpenGLTexture::Linear,QOpenGLTexture::Linear);
-    bodyTexture.setWrapMode(QOpenGLTexture::ClampToEdge);
-    shapeTexture.setMinMagFilters(QOpenGLTexture::Linear,QOpenGLTexture::Linear);
-    shapeTexture.setWrapMode(QOpenGLTexture::ClampToEdge);
-    shapeTexture.bind(2);
-    bodyTexture.bind(1);
-    texture.bind(0);
-    gl->glViewport(0,0,body.width(),body.height());
+    shapeSlot.upload(gl, shapeInput);
+    gl->glActiveTexture(GL_TEXTURE2);
+    gl->glBindTexture(GL_TEXTURE_2D, shapeSlot.id);
+    gl->glActiveTexture(GL_TEXTURE3);
+    gl->glBindTexture(GL_TEXTURE_2D, sourceSlot.id);
+    if (blurred) {
+        gl->glActiveTexture(GL_TEXTURE1);
+        gl->glBindTexture(GL_TEXTURE_2D, kawaseBody->texture());
+        gl->glActiveTexture(GL_TEXTURE0);
+        gl->glBindTexture(GL_TEXTURE_2D, kawaseClear->texture());
+    } else {
+        gl->glActiveTexture(GL_TEXTURE1);
+        gl->glBindTexture(GL_TEXTURE_2D, sourceSlot.id);
+        gl->glActiveTexture(GL_TEXTURE0);
+        gl->glBindTexture(GL_TEXTURE_2D, sourceSlot.id);
+    }
+    gl->glViewport(0,0,pixels.width(),pixels.height());
     gl->glDisable(GL_BLEND);
     gl->glDisable(GL_DEPTH_TEST);
     program.bind();
     program.setUniformValue("texUnit",0);
     program.setUniformValue("bodyUnit",1);
     program.setUniformValue("shapeUnit",2);
+    program.setUniformValue("sourceUnit",3);
+    program.setUniformValue("clarityAmount", float(material.m_clarity));
     program.setUniformValue("shaped",shape.isNull() ? 0 : 1);
     program.setUniformValue("panelSize",QVector2D(logical.width(),logical.height()));
-    program.setUniformValue("halfpixel",QVector2D(1.f/logical.width(),1.f/logical.height()));
+    const float srcW = float(qMax(1, source.width()));
+    const float srcH = float(qMax(1, source.height()));
+    const QVector2D uvMin(pixels.x() / srcW, pixels.y() / srcH);
+    const QVector2D uvMax((pixels.x() + pixels.width()) / srcW,
+                          (pixels.y() + pixels.height()) / srcH);
+    program.setUniformValue("sourceUvMin", uvMin);
+    program.setUniformValue("sourceUvMax", uvMax);
+    program.setUniformValue("halfpixel", QVector2D((uvMax.x() - uvMin.x()) / qMax(1, logical.width()),
+                                                   (uvMax.y() - uvMin.y()) / qMax(1, logical.height())));
     program.setUniformValue("viewportScale",float(qMax(1.0, dpr)));
     program.setUniformValue("panelRadius",float(GlassCorners::span(logical, radius, material.m_cornerExponent)));
     program.setUniformValue("controlMode",control);
@@ -347,18 +528,14 @@ void main() {
     program.setUniformValue("cornerExponent",float(material.m_cornerExponent));
     program.setUniformValue("lightSurface",float(material.m_lightSurface));
     program.setUniformValue("adaptiveSmoke",smoke);
+    program.setUniformValue("preciseCorners",int(material.m_preciseCorners && !control));
     program.setUniformValue("grainEnabled", int(material.m_grain));
     const QColor &tint = material.m_ambientTint;
     program.setUniformValue("ambientTint", QVector4D(tint.redF(), tint.greenF(), tint.blueF(), material.m_tintAmount));
     program.setUniformValue("shadeStrength",float(material.m_shade/.58));
     program.setUniformValue("highlightStrength",float(dock ? material.m_highlight : material.m_highlight/.55));
     program.setUniformValue("chromaStrength",float(material.m_chroma));
-    const GLfloat triangle[]={-1,-1,3,-1,-1,3};
-    const int loc=program.attributeLocation("aPosition");
-    program.enableAttributeArray(loc);
-    program.setAttributeArray(loc,GL_FLOAT,triangle,2);
-    gl->glDrawArrays(GL_TRIANGLES,0,3);
-    program.disableAttributeArray(loc);
+    drawTriangle(gl, program);
     const QImage result=fbo.toImage();
     program.release();
     fbo.release();
@@ -368,7 +545,18 @@ void main() {
     QOffscreenSurface surface;
     QOpenGLContext context;
     std::unique_ptr<QOpenGLShaderProgram> programStorage;
+    std::unique_ptr<QOpenGLShaderProgram> kawaseDownProgram;
+    std::unique_ptr<QOpenGLShaderProgram> kawaseUpProgram;
     std::unique_ptr<QOpenGLFramebufferObject> framebuffer;
+    std::unique_ptr<QOpenGLFramebufferObject> kawaseDown1;
+    std::unique_ptr<QOpenGLFramebufferObject> kawaseDown2;
+    std::unique_ptr<QOpenGLFramebufferObject> kawaseUp1;
+    std::unique_ptr<QOpenGLFramebufferObject> kawaseBody;
+    std::unique_ptr<QOpenGLFramebufferObject> kawaseClear;
+    TextureSlot sourceSlot;
+    TextureSlot shapeSlot;
+    qint64 kawaseKey = 0;
+    QSize kawaseSize;
     bool attempted=false;
     bool ready=false;
 };
@@ -418,6 +606,7 @@ void LiquidOpticsRenderer::setWallpaper(const QImage &source)
     m_source = source;
     m_body = {};
     m_clear = {};
+    m_gpuMaterialReady = false;
 }
 
 void LiquidOpticsRenderer::setPreparedWallpaper(const LiquidMaterial::Prepared &material)
@@ -426,6 +615,7 @@ void LiquidOpticsRenderer::setPreparedWallpaper(const LiquidMaterial::Prepared &
     m_body = material.body;
     m_clear = material.clear;
     ++m_preparationCount;
+    m_gpuMaterialReady = true;
 }
 
 QImage LiquidOpticsRenderer::renderPanel(const QRect &logicalRect, qreal radius, const QPainterPath &shape)
@@ -441,42 +631,27 @@ QImage LiquidOpticsRenderer::renderSurface(const QRect &logicalRect, qreal radiu
     m_usedGpu = false;m_smokeAmount=0;
     if (m_source.isNull() || logicalRect.isEmpty()) return {};
     const qreal dpr = m_source.devicePixelRatio();
-    if (m_body.isNull() && !control) {
-        const QSize logical(qMax(1, qRound(m_source.width()/dpr)),
-                            qMax(1, qRound(m_source.height()/dpr)));
-        m_body = diffuse(m_source, logical);
-        m_clear = diffuse(m_source, logical, 1, 2);
-        m_body.setDevicePixelRatio(1);
-        m_clear.setDevicePixelRatio(1);
-        ++m_preparationCount;
-    }
     const QRect pixels(qRound(logicalRect.x()*dpr), qRound(logicalRect.y()*dpr),
                        qMax(1, qRound(logicalRect.width()*dpr)),
                        qMax(1, qRound(logicalRect.height()*dpr)));
-    QImage body = (control?m_source:m_body).copy(pixels);
-    QImage clear = (control?m_source:m_clear).copy(pixels);
-    body.setDevicePixelRatio(1);clear.setDevicePixelRatio(1);
-    if(m_clarity>0) {
-        QImage raw=m_source.copy(pixels);raw.setDevicePixelRatio(1);
-        { QPainter p(&body);p.setOpacity(m_clarity);p.drawImage(0,0,raw); }
-        { QPainter p(&clear);p.setOpacity(m_clarity);p.drawImage(0,0,raw); }
-    }
-    qreal sceneMean=0,brightArea=0;
-    if(m_adaptiveSmoke&&!control) {
-        // Fixed 16x16 sampling cost, independent of DPR and card height.
-        for(int y=0;y<16;++y)for(int x=0;x<16;++x) {
-            const QColor c=body.pixelColor(qMin(body.width()-1,int((x+.5)*body.width()/16)),
-                                           qMin(body.height()-1,int((y+.5)*body.height()/16)));
-            const qreal luminance=.299*c.redF()+.587*c.greenF()+.114*c.blueF();
-            sceneMean+=luminance/256.;
-            const qreal bright=qBound(0.,(luminance-.45)/.40,1.);
-            brightArea+=bright*bright*(3-2*bright)/256.;
+    auto sampleScene = [&](const QImage &scene) {
+        qreal sceneMean=0,brightArea=0;
+        if(m_adaptiveSmoke&&!control) {
+            for(int y=0;y<16;++y)for(int x=0;x<16;++x) {
+                const int sx=qBound(pixels.x(), pixels.x()+int((x+.5)*pixels.width()/16), pixels.right());
+                const int sy=qBound(pixels.y(), pixels.y()+int((y+.5)*pixels.height()/16), pixels.bottom());
+                const QColor c=scene.pixelColor(qMin(scene.width()-1,sx), qMin(scene.height()-1,sy));
+                const qreal luminance=.299*c.redF()+.587*c.greenF()+.114*c.blueF();
+                sceneMean+=luminance/256.;
+                const qreal bright=qBound(0.,(luminance-.45)/.40,1.);
+                brightArea+=bright*bright*(3-2*bright)/256.;
+            }
+            const qreal t=qBound(0.,brightArea/.45,1.);
+            m_smokeAmount=t*t*(3-2*t);
         }
-        // Bright coverage, not a dark wallpaper's mean, activates the finish.
-        // A half-white card gets one coherent shell; dark colours stay intact.
-        const qreal t=qBound(0.,brightArea/.45,1.);
-        m_smokeAmount=t*t*(3-2*t);
-    }
+        return sceneMean;
+    };
+    qreal sceneMean=sampleScene(m_body.isNull()?m_source:m_body);
     // Radius must fit collapsed title-only fences too.
     radius = qMin(radius, qMin(logicalRect.width(), logicalRect.height())/2.0);
     QImage result;
@@ -484,16 +659,39 @@ QImage LiquidOpticsRenderer::renderSurface(const QRect &logicalRect, qreal radiu
         if (!m_backend) m_backend = Backend::acquire();
         if (!shape.isEmpty() && (m_shapeField.isNull() || m_cachedShape != shape ||
             m_shapeSize != pixels.size() || !qFuzzyCompare(m_shapeDpr, dpr))) {
-            m_shapeField = shapeField(shape, pixels.size(), dpr);
+            m_shapeField = LiquidOpticsDetail::shapeField(shape, pixels.size(), dpr);
             m_cachedShape = shape;
             m_shapeSize = pixels.size();
             m_shapeDpr = dpr;
         }
-        result = m_backend->render(body, clear, logicalRect.size(), dpr, radius,
+        result = m_backend->render(m_source, pixels, logicalRect.size(), dpr, radius,
                                   shape.isEmpty() ? QImage() : m_shapeField, *this, control, QVector2D(m_smokeAmount,m_adaptiveSmoke ? sceneMean : -1.));
+        if (!result.isNull() && !control && !m_gpuMaterialReady) {
+            m_gpuMaterialReady = true;
+            ++m_preparationCount;
+        }
     }
     m_usedGpu = !result.isNull();
+    QImage body;
     if (!m_usedGpu) {
+        if (m_body.isNull() && !control) {
+            const QSize logical(qMax(1, qRound(m_source.width()/dpr)),
+                                qMax(1, qRound(m_source.height()/dpr)));
+            m_body = diffuse(m_source, logical);
+            m_clear = diffuse(m_source, logical, 1, 2);
+            m_body.setDevicePixelRatio(1);
+            m_clear.setDevicePixelRatio(1);
+            ++m_preparationCount;
+            sceneMean=sampleScene(m_body);
+        }
+        body = (control?m_source:m_body).copy(pixels);
+        QImage clear = (control?m_source:m_clear).copy(pixels);
+        body.setDevicePixelRatio(1);clear.setDevicePixelRatio(1);
+        if(m_clarity>0) {
+            QImage raw=m_source.copy(pixels);raw.setDevicePixelRatio(1);
+            { QPainter p(&body);p.setOpacity(m_clarity);p.drawImage(0,0,raw); }
+            { QPainter p(&clear);p.setOpacity(m_clarity);p.drawImage(0,0,raw); }
+        }
         // Readable, antialiased fallback, explicitly without Snell refraction.
         result = QImage(pixels.size(), QImage::Format_ARGB32_Premultiplied);
         result.fill(Qt::transparent);
@@ -554,6 +752,19 @@ QImage LiquidOpticsRenderer::renderSurface(const QRect &logicalRect, qreal radiu
         QImage mask(result.size(), QImage::Format_ARGB32_Premultiplied);
         mask.fill(Qt::transparent);
         { QPainter mp(&mask); mp.setRenderHint(QPainter::Antialiasing); mp.fillPath(path, Qt::white); }
+        if (m_preciseCorners && shape.isEmpty() && !control) {
+            // Rasterize one bounded quadrant at 4x, then mirror its coverage.
+            const int n = qMin(qCeil(GlassCorners::span(result.size(), radius*dpr, m_cornerExponent)),
+                               qMin(result.width(),result.height())/2);
+            if (n > 0 && n <= 256) {
+                QImage corner(n*4,n*4,mask.format());corner.fill(Qt::transparent);
+                { QPainter cp(&corner);cp.scale(4,4);cp.fillPath(path,Qt::white); }
+                corner=corner.scaled(n,n,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+                QPainter mp(&mask);mp.setCompositionMode(QPainter::CompositionMode_Source);
+                for (bool right : {false,true}) for (bool bottom : {false,true})
+                    mp.drawImage(right?mask.width()-n:0,bottom?mask.height()-n:0,corner.mirrored(right,bottom));
+            }
+        }
         p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
         p.drawImage(0, 0, mask);
     }
@@ -618,5 +829,8 @@ QImage LiquidOpticsRenderer::renderSurface(const QRect &logicalRect, qreal radiu
 
 bool LiquidOpticsRenderer::gpuDisabled()
 {
-    return qEnvironmentVariableIsSet("UKUI_LIQUID_GLASS_NO_GL") || !LquiEffects::gpuAllowed();
+    return qEnvironmentVariableIsSet("UKUI_LIQUID_GLASS_NO_GL")
+        || qEnvironmentVariableIsSet("UKUI_FENCES_GLASS_NO_GL")
+        || qEnvironmentVariableIsSet("UKUI_FENCES_SAFE_MODE")
+        || !LquiEffects::gpuAllowed();
 }

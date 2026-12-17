@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Install the candidate frontend and its helper as one recoverable release."""
 import uuid
-import datetime,hashlib,json,os,pwd,re,shutil,subprocess,tempfile
+import datetime,hashlib,json,os,pwd,shutil,subprocess,tempfile
 from pathlib import Path
 import sys
 sys.path.insert(0,str(next(p for p in Path(__file__).resolve().parents if (p/'tools/file_transaction.py').is_file())/'tools'))
@@ -25,6 +25,10 @@ def install(home):
         try:
             (stage/'build').mkdir();shutil.copy2(root/'build/fcitx-liquid-panel',stage/'build/fcitx-liquid-panel')
             for name in ('manage.py','font_support.py','liquid-panel.conf.example'):shutil.copy2(root/name,stage/name)
+            templates=root.parent/'ukui-liquid-desktop/integration/systemd'
+            (stage/'systemd').mkdir()
+            for name in ('fcitx-liquid-panel.service','fcitx-liquid-panel-user.desktop'):
+                shutil.copy2(templates/name,stage/'systemd'/name)
             shutil.copytree(root/'assets/tray',stage/'assets/tray')
             shutil.copytree(root/'assets/fonts',stage/'assets/fonts')
             tools=next(p/'tools' for p in root.parents if (p/'tools/file_transaction.py').is_file())
@@ -42,7 +46,7 @@ def install(home):
             autostart=home/'.config/autostart/fcitx-liquid-panel.desktop'
             if autostart.is_file():
                 shutil.copy2(autostart,release/'autostart-before.desktop')
-                text=autostart.read_text();text=re.sub(r'(?m)^Exec=.*$',lambda _: 'Exec=/usr/bin/python3 "'+str(base/'current/manage.py')+'" start',text)
+                text=(release/'systemd/fcitx-liquid-panel-user.desktop').read_text() if (home/'.config/systemd/user/fcitx-liquid-panel.service').exists() else autostart.read_text()
                 temporary=autostart.with_suffix('.desktop.new');temporary.write_text(text);temporary.replace(autostart)
             print(json.dumps({'release':str(release),'previous':previous},ensure_ascii=False))
         except Exception:

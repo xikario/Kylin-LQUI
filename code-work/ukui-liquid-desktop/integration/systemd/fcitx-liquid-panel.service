@@ -1,0 +1,25 @@
+[Unit]
+Description=Kylin-LQUI Fcitx Liquid Candidate Panel
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/lib/fcitx-liquid-panel/current
+Environment=QT_QPA_PLATFORM=xcb
+Environment=QT_QPA_PLATFORMTHEME=
+Environment=QT_STYLE_OVERRIDE=Fusion
+ExecStartPre=/bin/mkdir -p %h/.local/state/fcitx-liquid-panel
+# PanelAgent waits for a live SNI host before constructing the tray icon.
+# A missing host must never block candidate input or Kimpanel registration.
+ExecStart=%h/.local/lib/fcitx-liquid-panel/current/build/fcitx-liquid-panel
+StandardOutput=append:%h/.local/state/fcitx-liquid-panel/panel.log
+StandardError=append:%h/.local/state/fcitx-liquid-panel/panel.log
+Restart=on-failure
+RestartSec=0.5
+TimeoutStopSec=5
+
+[Install]
+WantedBy=graphical-session.target

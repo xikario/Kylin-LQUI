@@ -12,9 +12,10 @@ from design import STYLE, COLORS, DESCRIPTIONS, NavigationDelegate, Switch, Mate
 from ui_tokens import application_scale, build_settings_style, sidebar_width, theme_colors
 from effects_policy import path as appearance_settings_path
 from ui_schema import normalize_page, structural_signature, searchable_text, field_visible, presentation_rows, navigation_pages, pinned_page_row
-from ui_components import DownwardCombo, SettingsGroup, SettingRow, ActionRow, DisclosureRow, GuideSteps, GuideTopic, PluginRow, WallpaperPreview, WallpaperFileRow, PathView, StatusLabel, SettingSlider, ActionButton, HelpBubble, RadioChoice, ModeChoiceRow, ProfileColumns, label
+from ui_components import DownwardCombo, SettingsGroup, SettingRow, ActionRow, DisclosureRow, GuideSteps, GuideTopic, PluginRow, WallpaperPreview, WallpaperFileRow, PathView, StatusLabel, SettingSlider, ActionButton, HelpBubble, RadioChoice, ModeChoiceRow, ProfileColumns, TabNavBar, label
 from appearance_preview import AppearancePreview, SAMPLES
 from effects_card import GlobalEffectsCard
+from fence_studio import FenceScene, MaterialPicker, MaterialRow
 import sip
 
 _OBSERVED_EVENTS=frozenset((QtCore.QEvent.MouseButtonPress,QtCore.QEvent.KeyPress,QtCore.QEvent.Wheel,QtCore.QEvent.InputMethod,QtCore.QEvent.ApplicationFontChange,QtCore.QEvent.Resize,QtCore.QEvent.FocusIn))
@@ -113,6 +114,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
         self.discard_page.clicked.connect(self.discard_current_page)
         self.apply_page.clicked.connect(self.commit_current_page)
         self._discarding=False
+        self.header_actions_layout=QtWidgets.QHBoxLayout();self.header_actions_layout.setContentsMargins(0,0,0,0);self.header_actions_layout.setSpacing(6);head.addLayout(self.header_actions_layout)
         self.open_space=ActionButton('打开 AI 空间');self.open_space.clicked.connect(lambda:self.start_module(show_main=True));self.open_space.hide();head.addWidget(self.open_space)
         refresh=ActionButton('刷新');refresh.clicked.connect(self.reload_page);head.addWidget(refresh);self.right_layout.addLayout(head)
         self.description=label('',True);self.description.setObjectName('subtitle');self.right_layout.addWidget(self.description)
@@ -188,8 +190,13 @@ class SettingsWindow(QtWidgets.QMainWindow):
         if self.sidebar.width()!=previous:self.navigation.doItemsLayout()
         margin=12 if self.width()<900 else 20;self.right_layout.setContentsMargins(margin,16,margin,12)
         available=min(900,self.scroll.viewport().width())
+        scene=getattr(self.scroll.widget(),'fence_scene',None)
+        if scene is not None:
+            scene.reflow()
+            self.reflow_fence_help()
         for record in self._rendered_rows:
             row=record['widget']
+            if record.get('header_action') or record['group'] is None:continue
             split=record.get('profile_column') or (record['group'].property('compactColumns') and record['group'].requested_columns==2 and available>=615)
             if hasattr(row,'reflow'):row.reflow((available-16)//2-2 if split else available-2)
         for group in self.groups:group.refresh_rows(self.current=='peony:general' or bool(self._page_data.get('commitControl')),available)
@@ -200,6 +207,15 @@ class SettingsWindow(QtWidgets.QMainWindow):
                 readout.setMinimumWidth(max(56,max(readout.fontMetrics().horizontalAdvance(t) for t in strings)+4))
             if isinstance(entry['control'],PathView):entry['control'].elide()
         self.grip.move(self.width()-18,self.height()-18);self.grip.setVisible(not self.isMaximized());self.grip.raise_()
+
+    def reflow_fence_help(self):
+        # Compact windows keep accessible help on the control itself.
+        for record in self._rendered_rows:
+            row=record['widget']
+            if isinstance(row,SettingRow):
+                show=bool(row.help.text()) and self.height()>=680
+                row.help.setVisible(show)
+                row.setMinimumHeight(56 if show else 40)
 
     def paintEvent(self,event):
         painter=QtGui.QPainter(self);painter.setRenderHint(QtGui.QPainter.Antialiasing);painter.setPen(QtGui.QPen(QtGui.QColor(self.colors['border']),1));painter.setBrush(QtGui.QColor(self.colors['window']));painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(.5,.5,-.5,-.5),12,12)
@@ -383,7 +399,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
             header=QtWidgets.QListWidgetItem(('▸  ' if module in self.collapsed else '▾  ')+MODULES[module][0]);header.setData(QtCore.Qt.UserRole,module+':__group__');header.setData(QtCore.Qt.UserRole+2,module);self.navigation.insertItem(start,header);start+=1
         for i,(page,parent,has_children) in enumerate(navigation_pages(module,pages)):
             key=module+':'+page['id'];title=page.get('title',page['id'])
-            if key=='fences:session':title='调试专用'
+            if key=='fences:session':title='桌面与恢复'
             label=MODULES[module][2]+'  '+MODULES[module][0] if len(pages)==1 else title.strip()
             item=QtWidgets.QListWidgetItem(label);item.setData(QtCore.Qt.UserRole,key)
             if len(pages)>1:item.setData(QtCore.Qt.UserRole+1,module)
@@ -441,9 +457,9 @@ class SettingsWindow(QtWidgets.QMainWindow):
         self.groups=[];self._rendered_rows=[];self._normalized=None;self._page_data={};self._last_focused_key=None
         self._ambiguous_native_edit=False;self._deferred_fields.clear();self._blocked_signature=''
         self.poll.setInterval(6000 if key=='overview' else 15000 if key.startswith('peony:') else 2500)
-        titles={'fences:appearance':'液态外观','fences:wallpaper':'壁纸','fences:activity':'活动统计','fences:session':'调试专用 · 非调试请勿开启','peony:general':'文件管理','peony:plugins':'Peony 扩展','integration':'帮助与恢复'}
+        titles={'fences:appearance':'液态外观','fences:wallpaper':'壁纸','fences:activity':'活动统计','fences:session':'桌面与恢复','peony:general':'文件管理','peony:plugins':'Peony 扩展','integration':'帮助与恢复'}
         self.title.setText(titles.get(key,title));self.message.setText('');self.save_mode.setText('');self.open_space.setVisible(key.startswith('space:'))
-        descriptions={'fences:appearance':'调整分区玻璃通透档位与动态效果。','fences:wallpaper':'壁纸修改需应用；主题配色按对应按钮立即执行。','fences:activity':'管理应用记录、资源采样与详细日志保留。','ai:general':'外观与日常选项即时生效；后台、命令、目录及权限需点击应用。','input:general':'先安装并启用 Rime；调整参数即可查看示例效果，应用后用于实际输入。','peony:general':'设置由文件管理器即时保存。','peony:plugins':''}
+        descriptions={'fences:appearance':'','fences:wallpaper':'壁纸修改需应用；主题配色按对应按钮立即执行。','fences:activity':'管理应用记录、资源采样与详细日志保留。','ai:general':'外观与日常选项即时生效；后台、命令、目录及权限需点击应用。','input:general':'先安装并启用 Rime；调整参数即可查看示例效果，应用后用于实际输入。','peony:general':'设置由文件管理器即时保存。','peony:plugins':''}
         self.description.setText(descriptions.get(key,DESCRIPTIONS.get(key,'')));self.description.setVisible(bool(self.description.text()))
         saved=self.view_states.get(key,{})
         blocker=QtCore.QSignalBlocker(self.search);self.search.setText(saved.get('search',''));del blocker
@@ -473,6 +489,9 @@ class SettingsWindow(QtWidgets.QMainWindow):
         self.filter_search(self.search.text())
 
     def clear_page_actions(self):
+        while self.header_actions_layout.count():
+            widget=self.header_actions_layout.takeAt(0).widget()
+            if widget:widget.hide();widget.deleteLater()
         while self.page_actions_layout.count():
             widget=self.page_actions_layout.takeAt(0).widget()
             if widget:widget.hide();widget.deleteLater()
@@ -493,9 +512,11 @@ class SettingsWindow(QtWidgets.QMainWindow):
             self.busy=False
             if key=='overview':self.render_overview(result)
             elif key=='integration':self.render_integration(result)
+            elif key=='fences:session':self.render_recovery(result)
             else:self.receive_page(result)
         if key=='overview':self.backend.process(['/usr/bin/python3',str(Path(__file__).with_name('status.py'))],receive)
         elif key=='integration':receive({})
+        elif key=='fences:session':self.backend.process(['/usr/bin/python3','-B',str(Path.home()/'.local/libexec/ukui-liquid-desktop/recovery.py'),'status'],receive)
         elif ':' in key:
             module,page=key.split(':',1);self.backend.call(module,'Page',[page],receive)
         else:self.busy=False
@@ -722,7 +743,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
             self.save_mode.setText('应用中…' if result.get('applying') else '')
             self.description.hide()
             return
-        modes={'fences:activity':'即时保存','peony:general':'即时保存','peony:terminal':'即时保存','fences:wallpaper':'部分设置需应用',
+        modes={'fences:appearance':'即时生效','fences:activity':'即时保存','peony:general':'即时保存','peony:terminal':'即时保存','fences:wallpaper':'部分设置需应用',
                'panel:material':'即时生效','panel:layout':'即时生效','panel:effects':'即时生效','ai:general':'部分设置需应用','input:general':'预览后应用'}
         self.save_mode.setText('有待应用修改' if result.get('dirty') else modes.get(self.current,''))
 
@@ -782,8 +803,15 @@ class SettingsWindow(QtWidgets.QMainWindow):
         elif kind=='choice' and field.get('_radio_choices'):
             control=RadioChoice(field.get('options',[]),field.get('optionsEnabled',[]));self.set_choice_value(control,field)
             control.activated.connect(lambda value,f=fid,k=key,c=control:self.mutate(f,value,page_key=k,source=c))
-        elif kind in ('choice','tabs'):
-            control=DownwardCombo();control.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon);control.setMinimumContentsLength(1);control.setMinimumWidth(0);control.setSizePolicy(QtWidgets.QSizePolicy.Expanding,QtWidgets.QSizePolicy.Fixed)
+        elif kind=='tabs':
+            control=TabNavBar(field.get('options',[]),field.get('optionsEnabled',[]))
+            self.set_choice_value(control,field)
+            control.activated.connect(lambda value,f=fid,k=key,c=control:self.mutate(f,value,page_key=k,source=c))
+        elif kind=='choice':
+            material=(key=='fences:appearance' and field.get('name')=='glassScrim'
+                      and not field.get('editable') and len(field.get('options',[]))==4)
+            control=MaterialPicker() if material else DownwardCombo()
+            control.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon);control.setMinimumContentsLength(1);control.setMinimumWidth(0);control.setSizePolicy(QtWidgets.QSizePolicy.Expanding,QtWidgets.QSizePolicy.Fixed)
             control.addItems(field.get('options',[]))
             if field.get('name')=='themePreset':
                 for i,caption in enumerate(field.get('options',[])):
@@ -792,6 +820,12 @@ class SettingsWindow(QtWidgets.QMainWindow):
             for index,allowed in enumerate(field.get('optionsEnabled',[])):
                 if control.model().item(index):control.model().item(index).setEnabled(allowed)
             control.setEditable(bool(field.get('editable')))
+            if control.isEditable() and field.get('name')=='settingTranslationLanguage':
+                control.setInsertPolicy(QtWidgets.QComboBox.NoInsert)
+                control.lineEdit().setMaxLength(80)
+                control.lineEdit().setPlaceholderText('搜索或输入自定义语言')
+                control.completer().setCompletionMode(QtWidgets.QCompleter.PopupCompletion)
+                control.completer().setFilterMode(QtCore.Qt.MatchContains)
             self.set_choice_value(control,field)
             control.activated[int].connect(lambda value,f=fid,k=key,c=control:self.mutate(f,value,page_key=k,source=c))
             if control.isEditable():control.lineEdit().editingFinished.connect(lambda f=fid,c=control,k=key:self.mutate(f,c.currentText(),page_key=k,source=c) if c.lineEdit().isModified() else None)
@@ -859,11 +893,26 @@ class SettingsWindow(QtWidgets.QMainWindow):
         self.clear_page_actions()
         profile_pair=None
         pinned=SettingsGroup();pinned.setObjectName('pinnedPageActions');pinned.set_unframed();self.page_actions_layout.addWidget(pinned)
+        pinned_tabs=[];pinned_other=[]
         for field in self._normalized['fields']:
             entry=self._create_control(field,widget);self.fields[field['id']]=entry
             if field.get('_absorbed'):entry['container'].hide()
+        widget.fence_scene=None
+        if self.current=='fences:appearance':
+            picker=next((e['control'] for e in self.fields.values() if isinstance(e['control'],MaterialPicker)),None)
+            switch=next((e['control'] for e in self.fields.values() if e['field'].get('name')=='fenceLiquidGlass' and isinstance(e['control'],Switch)),None)
+            if picker is not None and switch is not None:
+                widget.fence_scene=FenceScene(picker,switch,widget)
+                layout.setSpacing(13)
+                layout.addWidget(widget.fence_scene)
         for spec in self._normalized['groups']:
             group=SettingsGroup(spec.get('title',''),spec.get('columns',1));group.setProperty('compactColumns',bool(raw.get('commitControl')))
+            if widget.fence_scene is not None:
+                group.setSizePolicy(QtWidgets.QSizePolicy.Preferred,QtWidgets.QSizePolicy.Maximum)
+                if spec['key'] in ('glass','motion'):
+                    group.title.hide()
+                    group.surface.setObjectName('appearanceSurface')
+                    group.grid.setContentsMargins(5,3,5,3)
             if self._normalized['layout']=='window-effects':
                 group.setSizePolicy(QtWidgets.QSizePolicy.Preferred,QtWidgets.QSizePolicy.Maximum)
                 group.set_unframed()
@@ -941,7 +990,12 @@ class SettingsWindow(QtWidgets.QMainWindow):
                     box.setAlignment(QtCore.Qt.AlignVCenter);view=WallpaperFileRow(preview,files)
                 elif row['actions']:
                     view=ActionRow()
-                    for e in entries:view.add_action(e['control'])
+                    if widget.fence_scene is not None:
+                        view.flow.setContentsMargins(4,0,4,0)
+                    for e in entries:
+                        if widget.fence_scene is not None:
+                            e['control'].setProperty('quietAction',True)
+                        view.add_action(e['control'])
                 elif all(e['field']['kind'] in ('note','heading') for e in entries):
                     content=QtWidgets.QWidget();box=QtWidgets.QVBoxLayout(content);box.setContentsMargins(0,0,0,0);box.setSpacing(8)
                     for e in entries:box.addWidget(e['container'])
@@ -953,16 +1007,37 @@ class SettingsWindow(QtWidgets.QMainWindow):
                     e=entries[0];view=ModeChoiceRow(e['field'].get('label') or '默认问答模式',e['container']);e['label']=view.title
                     for attached in row['attachments']:
                         entry=self.fields[attached['id']];entry['container'].deleteLater();entry.update(control=view.help,container=view.help,row=view)
+                elif len(entries)==1 and entries[0]['field']['kind']=='tabs':
+                    view=entries[0]['container']
                 else:
-                    e=entries[0];f=e['field'];view=SettingRow(f.get('label') or '设置项',e['container'],boolean=f['kind']=='boolean')
+                    e=entries[0];f=e['field']
+                    row_type=MaterialRow if isinstance(e['control'],MaterialPicker) else SettingRow
+                    view=row_type(f.get('label') or '设置项',e['container'],boolean=f['kind']=='boolean')
                     e['label']=view.title
                     for attached in row['attachments']:
                         entry=self.fields[attached['id']];entry['container'].deleteLater();presenter=view.title if attached['_role']=='label' else view.help;entry.update(control=presenter,container=presenter,row=view)
                 if raw.get('commitControl') and isinstance(view,SettingRow):
                     view.layout().setContentsMargins(10,5,10,5)
                 sticky=not row.get('effectPart') and not raw.get('commitControl') and pinned_page_row(row,spec.get('title',''))
+                is_header_save=(sticky and self.current.startswith('space:') and row['actions']
+                                and len(entries)==1 and entries[0]['field'].get('kind')=='action'
+                                and entries[0]['field'].get('label') in ('保存设置','保存','应用'))
+                is_input_header_actions=(sticky and self.current.startswith('input:') and row['actions']
+                                         and bool(entries) and all(e['field'].get('kind')=='action' for e in entries))
+                if is_header_save or is_input_header_actions:
+                    for e in entries:
+                        ctrl=e['control']
+                        self.header_actions_layout.addWidget(ctrl)
+                        e['row']=ctrl
+                        self._rendered_rows.append({'widget':ctrl,'spec':row,'group':None,'pinned':True,'header_action':True,'profile_column':False})
+                    view.deleteLater()
+                    continue
                 if 'profileColumn' in spec and isinstance(view.layout(),QtWidgets.QVBoxLayout):view.layout().addStretch(1)
-                owner=pinned if sticky else group;owner.add_row(view)
+                owner=pinned if sticky else group
+                if sticky:
+                    (pinned_tabs if len(entries)==1 and entries[0]['field']['kind']=='tabs' else pinned_other).append(view)
+                else:
+                    owner.add_row(view)
                 if 'profileColumn' in spec:profile_pair.add_profile_row(row['profileSlot'],spec['profileColumn'],view)
                 record={'widget':view,'spec':row,'group':owner,'pinned':sticky,'profile_column':'profileColumn' in spec};self._rendered_rows.append(record)
                 for e in entries:e['row']=e['control'] if row['actions'] else view
@@ -974,6 +1049,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
                 else:layout.addWidget(group)
             else:group.setParent(widget);group.hide()
             if spec['rows'] and all(row['actions'] for row in spec['rows']) and not spec.get('title'):group.set_unframed()
+        for view in pinned_tabs+pinned_other:pinned.add_row(view)
         if pinned.rows:self.groups.append(pinned)
         for field in self._normalized['fields']:
             if field.get('_absorbed')=='page-title':
@@ -1072,7 +1148,11 @@ class SettingsWindow(QtWidgets.QMainWindow):
         if visible:
             self.revision+=1;self.request_serial+=1;self.busy=True
             if entry:self._deferred_fields.add(fid)
-        if visible:self.message.setText('正在处理…');self.save_mode.setText('正在处理')
+        if visible:
+            # A transient second status line would resize the scene and cause
+            # a new bake while applying every material. Keep errors visible.
+            self.message.setText('' if key=='fences:appearance' else '正在处理…')
+            self.save_mode.setText('正在处理')
         revision=self.revision
         if activate:
             self._pending_actions.add((key,fid))
@@ -1098,6 +1178,9 @@ class SettingsWindow(QtWidgets.QMainWindow):
             if result.get('ok') and draft_key and self.drafts.get(draft_key,submitted_text)==submitted_text:self.drafts.pop(draft_key,None)
             if not result.get('ok'):
                 if entry:entry['control'].setEnabled(entry['field'].get('enabled',True))
+                if key=='fences:appearance' and entry and not activate:
+                    self.update_field(entry['field'])
+                    self.refresh_semantic_rows()
                 self.message.setText('保存失败，请检查凭据后重试。' if entry and entry['field'].get('secret') else result.get('error','保存失败'));self.save_mode.setText('操作失败');return
             entry=self.fields.get(fid)
             if entry:
@@ -1154,6 +1237,9 @@ class SettingsWindow(QtWidgets.QMainWindow):
         values={f.get('name'):f.get('value') for f in self._normalized['fields'] if f.get('_stable') and not f.get('secret')}
         shown={group:False for group in self.groups}
         for record in self._rendered_rows:
+            if record.get('header_action') or record['group'] is None:
+                record['widget'].setVisible(True)
+                continue
             spec=record['spec'];view=record['widget'];group=record['group']
             fields=[self.fields[f['id']]['field'] for f in spec['fields']+spec['attachments']]
             primaries=[self.fields[f['id']]['field'] for f in spec['fields'] if field_visible(self.fields[f['id']]['field'],values)]
@@ -1180,12 +1266,17 @@ class SettingsWindow(QtWidgets.QMainWindow):
             if hasattr(view,'search_expansion'):view.search_expansion(bool(query and ((backend_details or any(f['_ui'].get('component')=='guide-topic' for f in available)) and match or any(query in searchable_text(f) for f in available if f['_role']=='detail'))),bool(query))
             action_containers={self.fields[f['id']].get('action_container') for f in spec['fields']}-{None}
             for container in action_containers:container.setVisible(any(not self.fields[f['id']]['control'].isHidden() for f in spec['fields'] if self.fields[f['id']].get('action_container') is container))
+        scene=getattr(self.scroll.widget(),'fence_scene',None)
+        if scene is not None:
+            scene.setVisible(not query)
+            scene.updatePreview()
+            self.reflow_fence_help()
         if self._page_data.get('commitControl'):
             for row in self.scroll.findChildren(WallpaperFileRow):
                 row.compact_height()
         for group,visible in shown.items():group.setVisible(visible);group.refresh_rows(self.current=='peony:general' or bool(self._page_data.get('commitControl')),min(900,self.scroll.viewport().width()))
         for pair in self.scroll.findChildren(ProfileColumns):pair.schedule()
-        self.page_actions.setVisible(any(record.get('pinned') and not record['widget'].isHidden() for record in self._rendered_rows))
+        self.page_actions.setVisible(any(record.get('pinned') and not record.get('header_action') and not record['widget'].isHidden() for record in self._rendered_rows))
         if hasattr(self,'no_results'):self.no_results.setVisible(bool(query) and not any(not record.get('pinned') and not record['widget'].isHidden() for record in self._rendered_rows))
 
     def render_overview(self,result):
@@ -1216,13 +1307,34 @@ class SettingsWindow(QtWidgets.QMainWindow):
         if getattr(self,'effects_card',None) is not None and not sip.isdeleted(self.effects_card):self.effects_card.refresh()
         self.description.setText('查看各模块状态，管理你的桌面。')
 
+    def render_recovery(self,result):
+        self.description.setText('Ctrl + Alt + Shift + P 可独立唤起恢复中心，桌面或任务栏退出后仍可使用。')
+        self.description.show()
+        if not self.fields and not getattr(self.scroll.widget(),'_recovery',False):
+            widget=QtWidgets.QWidget();widget._recovery=True
+            layout=QtWidgets.QVBoxLayout(widget);layout.setContentsMargins(0,0,6,0)
+            box=self.card(layout)
+            heading=QtWidgets.QLabel('当前会话');heading.setProperty('section',True);box.addWidget(heading)
+            self.recovery_status=QtWidgets.QLabel();self.recovery_status.setWordWrap(True);box.addWidget(self.recovery_status)
+            launch=ActionButton('打开恢复中心');launch.setProperty('primary',True)
+            def open_center():
+                if not QtCore.QProcess.startDetached(str(Path.home()/'.local/bin/kylin-lqui-recovery'),[]):
+                    self.message.setText('未安装恢复中心，请更新会话组件。')
+            launch.clicked.connect(open_center);box.addWidget(launch,0,QtCore.Qt.AlignLeft)
+            layout.addStretch();self.set_content(widget)
+        self.scroll.widget().setEnabled(True)
+        desktop='Fences 与原生桌面' if result.get('fences') and result.get('native') else 'Fences' if result.get('fences') else '原生 Peony' if result.get('native') else '未显示'
+        panel={'liquid-panel':'液态任务栏','native-panel':'原生任务栏','independent':'独立 Dock'}.get(result.get('taskbar'),'状态异常') if result.get('visibleTaskbarHosts')==1 else '未检测到唯一任务栏'
+        menu='已连接' if result.get('menu') else '未连接'
+        self.recovery_status.setText(f'桌面文件　{desktop}\n\n任务栏　　 {panel}\n\n开始菜单　{menu}' if result.get('ok') else '无法读取会话状态，请打开恢复中心重新检测。')
+
     def render_integration(self,result):
         widget=QtWidgets.QWidget();layout=QtWidgets.QVBoxLayout(widget);layout.setContentsMargins(0,0,6,0)
         self.description.setText('常见问题、设置入口与恢复说明。');self.description.show()
         sections=[('找不到系统设置？','无线网络、声音、显示器和电源，请打开 UKUI 系统设置。','打开系统设置',self.open_system),
                   ('输入法没有候选词？','先安装并在 Fcitx 中启用 Rime，再选择 Rime 输入法；详细步骤在输入法页面顶部。','查看输入法设置',lambda:self.open_page('input:general')),
                   ('想恢复原来的外观？','在对应设置页使用“恢复默认”。只恢复按钮说明中的设置，不清除文件、账号或聊天记录。','查看桌面外观',lambda:self.open_page('fences:appearance')),
-                  ('桌面显示异常？','“调试专用”用于临时测试桌面接管，普通使用不需要开启。已经开始测试时，可在那里立即恢复原生桌面。','查看调试与恢复',lambda:self.open_page('fences:session'))]
+                  ('桌面显示异常？','按 Ctrl + Alt + Shift + P 可独立打开恢复中心。可恢复桌面、任务栏或开始菜单。','打开桌面与恢复',lambda:self.open_page('fences:session'))]
         for title,text,action,callback in sections:
             box=self.card(layout);heading=QtWidgets.QLabel(title);heading.setProperty('section',True);box.addWidget(heading);label=QtWidgets.QLabel(text);label.setWordWrap(True);box.addWidget(label)
             button=ActionButton(action);button.clicked.connect(callback);box.addWidget(button,0,QtCore.Qt.AlignLeft)

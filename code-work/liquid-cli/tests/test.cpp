@@ -894,8 +894,16 @@ private slots:
         QCOMPARE(Settings::load(s.file).width,682);
         QCOMPARE(requests(marker,"model/list").size(),discoveriesBefore);QVERIFY(!d.client()->running());
         auto *command=dialog->findChild<QLineEdit*>("settingCommand");auto *directory=dialog->findChild<QLineEdit*>("settingDirectory");QVERIFY(command);QVERIFY(directory);
-        auto *translation=dialog->findChild<QLineEdit*>("settingTranslationLanguage");QVERIFY(translation);
-        command->setText("unsubmitted-command");directory->setText("unsubmitted-directory");translation->setText("未提交语言");width->setValue(690);
+        auto *translation=dialog->findChild<QComboBox*>("settingTranslationLanguage");QVERIFY(translation && translation->isEditable());
+        translation->setCurrentIndex(translation->findText("日语"));
+        QMetaObject::invokeMethod(translation,"activated",Qt::DirectConnection,Q_ARG(int,translation->currentIndex()));
+        QCOMPARE(Settings::load(s.file).translationLanguage,QString("日语"));
+        for(const QString &language:QStringList{"意大利语",s.translationLanguage}){
+            translation->setEditText(language);
+            QMetaObject::invokeMethod(translation->lineEdit(),"editingFinished",Qt::DirectConnection);
+            QCOMPARE(Settings::load(s.file).translationLanguage,language);
+        }
+        command->setText("unsubmitted-command");directory->setText("unsubmitted-directory");translation->setEditText("未提交语言");width->setValue(690);
         QCOMPARE(d.configuration().command,s.command);QCOMPARE(d.configuration().directory,s.directory);
         QCOMPARE(Settings::load(s.file).command,s.command);QCOMPARE(Settings::load(s.file).directory,s.directory);
         QCOMPARE(Settings::load(s.file).translationLanguage,s.translationLanguage);

@@ -227,8 +227,15 @@ QJsonObject Bridge::snapshot(const QString &page) {
             const bool statusField=semantic&&(w->property("settingsUiRole")=="status"||w->property("settingsUiRole")=="warning");
             if((text->text().isEmpty()&&!statusField)||text->pixmap()||w->property("sliderValue").toBool())continue;
             // Form labels are already associated with their input, so avoid duplicates.
-            bool formLabel=false;if(auto *form=qobject_cast<QFormLayout*>(w->parentWidget()?w->parentWidget()->layout():nullptr)){int row;QFormLayout::ItemRole role;form->getWidgetPosition(w,&row,&role);formLabel=role==QFormLayout::LabelRole;}
-            if(formLabel)continue;
+            auto *parent=w->parentWidget();
+            if(auto *form=qobject_cast<QFormLayout*>(parent?parent->layout():nullptr)){
+                // A nested field's help label is not a direct form item. Qt may
+                // leave the role untouched when the row lookup returns -1.
+                int row=-1;
+                QFormLayout::ItemRole role=QFormLayout::SpanningRole;
+                form->getWidgetPosition(w,&row,&role);
+                if(row>=0&&role==QFormLayout::LabelRole)continue;
+            }
             field["kind"]=(w->objectName()=="cardHeading"||w->objectName()=="pageHeading"||w->property("settingsSection").toBool()||w->property("settingsSectionTitle").toBool())?"heading":"note";field["value"]=text->text();
         } else if(auto *group=qobject_cast<QGroupBox*>(w)){if(group->title().isEmpty())continue;field["kind"]="heading";field["value"]=group->title();}
         else continue;
@@ -277,7 +284,12 @@ QString Bridge::Set(const QString &page,const QString &id,const QString &encoded
     else if(auto *spin=qobject_cast<QSpinBox*>(widget.data())){if(!value.isDouble()||qFloor(value.toDouble())!=value.toDouble()||value.toDouble()<spin->minimum()||value.toDouble()>spin->maximum())return error("数值超出范围");spin->setValue(value.toInt());}
     else if(auto *spin=qobject_cast<QDoubleSpinBox*>(widget.data())){if(!value.isDouble()||value.toDouble()<spin->minimum()||value.toDouble()>spin->maximum())return error("数值超出范围");spin->setValue(value.toDouble());}
     else if(auto *slider=qobject_cast<QSlider*>(widget.data())){if(!value.isDouble()||qFloor(value.toDouble())!=value.toDouble()||value.toDouble()<slider->minimum()||value.toDouble()>slider->maximum())return error("数值超出范围");slider->setValue(value.toInt());QMetaObject::invokeMethod(slider,"sliderReleased",Qt::DirectConnection);}
-    else if(auto *combo=qobject_cast<QComboBox*>(widget.data())){if(value.isString()&&combo->isEditable())combo->setEditText(value.toString());else {const int index=value.toInt(-1);if(index<0||index>=combo->count()||!(combo->model()->flags(combo->model()->index(index,combo->modelColumn(),combo->rootModelIndex()))&Qt::ItemIsEnabled))return error("选项已经变化或不可用，请刷新");combo->setCurrentIndex(index);QMetaObject::invokeMethod(combo,"activated",Qt::DirectConnection,Q_ARG(int,index));}}
+    else if(auto *combo=qobject_cast<QComboBox*>(widget.data())){if(value.isString()&&combo->isEditable()){
+        if(value.toString().size()>combo->lineEdit()->maxLength())return error("文本过长");
+        combo->setEditText(value.toString());
+        if(widget && combo->objectName()=="settingTranslationLanguage")
+            QMetaObject::invokeMethod(combo->lineEdit(),"editingFinished",Qt::DirectConnection);
+    }else {const int index=value.toInt(-1);if(index<0||index>=combo->count()||!(combo->model()->flags(combo->model()->index(index,combo->modelColumn(),combo->rootModelIndex()))&Qt::ItemIsEnabled))return error("选项已经变化或不可用，请刷新");combo->setCurrentIndex(index);QMetaObject::invokeMethod(combo,"activated",Qt::DirectConnection,Q_ARG(int,index));}}
     else if(auto *edit=qobject_cast<QLineEdit*>(widget.data())){if(edit->isReadOnly()||!value.isString()||value.toString().size()>edit->maxLength())return error("无效的文本值");edit->setText(value.toString());QMetaObject::invokeMethod(edit,"editingFinished",Qt::DirectConnection);}
     else if(auto *tabs=qobject_cast<QTabBar*>(widget.data())){const int index=value.toInt(-1);if(index<0||index>=tabs->count()||!tabs->isTabEnabled(index))return error("无效的分类");tabs->setCurrentIndex(index);}
     else if(auto *edit=qobject_cast<QPlainTextEdit*>(widget.data())){if(!value.isString()||edit->isReadOnly()||value.toString().size()>1048576)return error("无效的文本");edit->setPlainText(value.toString());}

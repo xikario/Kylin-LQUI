@@ -67,7 +67,7 @@ const Page pages[] = {{"appearance","液态外观"},{"wallpaper","壁纸与配�
     {"icons","图标与文字"},{"layout","分区与布局"},{"widgets","桌面小组件"},
     {"topbar","    顶部资源条"},{"monitor","    系统监视"},{"clock","    时钟与倒计时"},
     {"activity","    活动统计"},{"music","    音乐播放器"},{"calendar","    日历与待办"},
-    {"sync","文件同步"},{"session","调试专用"},{"help","帮助与维护"}};
+    {"sync","文件同步"},{"session","桌面与恢复"},{"help","帮助与维护"}};
 QPushButton *button(QVBoxLayout *layout, const QString &text, const std::function<void()> &fn,
                     const QString &id = {}) {
     auto *b=new QPushButton(text,layout->parentWidget());b->setObjectName(id);
@@ -424,7 +424,7 @@ QWidget *FencesSettingsWindow::buildPage(const QString &id) {
                     icon=QIcon(path);
                     const auto label=FenceIconPicker::defaultIconLabel(path);
                     iconStatus->setText(!label.isEmpty()?"内置默认："+label:"图片文件："+QFileInfo(path).fileName());
-                } else iconStatus->setText("未设置标题图标（显示默认小框）");
+                } else iconStatus->setText("未设置标题图标（显示圆点）");
                 iconPreview->setPixmap(icon.pixmap(32,32));
                 clearIcon->setEnabled(fence->hasTitleIcon());
             };
@@ -454,10 +454,10 @@ QWidget *FencesSettingsWindow::buildPage(const QString &id) {
         hint(c,"分区采用壁纸折射与边缘高光。此开关只控制分区，小组件保留各自皮肤。");
         c->itemAt(c->count()-1)->widget()->setObjectName("fenceGlassHelp");
         auto *scrim=new QComboBox(page);scrim->setObjectName("glassScrim");scrim->setAccessibleName("玻璃通透档位");
-        scrim->addItems({"易读","均衡","通透","轻微"});scrim->setCurrentIndex(m_canvas->glassScrim());
+        scrim->addItems({"易读","均衡","通透","轻透"});scrim->setCurrentIndex(m_canvas->glassScrim());
         scrim->setProperty("settingsImmediate",true);c->addWidget(scrim);
         connect(scrim,QOverload<int>::of(&QComboBox::currentIndexChanged),m_canvas,&DesktopCanvas::setGlassScrim);
-        hint(c,"玻璃按背后壁纸的局部亮度自动压暗，保证文字可读。档位越靠后越通透。");
+        hint(c,"从易读到轻透，壁纸细节逐渐增加。亮处自动压暗，方便阅读文件名。");
         c->itemAt(c->count()-1)->widget()->setObjectName("glassScrimHelp");
         auto *motion=new QCheckBox("减少动态效果",page);motion->setObjectName("reduceMotion");
         motion->setChecked(m_canvas->reduceMotion());motion->setProperty("settingsImmediate",true);c->addWidget(motion);
@@ -624,7 +624,7 @@ QWidget *FencesSettingsWindow::buildPage(const QString &id) {
         scroll->setProperty("settingsCommit",clock?"clockStyleApply":"resourceBarApply");
         scroll->setProperty("lquiDiscardOnLeave",true);
     } else if(id=="session") {
-        card(layout,"当前会话 · 可自动回退")->addWidget(createDesktopSessionSettings(m_canvas,page));
+        card(layout,"桌面与恢复")->addWidget(createDesktopSessionSettings(m_canvas,page));
     } else if(id=="help") {
         scroll->setProperty("settingsUiVersion",1);
         QVariantList groups;
@@ -702,8 +702,8 @@ QWidget *FencesSettingsWindow::buildPage(const QString &id) {
         link(more,"guideAbout","NextKde 上游","https://github.com/SuceV587/NextKde");
         link(more,"guideAbout","第三方来源与许可","https://github.com/xikario/Kylin-LQUI/blob/main/code-work/ukui-liquid-desktop/THIRD_PARTY_NOTICES.md");
         topic(more,"guideSession","切换或退出桌面","当前会话的运行操作",
-              "切换桌面可临时查看系统桌面；退出 Fences 会关闭桌面分区与小组件。需要测试桌面接管或恢复原生桌面时，请打开「调试专用」。");
-        link(more,"guideSession","打开调试与恢复","fences:session");
+              "切换桌面可临时查看系统桌面；退出 Fences 会关闭桌面分区与小组件。需要测试桌面接管或恢复原生桌面时，请打开「桌面与恢复」。");
+        link(more,"guideSession","打开桌面与恢复","fences:session");
         auto *toggle=button(more,"切换到系统桌面",[this]{
             if(m_canvas->fencesDesktopVisible())m_canvas->hideFences();else m_canvas->showAndActivate();
             refreshStates();

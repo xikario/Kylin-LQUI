@@ -12,10 +12,29 @@ from PyQt5 import QtCore as C, QtGui as G
 
 RADIUS = 24
 GAP = 8
+# Keep in lockstep with GlassCorners::kCornerCubicSegments.
+CORNER_CUBIC_SEGMENTS = 6
+CORNER_EXPONENT = 3.0
 # In-place fade: per-frame X11 moves/reshapes stall the compositor on the FTG340.
 OPEN_MS, CLOSE_MS = 150, 120
 EDGE_WIDTH = 1.0
 TEXT, MUTED, ACCENT = '#eef3fa', '#b9c9d8', '#a0e7ce'
+
+
+def corner_span(width, height, radius, exponent=CORNER_EXPONENT):
+    scale = 1.0 + 0.45 * max(0.0, min(exponent - 2.0, 1.0))
+    return max(0.0, min(radius * scale, width / 2.0, height / 2.0))
+
+
+# Unit n=3 half corner; see GlassCorners::g2Control for the constraints.
+G2_HALF = (
+    (1.0, 0.0), (1.0, 0.0834061792379699), (1.0, 0.1671037362877691),
+    (0.9947643019740979, 0.25), (0.9888439963651067, 0.34373558455663306),
+    (0.9760479491894581, 0.43931729855183455), (0.9476852231045627, 0.53),
+    (0.9191131733009854, 0.6213519615267077), (0.87250243379381, 0.7148986181743895),
+    (0.7937005259840998, 0.7937005259840998),
+)
+G2_CORNER = G2_HALF + tuple((y, x) for x, y in reversed(G2_HALF[:-1]))
 
 
 def edge_color():
@@ -31,23 +50,23 @@ def shape(rect, radius=RADIUS):
     path = G.QPainterPath()
     if rect.isEmpty():
         return path
-    s = max(0., min(radius*1.45, rect.width()/2, rect.height()/2))
+    s = corner_span(rect.width(), rect.height(), radius)
     if not s:
         path.addRect(rect)
         return path
     centres = ((rect.right()-s, rect.top()+s), (rect.right()-s, rect.bottom()-s),
                (rect.left()+s, rect.bottom()-s), (rect.left()+s, rect.top()+s))
-    for corner, (cx, cy) in enumerate(centres):
-        for i in range(17):
-            step = i if corner % 2 else 16-i
-            angle = math.pi*step/32
-            x = 0. if step == 16 else math.cos(angle)**(2/3)
-            y = math.sin(angle)**(2/3)
-            point = C.QPointF(cx + (s if corner < 2 else -s)*x, cy + (-s if corner in (0, 3) else s)*y)
-            if corner == 0 and i == 0:
-                path.moveTo(point)
-            else:
-                path.lineTo(point)
+    signs = ((s, -s), (s, s), (-s, s), (-s, -s))
+    reverse = (True, False, True, False)
+    for corner, ((cx, cy), (sx, sy), flipped) in enumerate(zip(centres, signs, reverse)):
+        data = reversed(G2_CORNER) if flipped else G2_CORNER
+        points = [C.QPointF(cx + sx*x, cy + sy*y) for x, y in data]
+        if corner == 0:
+            path.moveTo(points[0])
+        else:
+            path.lineTo(points[0])
+        for i in range(1, len(points), 3):
+            path.cubicTo(points[i], points[i+1], points[i+2])
     path.closeSubpath()
     return path
 

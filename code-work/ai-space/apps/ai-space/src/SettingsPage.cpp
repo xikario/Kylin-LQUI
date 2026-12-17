@@ -98,7 +98,8 @@
 using namespace AiSpaceUi;
 void SmartSpaceWidget::showSettingsDialog()
 {
-    if(LquiSettings::open("space:general"))return;
+    if (LquiSettings::open("space:general"))
+        return;
     setSettingsViewVisible(true);
 }
 
@@ -186,7 +187,8 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
     saveButton->setCursor(Qt::PointingHandCursor);
     saveButton->setMinimumWidth(104);
     pageHeader->addWidget(backButton, 0, Qt::AlignVCenter);
-    if(LquiSettings::buildingForm())backButton->hide();
+    if (LquiSettings::buildingForm())
+        backButton->hide();
     pageHeader->addWidget(saveButton, 0, Qt::AlignVCenter);
     layout->addLayout(pageHeader);
     connect(backButton, &QPushButton::clicked, this,
@@ -230,7 +232,8 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
         QStringLiteral("只选择需要搜索的目录；范围越精确，索引越快、资源越低。"), indexPage);
     rootDescription->setProperty("settingsSubtitle", true);
     indexLayout->addWidget(rootDescription);
-    auto *rootList = new QListWidget(indexPage);rootList->setAccessibleName("索引目录");
+    auto *rootList = new QListWidget(indexPage);
+    rootList->setAccessibleName("索引目录");
     rootList->addItems(m_roots);
     rootList->setFixedHeight(82);
     indexLayout->addWidget(rootList);
@@ -249,7 +252,8 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
     excludeHeadingRow->addWidget(addExclude);
     excludeHeadingRow->addWidget(restoreExclude);
     indexLayout->addLayout(excludeHeadingRow);
-    auto *excludeList = new QListWidget(indexPage);excludeList->setAccessibleName("排除目录");
+    auto *excludeList = new QListWidget(indexPage);
+    excludeList->setAccessibleName("排除目录");
     excludeList->addItems(m_excludedFolders);
     excludeList->setFixedHeight(66);
     excludeList->setToolTip(QStringLiteral("增量、快速全量和 OCR 补全都会跳过这些文件夹及子项"));
@@ -265,7 +269,8 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
     hiddenHeadingRow->addStretch(1);
     hiddenHeadingRow->addWidget(restoreHidden);
     indexLayout->addLayout(hiddenHeadingRow);
-    auto *hiddenList = new QListWidget(indexPage);hiddenList->setAccessibleName("隐藏目录");
+    auto *hiddenList = new QListWidget(indexPage);
+    hiddenList->setAccessibleName("隐藏目录");
     hiddenList->addItems(m_hiddenFolders);
     hiddenList->setFixedHeight(54);
     indexLayout->addWidget(hiddenList);
@@ -289,7 +294,8 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
             item->checkState() == Qt::Checked ? QStringLiteral("✔") : QStringLiteral("○"), label);
     };
     auto createFormatList = [&formatTab, formatItemText](const QStringList &selected) {
-        auto *list = new QListWidget(formatTab);list->setAccessibleName("文件格式");
+        auto *list = new QListWidget(formatTab);
+        list->setAccessibleName("文件格式");
         list->setViewMode(QListView::IconMode);
         list->setResizeMode(QListView::Adjust);
         list->setMovement(QListView::Static);
@@ -407,7 +413,10 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
     // The background loader owns the inventory. Settings never reparses it.
     if (QFileInfo::exists(indexPath())) {
         snapshotText = QStringLiteral("当前已加载：%1 项 · 快照修改于 %2")
-            .arg(m_entries.size()).arg(QFileInfo(indexPath()).lastModified().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+                           .arg(m_entries.size())
+                           .arg(QFileInfo(indexPath())
+                                    .lastModified()
+                                    .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
     }
     auto *snapshotLabel = new QLabel(snapshotText, updateTab);
     snapshotLabel->setWordWrap(true);
@@ -598,6 +607,565 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
     knowledgeLayout->addStretch(1);
     tabs->addTab(knowledgeTab, QStringLiteral("知识库"));
 
+    auto *cloudOcrScroll = new QScrollArea(tabs);
+    cloudOcrScroll->setObjectName(QStringLiteral("settingsPageScroll"));
+    cloudOcrScroll->setWidgetResizable(true);
+    cloudOcrScroll->setFrameShape(QFrame::NoFrame);
+    cloudOcrScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto *cloudOcrTab = new QWidget(cloudOcrScroll);
+    cloudOcrTab->setObjectName(QStringLiteral("settingsPage"));
+    auto *cloudOcrLayout = new QVBoxLayout(cloudOcrTab);
+    cloudOcrLayout->setContentsMargins(14, 14, 14, 14);
+    cloudOcrLayout->setSpacing(10);
+    const QJsonObject cloudCfg = loadCloudOcrConfig();
+
+    auto *cloudOcrHeading =
+        new QLabel(QStringLiteral("阿里百炼视觉 OCR 加速（仅 OCR）"), cloudOcrTab);
+    cloudOcrHeading->setProperty("settingsSectionTitle", true);
+    cloudOcrLayout->addWidget(cloudOcrHeading);
+    auto *cloudOcrDesc =
+        new QLabel(QStringLiteral("点击主界面「③ OCR补全」时优先调用阿里云视觉模型提取文字与表格，"
+                                  "结果自动写入本地 ocr-cache 永久复用；不做摘要或关键词改写。"),
+                   cloudOcrTab);
+    cloudOcrDesc->setProperty("settingsSubtitle", true);
+    cloudOcrDesc->setWordWrap(true);
+    cloudOcrLayout->addWidget(cloudOcrDesc);
+
+    auto *cloudOcrEnabled = new QCheckBox(
+        QStringLiteral("启用阿里视觉 OCR 加速（仅识别待办图片 / 扫描 PDF）"), cloudOcrTab);
+    cloudOcrEnabled->setObjectName(QStringLiteral("cloudOcrEnabled"));
+    cloudOcrEnabled->setChecked(cloudCfg.value(QStringLiteral("enabled")).toBool());
+
+    auto *importRow = new QHBoxLayout;
+    importRow->addWidget(cloudOcrEnabled, 1);
+    auto *cloudOcrImportStation =
+        new QPushButton(QStringLiteral("导入 AI小站模型配置…"), cloudOcrTab);
+    cloudOcrImportStation->setObjectName(QStringLiteral("cloudOcrImportStation"));
+    cloudOcrImportStation->setToolTip(QStringLiteral(
+        "从本机 AI小站（DeepSeek Harness / Claude）与 CC Switch 导入接口、密钥及模型"));
+    importRow->addWidget(cloudOcrImportStation);
+    cloudOcrLayout->addLayout(importRow);
+
+    auto *cloudOcrImportHint = new QLabel(cloudOcrTab);
+    cloudOcrImportHint->setObjectName(QStringLiteral("cloudOcrImportHint"));
+    cloudOcrImportHint->setWordWrap(true);
+    cloudOcrImportHint->setProperty("settingsHint", true);
+    cloudOcrImportHint->hide();
+    cloudOcrLayout->addWidget(cloudOcrImportHint);
+
+    auto *cloudOcrFormHost = new QWidget(cloudOcrTab);
+    auto *cloudOcrForm = new QFormLayout(cloudOcrFormHost);
+    cloudOcrForm->setContentsMargins(0, 4, 0, 4);
+    cloudOcrForm->setSpacing(8);
+
+    auto makeRowWidget = [cloudOcrTab](QWidget *primary, QWidget *secondary = nullptr,
+                                       QWidget *tertiary = nullptr) {
+        auto *box = new QWidget(cloudOcrTab);
+        auto *row = new QHBoxLayout(box);
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(8);
+        row->addWidget(primary, 1);
+        if (secondary)
+            row->addWidget(secondary);
+        if (tertiary)
+            row->addWidget(tertiary);
+        return box;
+    };
+
+    auto *cloudOcrApiKey =
+        new QLineEdit(cloudCfg.value(QStringLiteral("api_key")).toString(), cloudOcrTab);
+    cloudOcrApiKey->setObjectName(QStringLiteral("cloudOcrApiKey"));
+    cloudOcrApiKey->setAccessibleName(QStringLiteral("API Key（导入配置后无需手填）"));
+    cloudOcrApiKey->setEchoMode(QLineEdit::Password);
+    auto updateApiKeyPlaceholder = [cloudOcrApiKey] {
+        const QString key = cloudOcrApiKey->text().trimmed();
+        if (key.isEmpty()) {
+            cloudOcrApiKey->setPlaceholderText(
+                QStringLiteral("可点上方「导入 AI小站模型配置…」自动填入，或手动粘贴 API Key"));
+        } else {
+            const QString hint =
+                key.size() > 10
+                    ? QStringLiteral("已自动填入密钥（%1…%2），无需再写；点「保存设置」即可")
+                          .arg(key.left(6), key.right(4))
+                    : QStringLiteral("已填入密钥，无需手动填写；点「保存设置」即可");
+            cloudOcrApiKey->setPlaceholderText(hint);
+        }
+    };
+    updateApiKeyPlaceholder();
+    connect(cloudOcrApiKey, &QLineEdit::textChanged, cloudOcrTab, updateApiKeyPlaceholder);
+    auto *toggleApiKey = new QPushButton(QStringLiteral("显示 API Key"), cloudOcrTab);
+    connect(toggleApiKey, &QPushButton::clicked, cloudOcrTab, [cloudOcrApiKey, toggleApiKey] {
+        const bool hidden = cloudOcrApiKey->echoMode() == QLineEdit::Password;
+        cloudOcrApiKey->setEchoMode(hidden ? QLineEdit::Normal : QLineEdit::Password);
+        toggleApiKey->setText(hidden ? QStringLiteral("隐藏 API Key")
+                                     : QStringLiteral("显示 API Key"));
+    });
+    cloudOcrForm->addRow(QStringLiteral("API Key："), makeRowWidget(cloudOcrApiKey, toggleApiKey));
+
+    auto *cloudOcrBaseUrl =
+        new QLineEdit(cloudCfg.value(QStringLiteral("base_url")).toString(), cloudOcrTab);
+    cloudOcrBaseUrl->setObjectName(QStringLiteral("cloudOcrBaseUrl"));
+    cloudOcrBaseUrl->setAccessibleName(QStringLiteral("接口地址"));
+    cloudOcrBaseUrl->setPlaceholderText(
+        QStringLiteral("https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"));
+    cloudOcrForm->addRow(QStringLiteral("接口地址："), cloudOcrBaseUrl);
+
+    auto *cloudOcrModel = new QComboBox(cloudOcrTab);
+    cloudOcrModel->setObjectName(QStringLiteral("cloudOcrModel"));
+    cloudOcrModel->setAccessibleName(QStringLiteral("OCR 模型"));
+    cloudOcrModel->setEditable(true);
+    cloudOcrModel->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    cloudOcrModel->setMinimumContentsLength(22);
+    cloudOcrModel->addItems(
+        {QStringLiteral("deepseek-v4.1-flash"), QStringLiteral("deepseek-v4.1-flash-1214"),
+         QStringLiteral("deepseek-v4.1-flash-1017"), QStringLiteral("qwen3.8-flash"),
+         QStringLiteral("qwen3.6-flash"), QStringLiteral("qwen3.6-plus"),
+         QStringLiteral("qwen3.7-plus"), QStringLiteral("kimi-k2.6"), QStringLiteral("kimi-k2.5"),
+         QStringLiteral("qwen-vl-ocr"), QStringLiteral("qwen-vl-ocr-latest"),
+         QStringLiteral("qwen-vl-plus")});
+    cloudOcrModel->setCurrentText(
+        cloudCfg.value(QStringLiteral("model")).toString(QStringLiteral("qwen-vl-ocr")));
+    auto *cloudOcrFetchModels = new QPushButton(QStringLiteral("获取模型"), cloudOcrTab);
+    cloudOcrFetchModels->setObjectName(QStringLiteral("cloudOcrFetchModels"));
+    cloudOcrFetchModels->setToolTip(QStringLiteral("从当前接口拉取全部可用模型供手动选择"));
+    cloudOcrForm->addRow(QStringLiteral("OCR 模型："),
+                         makeRowWidget(cloudOcrModel, cloudOcrFetchModels));
+
+    auto *cloudOcrMode = new QComboBox(cloudOcrTab);
+    cloudOcrMode->setObjectName(QStringLiteral("cloudOcrMode"));
+    cloudOcrMode->setAccessibleName(QStringLiteral("识别范围"));
+    cloudOcrMode->addItem(QStringLiteral("仅扫描 PDF（最省 Token，推荐）"),
+                          QStringLiteral("pending-pdfs"));
+    cloudOcrMode->addItem(QStringLiteral("扫描 PDF + 待识别图片"), QStringLiteral("all-pending"));
+    cloudOcrMode->addItem(QStringLiteral("仅待识别图片"), QStringLiteral("pending-images"));
+    cloudOcrMode->addItem(QStringLiteral("仅失败项"), QStringLiteral("failed"));
+    const int modeIdx = cloudOcrMode->findData(
+        cloudCfg.value(QStringLiteral("mode")).toString(QStringLiteral("pending-pdfs")));
+    cloudOcrMode->setCurrentIndex(qMax(0, modeIdx));
+    cloudOcrForm->addRow(QStringLiteral("识别范围："), cloudOcrMode);
+
+    auto *cloudOcrScope =
+        new QLineEdit(cloudCfg.value(QStringLiteral("scope")).toString(), cloudOcrTab);
+    cloudOcrScope->setObjectName(QStringLiteral("cloudOcrScope"));
+    cloudOcrScope->setAccessibleName(QStringLiteral("目录白名单"));
+    cloudOcrScope->setPlaceholderText(
+        QStringLiteral("可选：仅处理指定目录（留空则覆盖全部索引目录）"));
+    auto *browseScope = new QPushButton(QStringLiteral("选择目录…"), cloudOcrTab);
+    auto *clearScope = new QPushButton(QStringLiteral("清空目录"), cloudOcrTab);
+    connect(browseScope, &QPushButton::clicked, &dialog, [&dialog, cloudOcrScope] {
+        const QString dir = QFileDialog::getExistingDirectory(
+            dialog.window(), QStringLiteral("选择云端 OCR 优先加速目录"));
+        if (!dir.isEmpty())
+            cloudOcrScope->setText(dir);
+    });
+    connect(clearScope, &QPushButton::clicked, cloudOcrScope, &QLineEdit::clear);
+    cloudOcrForm->addRow(QStringLiteral("目录白名单："),
+                         makeRowWidget(cloudOcrScope, browseScope, clearScope));
+
+    auto *cloudOcrMaxPages = new QSpinBox(cloudOcrTab);
+    cloudOcrMaxPages->setObjectName(QStringLiteral("cloudOcrMaxPages"));
+    cloudOcrMaxPages->setAccessibleName(QStringLiteral("单次最大页数"));
+    cloudOcrMaxPages->setRange(1, 5000);
+    cloudOcrMaxPages->setValue(
+        qBound(1, cloudCfg.value(QStringLiteral("max_pages")).toInt(50), 5000));
+    cloudOcrMaxPages->setSuffix(QStringLiteral(" 页/次"));
+    auto *cloudOcrMaxTokens = new QSpinBox(cloudOcrTab);
+    cloudOcrMaxTokens->setObjectName(QStringLiteral("cloudOcrMaxTokens"));
+    cloudOcrMaxTokens->setAccessibleName(QStringLiteral("单次 Token 上限"));
+    cloudOcrMaxTokens->setRange(5000, 5000000);
+    cloudOcrMaxTokens->setSingleStep(10000);
+    cloudOcrMaxTokens->setValue(
+        qBound(5000, cloudCfg.value(QStringLiteral("max_tokens")).toInt(200000), 5000000));
+    cloudOcrMaxTokens->setSuffix(QStringLiteral(" tokens/次"));
+    auto *cloudOcrMinKiB = new QSpinBox(cloudOcrTab);
+    cloudOcrMinKiB->setObjectName(QStringLiteral("cloudOcrMinKiB"));
+    cloudOcrMinKiB->setAccessibleName(QStringLiteral("跳过小图阈值"));
+    cloudOcrMinKiB->setRange(0, 2048);
+    cloudOcrMinKiB->setValue(
+        qBound(0, cloudCfg.value(QStringLiteral("min_bytes")).toInt(30720) / 1024, 2048));
+    cloudOcrMinKiB->setSuffix(QStringLiteral(" KB 以下跳过"));
+    auto *cloudOcrWorkers = new QSpinBox(cloudOcrTab);
+    cloudOcrWorkers->setObjectName(QStringLiteral("cloudOcrWorkers"));
+    cloudOcrWorkers->setAccessibleName(QStringLiteral("并发路数"));
+    cloudOcrWorkers->setRange(1, 8);
+    cloudOcrWorkers->setValue(qBound(1, cloudCfg.value(QStringLiteral("workers")).toInt(4), 8));
+    cloudOcrWorkers->setSuffix(QStringLiteral(" 路并发"));
+    cloudOcrForm->addRow(QStringLiteral("单次最大页数："), cloudOcrMaxPages);
+    cloudOcrForm->addRow(QStringLiteral("单次 Token 上限："), cloudOcrMaxTokens);
+    cloudOcrForm->addRow(QStringLiteral("跳过小图阈值："), cloudOcrMinKiB);
+    cloudOcrForm->addRow(QStringLiteral("并发请求路数："), cloudOcrWorkers);
+    cloudOcrLayout->addWidget(cloudOcrFormHost);
+
+    auto *cloudOcrCostGuide = new QLabel(
+        QStringLiteral(
+            "Token 消耗参考（实测关闭深度思考 · 最长边 1600px · 以 deepseek-v4.1-flash 为例）：\n"
+            "• 10 页扫描 PDF：约 1.4 万～1.6 万 tokens（页均约 1,450 tokens，Token Plan 约折合 "
+            "3.5～4 Credits，推荐开启）\n"
+            "• 1,000 张图片（已跳过 30 KB 以下小图）：约 60 万～130 万 tokens（均约 90 万 "
+            "tokens，约折合 220～300 Credits；qwen3-flash 约 100 万～180 万 "
+            "tokens），建议按需选择或配合「目录白名单」使用\n"
+            "• 同内容重复文件（如微信多份相同附件）自动按文件内容哈希去重复用，0 Token 免重复调用"),
+        cloudOcrTab);
+    cloudOcrCostGuide->setObjectName(QStringLiteral("cloudOcrCostGuide"));
+    cloudOcrCostGuide->setWordWrap(true);
+    cloudOcrCostGuide->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    cloudOcrCostGuide->setProperty("settingsHint", true);
+    cloudOcrLayout->addWidget(cloudOcrCostGuide);
+
+    auto *cloudOcrCacheOnly = new QCheckBox(
+        QStringLiteral(
+            "云端跑完本轮预算后，仅入库云端与已有缓存结果（跳过剩余项的本地 Tesseract）"),
+        cloudOcrTab);
+    cloudOcrCacheOnly->setObjectName(QStringLiteral("cloudOcrCacheOnly"));
+    cloudOcrCacheOnly->setChecked(cloudCfg.value(QStringLiteral("cache_only_local")).toBool(true));
+    cloudOcrLayout->addWidget(cloudOcrCacheOnly);
+
+    auto *cloudOcrDisableThinking = new QCheckBox(
+        QStringLiteral(
+            "OCR 时关闭深度思考（对 deepseek-v4.1-flash / qwen3-flash 省 Token 且更快，推荐）"),
+        cloudOcrTab);
+    cloudOcrDisableThinking->setObjectName(QStringLiteral("cloudOcrDisableThinking"));
+    cloudOcrDisableThinking->setChecked(
+        cloudCfg.value(QStringLiteral("disable_thinking")).toBool(true));
+    cloudOcrLayout->addWidget(cloudOcrDisableThinking);
+
+    auto *statsHeading = new QLabel(QStringLiteral("预检与 Token 消耗统计"), cloudOcrTab);
+    statsHeading->setProperty("settingsSectionTitle", true);
+    cloudOcrLayout->addWidget(statsHeading);
+    auto *cloudOcrActionRow = new QHBoxLayout;
+    auto *cloudOcrDryRun =
+        new QPushButton(QStringLiteral("预检待识别页数（0 Token）"), cloudOcrTab);
+    auto *cloudOcrTestVision =
+        new QPushButton(QStringLiteral("测试所选模型（1 小图）"), cloudOcrTab);
+    cloudOcrTestVision->setObjectName(QStringLiteral("cloudOcrTestVision"));
+    auto *cloudOcrRefreshStats = new QPushButton(QStringLiteral("刷新统计"), cloudOcrTab);
+    cloudOcrActionRow->addWidget(cloudOcrDryRun);
+    cloudOcrActionRow->addWidget(cloudOcrTestVision);
+    cloudOcrActionRow->addWidget(cloudOcrRefreshStats);
+    cloudOcrActionRow->addStretch(1);
+    cloudOcrLayout->addLayout(cloudOcrActionRow);
+
+    auto *cloudOcrDryRunResult = new QLabel(cloudOcrTab);
+    cloudOcrDryRunResult->setObjectName(QStringLiteral("cloudOcrDryRunResult"));
+    cloudOcrDryRunResult->setWordWrap(true);
+    cloudOcrDryRunResult->setProperty("settingsHint", true);
+    cloudOcrDryRunResult->hide();
+    cloudOcrLayout->addWidget(cloudOcrDryRunResult);
+
+    auto *cloudOcrStatsLabel = new QLabel(cloudOcrUsageSummaryText(), cloudOcrTab);
+    cloudOcrStatsLabel->setObjectName(QStringLiteral("cloudOcrStatsLabel"));
+    cloudOcrStatsLabel->setWordWrap(true);
+    cloudOcrStatsLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    cloudOcrStatsLabel->setProperty("settingsHint", true);
+    cloudOcrLayout->addWidget(cloudOcrStatsLabel);
+
+    connect(
+        cloudOcrRefreshStats, &QPushButton::clicked, cloudOcrStatsLabel,
+        [this, cloudOcrStatsLabel] { cloudOcrStatsLabel->setText(cloudOcrUsageSummaryText()); });
+    auto runCloudHelper = [this, cloudOcrTab](
+                              const QStringList &flags, const QJsonObject &stdinObj,
+                              const std::function<void(int, const QByteArray &, const QByteArray &)>
+                                  &done) {
+        const QString script =
+            QFileInfo(knowledgeWorkerPath()).dir().filePath(QStringLiteral("cloud_ocr_alibaba.py"));
+        if (!QFileInfo::exists(script)) {
+            done(-1, {}, QStringLiteral("未找到云端 OCR 脚本：%1").arg(script).toUtf8());
+            return;
+        }
+        auto *proc = new QProcess(cloudOcrTab);
+        auto out = std::make_shared<QByteArray>();
+        connect(proc, &QProcess::readyReadStandardOutput, proc,
+                [proc, out] { out->append(proc->readAllStandardOutput()); });
+        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), cloudOcrTab,
+                [proc, out, done](int code, QProcess::ExitStatus) {
+                    const QByteArray err = proc->readAllStandardError();
+                    proc->deleteLater();
+                    done(code, *out, err);
+                });
+        QStringList args{script};
+        args << flags;
+        proc->start(QStandardPaths::findExecutable(QStringLiteral("python3")), args);
+        if (!stdinObj.isEmpty()) {
+            proc->write(QJsonDocument(stdinObj).toJson(QJsonDocument::Compact));
+        }
+        proc->closeWriteChannel();
+    };
+    auto triggerFetchModels = [runCloudHelper, cloudOcrTab, cloudOcrFetchModels, cloudOcrBaseUrl,
+                               cloudOcrApiKey, cloudOcrModel,
+                               cloudOcrImportHint](const QString &preferModel) {
+        const QString apiKey = cloudOcrApiKey->text().trimmed();
+        const QString baseUrl = cloudOcrBaseUrl->text().trimmed();
+        if (apiKey.isEmpty() || baseUrl.isEmpty()) {
+            cloudOcrImportHint->setText(
+                QStringLiteral("请先填写接口地址和 API Key，再获取模型列表。"));
+            cloudOcrImportHint->show();
+            return;
+        }
+        cloudOcrFetchModels->setEnabled(false);
+        cloudOcrImportHint->setText(QStringLiteral("正在从接口拉取可用模型列表…"));
+        cloudOcrImportHint->show();
+        const QJsonObject payload{{QStringLiteral("base_url"), baseUrl},
+                                  {QStringLiteral("api_key"), apiKey}};
+        runCloudHelper({QStringLiteral("--list-models"), QStringLiteral("--stdin-config")}, payload,
+                       [cloudOcrFetchModels, cloudOcrModel, cloudOcrImportHint,
+                        preferModel](int code, const QByteArray &out, const QByteArray &err) {
+                           cloudOcrFetchModels->setEnabled(true);
+                           const QJsonObject obj = QJsonDocument::fromJson(out.trimmed()).object();
+                           if (code != 0 || !obj.value(QStringLiteral("ok")).toBool()) {
+                               const QString msg =
+                                   obj.value(QStringLiteral("error")).toString().isEmpty()
+                                       ? QString::fromUtf8(err).trimmed()
+                                       : obj.value(QStringLiteral("error")).toString();
+                               cloudOcrImportHint->setText(
+                                   QStringLiteral("拉取模型列表失败：%1").arg(msg.left(200)));
+                               return;
+                           }
+                           const QJsonArray models = obj.value(QStringLiteral("models")).toArray();
+                           const QString current = preferModel.isEmpty()
+                                                       ? cloudOcrModel->currentText().trimmed()
+                                                       : preferModel;
+                           QStringList items;
+                           for (const QJsonValue &v : models) {
+                               const QString m = v.toString().trimmed();
+                               if (!m.isEmpty() && !items.contains(m))
+                                   items << m;
+                           }
+                           if (!current.isEmpty() && !items.contains(current))
+                               items.prepend(current);
+                           {
+                               const QSignalBlocker blocker(cloudOcrModel);
+                               cloudOcrModel->clear();
+                               cloudOcrModel->addItems(items);
+                               if (!current.isEmpty())
+                                   cloudOcrModel->setCurrentText(current);
+                           }
+                           cloudOcrImportHint->setText(
+                               QStringLiteral("已获取 %1 个可用模型（密钥与接口已填入，无需手填 "
+                                              "API Key），请在「OCR 模型」中选择后点「保存设置」。")
+                                   .arg(models.size()));
+                       });
+    };
+    connect(cloudOcrFetchModels, &QPushButton::clicked, cloudOcrTab,
+            [triggerFetchModels] { triggerFetchModels(QString()); });
+    connect(
+        cloudOcrImportStation, &QPushButton::clicked, cloudOcrTab,
+        [this, runCloudHelper, triggerFetchModels, cloudOcrTab, cloudOcrImportStation,
+         cloudOcrImportHint, cloudOcrApiKey, cloudOcrBaseUrl, cloudOcrModel, cloudOcrEnabled] {
+            cloudOcrImportStation->setEnabled(false);
+            cloudOcrImportHint->setText(QStringLiteral("正在扫描 AI小站 / CC Switch 配置…"));
+            cloudOcrImportHint->show();
+            runCloudHelper(
+                {QStringLiteral("--discover-profiles")}, QJsonObject(),
+                [this, triggerFetchModels, cloudOcrTab, cloudOcrImportStation, cloudOcrImportHint,
+                 cloudOcrApiKey, cloudOcrBaseUrl, cloudOcrModel,
+                 cloudOcrEnabled](int code, const QByteArray &out, const QByteArray &err) {
+                    cloudOcrImportStation->setEnabled(true);
+                    const QJsonObject obj = QJsonDocument::fromJson(out.trimmed()).object();
+                    const QJsonArray profiles = obj.value(QStringLiteral("profiles")).toArray();
+                    if (code != 0 || profiles.isEmpty()) {
+                        cloudOcrImportHint->setText(
+                            QStringLiteral("未检测到可导入的 AI小站 / CC Switch 配置%1")
+                                .arg(err.isEmpty()
+                                         ? QString()
+                                         : QStringLiteral("（%1）").arg(
+                                               QString::fromUtf8(err).trimmed().left(120))));
+                        return;
+                    }
+                    QJsonObject chosen = profiles.first().toObject();
+                    if (profiles.size() > 1) {
+                        QDialog picker(cloudOcrTab->window());
+                        picker.setWindowTitle(
+                            QStringLiteral("选择要导入的 AI小站 / CC Switch 配置"));
+                        picker.resize(620, 320);
+                        auto *lay = new QVBoxLayout(&picker);
+                        auto *tip = new QLabel(QStringLiteral("检测到多个本地模型配置，选择后将填入"
+                                                              "接口与密钥，并拉取模型列表供手选："),
+                                               &picker);
+                        tip->setWordWrap(true);
+                        lay->addWidget(tip);
+                        auto *list = new QListWidget(&picker);
+                        for (int i = 0; i < profiles.size(); ++i) {
+                            const QJsonObject p = profiles.at(i).toObject();
+                            const QString activeTag = p.value(QStringLiteral("active")).toBool()
+                                                          ? QStringLiteral(" [当前使用]")
+                                                          : QString();
+                            const QString text =
+                                QStringLiteral("%1%2\n接口：%3 | 默认模型：%4 | Key：%5")
+                                    .arg(p.value(QStringLiteral("label")).toString(), activeTag,
+                                         p.value(QStringLiteral("base_url")).toString(),
+                                         p.value(QStringLiteral("default_model")).toString(),
+                                         p.value(QStringLiteral("api_key_masked")).toString());
+                            auto *item = new QListWidgetItem(text, list);
+                            item->setData(Qt::UserRole, i);
+                        }
+                        list->setCurrentRow(0);
+                        lay->addWidget(list, 1);
+                        auto *btns = new QDialogButtonBox(
+                            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &picker);
+                        connect(btns, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
+                        connect(btns, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
+                        connect(list, &QListWidget::itemDoubleClicked, &picker,
+                                [&picker](QListWidgetItem *) { picker.accept(); });
+                        lay->addWidget(btns);
+                        if (picker.exec() != QDialog::Accepted || !list->currentItem()) {
+                            cloudOcrImportHint->setText(QStringLiteral("已取消导入。"));
+                            return;
+                        }
+                        chosen =
+                            profiles.at(list->currentItem()->data(Qt::UserRole).toInt()).toObject();
+                    }
+                    cloudOcrBaseUrl->setText(chosen.value(QStringLiteral("base_url")).toString());
+                    cloudOcrApiKey->setText(chosen.value(QStringLiteral("api_key")).toString());
+                    cloudOcrEnabled->setChecked(true);
+                    QStringList modelItems;
+                    for (const QJsonValue &mv : chosen.value(QStringLiteral("models")).toArray()) {
+                        const QString m = mv.toString().trimmed();
+                        if (!m.isEmpty() && !modelItems.contains(m))
+                            modelItems << m;
+                    }
+                    for (int i = 0; i < cloudOcrModel->count(); ++i) {
+                        const QString m = cloudOcrModel->itemText(i).trimmed();
+                        if (!m.isEmpty() && !modelItems.contains(m))
+                            modelItems << m;
+                    }
+                    const QString defModel =
+                        chosen.value(QStringLiteral("default_model")).toString().trimmed();
+                    if (!modelItems.isEmpty()) {
+                        const QSignalBlocker blocker(cloudOcrModel);
+                        cloudOcrModel->clear();
+                        cloudOcrModel->addItems(modelItems);
+                        if (!defModel.isEmpty())
+                            cloudOcrModel->setCurrentText(defModel);
+                    }
+                    cloudOcrImportHint->setText(
+                        QStringLiteral("已导入「%1」，正在拉取该接口全部可用模型…")
+                            .arg(chosen.value(QStringLiteral("label")).toString()));
+                    triggerFetchModels(defModel);
+                });
+        });
+    connect(
+        cloudOcrTestVision, &QPushButton::clicked, cloudOcrTab,
+        [runCloudHelper, cloudOcrTestVision, cloudOcrDryRunResult, cloudOcrBaseUrl, cloudOcrApiKey,
+         cloudOcrModel, cloudOcrDisableThinking] {
+            const QString apiKey = cloudOcrApiKey->text().trimmed();
+            const QString baseUrl = cloudOcrBaseUrl->text().trimmed();
+            const QString model = cloudOcrModel->currentText().trimmed();
+            if (apiKey.isEmpty() || baseUrl.isEmpty() || model.isEmpty()) {
+                cloudOcrDryRunResult->setText(
+                    QStringLiteral("请先填写接口地址、API Key 并选择要测试的 OCR 模型。"));
+                cloudOcrDryRunResult->show();
+                return;
+            }
+            cloudOcrTestVision->setEnabled(false);
+            cloudOcrDryRunResult->setText(
+                QStringLiteral("正在用「%1」发送 1 张小图测试视觉 OCR 能力…").arg(model));
+            cloudOcrDryRunResult->show();
+            const QJsonObject payload{
+                {QStringLiteral("base_url"), baseUrl},
+                {QStringLiteral("api_key"), apiKey},
+                {QStringLiteral("model"), model},
+                {QStringLiteral("disable_thinking"), cloudOcrDisableThinking->isChecked()}};
+            runCloudHelper(
+                {QStringLiteral("--test-vision"), QStringLiteral("--stdin-config")}, payload,
+                [cloudOcrTestVision, cloudOcrDryRunResult](int code, const QByteArray &out,
+                                                           const QByteArray &err) {
+                    cloudOcrTestVision->setEnabled(true);
+                    const QJsonObject obj = QJsonDocument::fromJson(out.trimmed()).object();
+                    if (code != 0 || !obj.value(QStringLiteral("ok")).toBool()) {
+                        const QString msg = obj.value(QStringLiteral("error")).toString().isEmpty()
+                                                ? QString::fromUtf8(err).trimmed()
+                                                : obj.value(QStringLiteral("error")).toString();
+                        cloudOcrDryRunResult->setText(
+                            QStringLiteral(
+                                "模型「%1」视觉测试失败（可能为纯文本模型或该套餐无此模型）：%2")
+                                .arg(obj.value(QStringLiteral("model")).toString(), msg.left(240)));
+                        return;
+                    }
+                    const QLocale loc;
+                    cloudOcrDryRunResult->setText(
+                        QStringLiteral("视觉测试通过（%1）：识别结果「%2」 · 本次消耗 %3 "
+                                       "tokens（输入 %4 / 输出 %5）")
+                            .arg(obj.value(QStringLiteral("model")).toString(),
+                                 obj.value(QStringLiteral("text")).toString().simplified().left(80),
+                                 loc.toString(obj.value(QStringLiteral("total_tokens")).toInt()),
+                                 loc.toString(obj.value(QStringLiteral("prompt_tokens")).toInt()),
+                                 loc.toString(
+                                     obj.value(QStringLiteral("completion_tokens")).toInt())));
+                });
+        });
+    connect(
+        cloudOcrDryRun, &QPushButton::clicked, cloudOcrTab,
+        [this, cloudOcrTab, cloudOcrDryRun, cloudOcrDryRunResult, cloudOcrMode, cloudOcrScope,
+         cloudOcrMinKiB, cloudOcrMaxPages] {
+            const QString script = QFileInfo(knowledgeWorkerPath())
+                                       .dir()
+                                       .filePath(QStringLiteral("cloud_ocr_alibaba.py"));
+            if (!QFileInfo::exists(script)) {
+                cloudOcrDryRunResult->setText(
+                    QStringLiteral("未找到云端 OCR 脚本：%1").arg(script));
+                cloudOcrDryRunResult->show();
+                return;
+            }
+            cloudOcrDryRun->setEnabled(false);
+            cloudOcrDryRunResult->setText(QStringLiteral("正在预检待识别文档（0 Token）…"));
+            cloudOcrDryRunResult->show();
+            auto *proc = new QProcess(cloudOcrTab);
+            auto output = std::make_shared<QByteArray>();
+            connect(proc, &QProcess::readyReadStandardOutput, proc,
+                    [proc, output] { output->append(proc->readAllStandardOutput()); });
+            connect(
+                proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), cloudOcrTab,
+                [proc, output, cloudOcrDryRun, cloudOcrDryRunResult](int code,
+                                                                     QProcess::ExitStatus) {
+                    cloudOcrDryRun->setEnabled(true);
+                    const QByteArray err = proc->readAllStandardError();
+                    proc->deleteLater();
+                    const QJsonObject obj = QJsonDocument::fromJson(output->trimmed()).object();
+                    if (code != 0 || obj.isEmpty()) {
+                        cloudOcrDryRunResult->setText(
+                            QStringLiteral("预检失败：%1")
+                                .arg(QString::fromUtf8(err).trimmed().left(200)));
+                        return;
+                    }
+                    const QLocale loc;
+                    cloudOcrDryRunResult->setText(
+                        QStringLiteral(
+                            "预检完成（0 Token）：匹配 %1 份文档 · 本轮待处理 %2 页 · "
+                            "已命中缓存 %3 页 · 去重免调 %4 页 · 跳过小图 %5 张 · 预估约 %6 tokens")
+                            .arg(loc.toString(obj.value("files_considered").toInt()),
+                                 loc.toString(obj.value("pages_to_process").toInt()),
+                                 loc.toString(obj.value("cache_hits").toInt()),
+                                 loc.toString(obj.value("dedup_hits").toInt()),
+                                 loc.toString(obj.value("skipped_small").toInt()),
+                                 loc.toString(obj.value("estimated_tokens").toInt())));
+                });
+            const QString db = knowledgeDbPath();
+            QStringList args{
+                script,
+                QStringLiteral("--db"),
+                db,
+                QStringLiteral("--cache-dir"),
+                QDir(QFileInfo(db).absolutePath()).filePath(QStringLiteral("ocr-cache")),
+                QStringLiteral("--usage-log"),
+                cloudOcrUsageLogPath(),
+                QStringLiteral("--mode"),
+                cloudOcrMode->currentData().toString(),
+                QStringLiteral("--scope"),
+                cloudOcrScope->text().trimmed(),
+                QStringLiteral("--min-bytes"),
+                QString::number(cloudOcrMinKiB->value() * 1024),
+                QStringLiteral("--max-pages"),
+                QString::number(cloudOcrMaxPages->value()),
+                QStringLiteral("--ocr-languages"),
+                m_ocrLanguages,
+                QStringLiteral("--dry-run")};
+            proc->start(QStandardPaths::findExecutable(QStringLiteral("python3")), args);
+        });
+
+    cloudOcrLayout->addStretch(1);
+    cloudOcrScroll->setWidget(cloudOcrTab);
+    tabs->addTab(cloudOcrScroll, QStringLiteral("云端 OCR"));
+
     auto *skillTab = new QWidget(tabs);
     auto *skillLayout = new QVBoxLayout(skillTab);
     skillLayout->setContentsMargins(14, 14, 14, 14);
@@ -637,39 +1205,54 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
         QApplication::clipboard()->setText(path);
         skillStatus->setText(QStringLiteral("Skill 路径已复制到剪贴板。"));
     });
-    connect(exportSkill, &QPushButton::clicked, &dialog, [this, &dialog, skillPath, skillStatus, exportSkill] {
-        const QString source = skillPath->text().trimmed();
-        if (source.isEmpty() || !QDir(source).exists()) {
-            skillStatus->setText(QStringLiteral("Skill 目录不存在，无法导出。"));
-            return;
-        }
-        const QString destination = QFileDialog::getExistingDirectory(
-            dialog.window(), QStringLiteral("选择 Skill 导出目录"));
-        if (destination.isEmpty())
-            return;
-        const QString target = QDir(destination).filePath(QStringLiteral("ai-space-index-query"));
-        const QString resolvedTarget=QFileInfo(target).exists()?QFileInfo(target).canonicalFilePath():QDir(destination).canonicalPath()+"/ai-space-index-query";
-        if (pathIsInside(resolvedTarget,QFileInfo(source).canonicalFilePath())) {
-            skillStatus->setText(QStringLiteral("目标目录就是当前 Skill，无需导出。"));
-            return;
-        }
-        if (QDir(target).exists()) {
-            const auto answer =
-                smartQuestion(&dialog, QStringLiteral("确认覆盖"),
-                              QStringLiteral("目标目录已存在，是否覆盖其中同名文件？"),
-                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-            if (answer != QMessageBox::Yes)
-                return;
-        }
-        exportSkill->setEnabled(false);skillStatus->setText(QStringLiteral("正在导出…"));
-        const QString runtime=QFileInfo(knowledgeWorkerPath()).dir().filePath(QStringLiteral("knowledge_library.py"));
-        auto cancelled=std::make_shared<std::atomic_bool>(false);
-        connect(&dialog,&QObject::destroyed,[cancelled]{cancelled->store(true);});
-        BackgroundTask::run(&dialog,[source,target,runtime,cancelled]{return SkillExport::publish(source,target,runtime,cancelled);},
-            [exportSkill,skillStatus,target](const QString &error){
-                exportSkill->setEnabled(true);skillStatus->setText(error.isEmpty()?QStringLiteral("Skill 已导出到：%1").arg(target):QStringLiteral("Skill 导出失败：%1").arg(error));
+    connect(exportSkill, &QPushButton::clicked, &dialog,
+            [this, &dialog, skillPath, skillStatus, exportSkill] {
+                const QString source = skillPath->text().trimmed();
+                if (source.isEmpty() || !QDir(source).exists()) {
+                    skillStatus->setText(QStringLiteral("Skill 目录不存在，无法导出。"));
+                    return;
+                }
+                const QString destination = QFileDialog::getExistingDirectory(
+                    dialog.window(), QStringLiteral("选择 Skill 导出目录"));
+                if (destination.isEmpty())
+                    return;
+                const QString target =
+                    QDir(destination).filePath(QStringLiteral("ai-space-index-query"));
+                const QString resolvedTarget =
+                    QFileInfo(target).exists()
+                        ? QFileInfo(target).canonicalFilePath()
+                        : QDir(destination).canonicalPath() + "/ai-space-index-query";
+                if (pathIsInside(resolvedTarget, QFileInfo(source).canonicalFilePath())) {
+                    skillStatus->setText(QStringLiteral("目标目录就是当前 Skill，无需导出。"));
+                    return;
+                }
+                if (QDir(target).exists()) {
+                    const auto answer =
+                        smartQuestion(&dialog, QStringLiteral("确认覆盖"),
+                                      QStringLiteral("目标目录已存在，是否覆盖其中同名文件？"),
+                                      QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+                    if (answer != QMessageBox::Yes)
+                        return;
+                }
+                exportSkill->setEnabled(false);
+                skillStatus->setText(QStringLiteral("正在导出…"));
+                const QString runtime = QFileInfo(knowledgeWorkerPath())
+                                            .dir()
+                                            .filePath(QStringLiteral("knowledge_library.py"));
+                auto cancelled = std::make_shared<std::atomic_bool>(false);
+                connect(&dialog, &QObject::destroyed, [cancelled] { cancelled->store(true); });
+                BackgroundTask::run(
+                    &dialog,
+                    [source, target, runtime, cancelled] {
+                        return SkillExport::publish(source, target, runtime, cancelled);
+                    },
+                    [exportSkill, skillStatus, target](const QString &error) {
+                        exportSkill->setEnabled(true);
+                        skillStatus->setText(error.isEmpty()
+                                                 ? QStringLiteral("Skill 已导出到：%1").arg(target)
+                                                 : QStringLiteral("Skill 导出失败：%1").arg(error));
+                    });
             });
-    });
     tabs->addTab(skillTab, QStringLiteral("Skill"));
 
     auto *providerTab = new QWidget(tabs);
@@ -913,6 +1496,35 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
                                             : QStringLiteral("匹配文件显示格式至少需要保留一项。"));
             return;
         }
+        if (cloudOcrEnabled->isChecked() && cloudOcrApiKey->text().trimmed().isEmpty()) {
+            smartInformation(this, QStringLiteral("云端 OCR"),
+                             QStringLiteral("启用阿里视觉 OCR 加速需要填写 DashScope API Key。"));
+            return;
+        }
+        QJsonObject nextCloudCfg = loadCloudOcrConfig();
+        nextCloudCfg.insert(QStringLiteral("enabled"), cloudOcrEnabled->isChecked());
+        nextCloudCfg.insert(QStringLiteral("api_key"), cloudOcrApiKey->text().trimmed());
+        const QString baseUrl = cloudOcrBaseUrl->text().trimmed();
+        nextCloudCfg.insert(
+            QStringLiteral("base_url"),
+            baseUrl.isEmpty() ? QStringLiteral("https://dashscope.aliyuncs.com/compatible-mode/v1")
+                              : baseUrl);
+        const QString modelName = cloudOcrModel->currentText().trimmed();
+        nextCloudCfg.insert(QStringLiteral("model"),
+                            modelName.isEmpty() ? QStringLiteral("qwen-vl-ocr") : modelName);
+        nextCloudCfg.insert(QStringLiteral("mode"), cloudOcrMode->currentData().toString());
+        nextCloudCfg.insert(QStringLiteral("scope"), cloudOcrScope->text().trimmed());
+        nextCloudCfg.insert(QStringLiteral("max_pages"), cloudOcrMaxPages->value());
+        nextCloudCfg.insert(QStringLiteral("max_tokens"), cloudOcrMaxTokens->value());
+        nextCloudCfg.insert(QStringLiteral("min_bytes"), cloudOcrMinKiB->value() * 1024);
+        nextCloudCfg.insert(QStringLiteral("workers"), cloudOcrWorkers->value());
+        nextCloudCfg.insert(QStringLiteral("cache_only_local"), cloudOcrCacheOnly->isChecked());
+        nextCloudCfg.insert(QStringLiteral("disable_thinking"),
+                            cloudOcrDisableThinking->isChecked());
+        if (cloudOcrEnabled->isChecked() || !cloudOcrApiKey->text().trimmed().isEmpty() ||
+            QFileInfo::exists(cloudOcrConfigPath())) {
+            saveCloudOcrConfig(nextCloudCfg);
+        }
         const bool excludeChanged = excludedFolders != m_excludedFolders;
         const bool hiddenChanged = hiddenFolders != m_hiddenFolders;
         const bool visibleFormatsChanged = visibleExtensions != m_visibleExtensions;
@@ -936,6 +1548,7 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
         if (m_providerConfig != providerEdit->text().trimmed())
             m_providerApprovedDigest.clear();
         m_providerConfig = providerEdit->text().trimmed();
+        refreshFilterCache();
         if (m_libraryJobBusy)
             stopIdleFullIndex();
         m_entries.erase(std::remove_if(m_entries.begin(), m_entries.end(),

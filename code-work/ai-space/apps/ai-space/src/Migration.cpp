@@ -180,17 +180,18 @@ MigrationResult migrateLegacyData(bool includeKnowledge)
              oldDb, stagePath});
         QElapsedTimer deadline;
         deadline.start();
-        const bool started=backup.waitForStarted(5000);
+        const bool started = backup.waitForStarted(5000);
         while (!backup.waitForFinished(250) && backup.state() != QProcess::NotRunning &&
-               deadline.elapsed() < 30*60*1000 && !QThread::currentThread()->isInterruptionRequested()) {
+               deadline.elapsed() < 30 * 60 * 1000 &&
+               !QThread::currentThread()->isInterruptionRequested()) {
         }
         if (backup.state() != QProcess::NotRunning) {
             backup.kill();
             backup.waitForFinished();
             result.ok = false;
-        } else if (!started || backup.error()==QProcess::FailedToStart
-                   || backup.exitStatus() != QProcess::NormalExit || backup.exitCode() != 0
-                   || QFileInfo(stagePath).size()<100)
+        } else if (!started || backup.error() == QProcess::FailedToStart ||
+                   backup.exitStatus() != QProcess::NormalExit || backup.exitCode() != 0 ||
+                   QFileInfo(stagePath).size() < 100)
             result.ok = false;
         else if (QFile::rename(stagePath, newDb)) {
             ++result.copied;

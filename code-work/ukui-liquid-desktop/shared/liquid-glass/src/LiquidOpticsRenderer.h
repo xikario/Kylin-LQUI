@@ -17,6 +17,7 @@ public:
     ~LiquidOpticsRenderer();
     void setOptics(qreal refraction, qreal shade, qreal highlight, qreal chroma = 1.1);
     void setCornerExponent(qreal exponent) { m_cornerExponent = qBound(2., exponent, 8.); }
+    void setPreciseCorners(bool enabled) { m_preciseCorners = enabled; }
     void setGrain(bool enabled) { m_grain = enabled; }
     void setAmbientTint(const QColor &tint, qreal amount = 0.08);
     QColor sampledBackdropTint(const QRect &logicalRect) const;
@@ -48,9 +49,11 @@ private:
     QSize m_shapeSize;
     qreal m_shapeDpr = 0;
     int m_preparationCount = 0;
+    bool m_gpuMaterialReady = false;
     bool m_usedGpu = false;
     qreal m_cornerExponent = 2.;
     bool m_grain = false;
+    bool m_preciseCorners = false;
     QColor m_ambientTint = Qt::black;
     qreal m_tintAmount = 0.;
     bool m_adaptiveSmoke=false;

@@ -1,0 +1,19 @@
+[Unit]
+Description=Kylin-LQUI Independent Liquid Dock
+PartOf=graphical-session.target
+After=graphical-session.target
+Conflicts=ukui-panel-fallback.service
+OnFailure=ukui-panel-fallback.service
+StartLimitIntervalSec=30
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/kylin-liquid-dock
+Restart=on-failure
+RestartSec=0.5
+TimeoutStopSec=5
+KillMode=process
+
+[Install]
+WantedBy=graphical-session.target

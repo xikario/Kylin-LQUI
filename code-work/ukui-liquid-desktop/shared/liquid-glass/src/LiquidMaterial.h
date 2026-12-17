@@ -58,14 +58,27 @@ inline QImage diffuse(const QImage &source, QSize logical, int radius=2, int div
 struct Prepared {
     QImage source, body, clear;
 };
+// GPU callers keep only the original; CPU fallback fills body/clear lazily.
+inline void ensureDiffused(Prepared &material)
+{
+    if (material.source.isNull() || !material.body.isNull()) return;
+    const qreal dpr=material.source.devicePixelRatio();
+    const QSize logical(qMax(1,qRound(material.source.width()/dpr)),
+                        qMax(1,qRound(material.source.height()/dpr)));
+    material.body=diffuse(material.source,logical);
+    material.clear=diffuse(material.source,logical,1,2);
+    material.body.setDevicePixelRatio(1);
+    material.clear.setDevicePixelRatio(1);
+}
 inline Prepared prepare(const QImage &source)
 {
     Prepared material; material.source=source;
-    if (source.isNull()) return material;
-    const qreal dpr=source.devicePixelRatio();
-    const QSize logical(qMax(1,qRound(source.width()/dpr)),qMax(1,qRound(source.height()/dpr)));
-    material.body=diffuse(source,logical); material.clear=diffuse(source,logical,1,2);
-    material.body.setDevicePixelRatio(1); material.clear.setDevicePixelRatio(1);
+    return material;
+}
+inline Prepared prepareCpu(const QImage &source)
+{
+    Prepared material=prepare(source);
+    ensureDiffused(material);
     return material;
 }
 }

@@ -677,8 +677,10 @@ class SmartFileCard final : public QWidget
 
     void mouseReleaseEvent(QMouseEvent *event) override
     {
-        const bool pressed=m_pressed;m_pressed=false;
-        if (pressed && event->button() == Qt::LeftButton && rect().contains(event->pos()) && m_activate) {
+        const bool pressed = m_pressed;
+        m_pressed = false;
+        if (pressed && event->button() == Qt::LeftButton && rect().contains(event->pos()) &&
+            m_activate) {
             m_activate();
             event->accept();
             return;
@@ -835,7 +837,8 @@ SmartSpaceWidget::SmartSpaceWidget(QWidget *parent) : QWidget(parent)
     connect(&m_reindexDebounce, &QTimer::timeout, this, &SmartSpaceWidget::startIndexing);
 
     connect(&m_periodicRefresh, &QTimer::timeout, this, &SmartSpaceWidget::startIndexing);
-    if(!qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE"))activateIndexService();
+    if (!qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE"))
+        activateIndexService();
 }
 
 SmartSpaceWidget::~SmartSpaceWidget()
@@ -1584,7 +1587,8 @@ void SmartSpaceWidget::applyMenuTheme(QMenu *menu) const
 void SmartSpaceWidget::configureIndexScheduling()
 {
     m_periodicRefresh.stop();
-    if(qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE"))return;
+    if (qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE"))
+        return;
     if (m_indexMode == 2) {
         m_periodicRefresh.setInterval(qBound(5, m_indexIntervalMinutes, 1440) * 60 * 1000);
         m_periodicRefresh.start();
@@ -1971,6 +1975,7 @@ void SmartSpaceWidget::restoreSettings()
     {
         move(boundedPosition(position));
     }
+    refreshFilterCache();
 }
 
 void SmartSpaceWidget::saveSettings() const
@@ -2217,6 +2222,126 @@ QString SmartSpaceWidget::providerConfigPath() const
            QStringLiteral("/ai-space/providers.json");
 }
 
+QString SmartSpaceWidget::cloudOcrConfigPath() const
+{
+    return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) +
+           QStringLiteral("/ai-space/alibaba-ocr.json");
+}
+
+QString SmartSpaceWidget::cloudOcrUsageLogPath() const
+{
+    return QDir(QFileInfo(knowledgeDbPath()).absolutePath())
+        .filePath(QStringLiteral("cloud-ocr-usage.jsonl"));
+}
+
+QJsonObject SmartSpaceWidget::loadCloudOcrConfig() const
+{
+    QJsonObject cfg{{QStringLiteral("enabled"), false},
+                    {QStringLiteral("api_key"), QString()},
+                    {QStringLiteral("base_url"),
+                     QStringLiteral("https://dashscope.aliyuncs.com/compatible-mode/v1")},
+                    {QStringLiteral("model"), QStringLiteral("qwen-vl-ocr")},
+                    {QStringLiteral("mode"), QStringLiteral("pending-pdfs")},
+                    {QStringLiteral("scope"), QString()},
+                    {QStringLiteral("max_pages"), 50},
+                    {QStringLiteral("max_tokens"), 200000},
+                    {QStringLiteral("min_bytes"), 30720},
+                    {QStringLiteral("workers"), 4},
+                    {QStringLiteral("max_dim"), 1600},
+                    {QStringLiteral("cache_only_local"), true},
+                    {QStringLiteral("disable_thinking"), true}};
+    const QFileInfo info(cloudOcrConfigPath());
+    if (!info.isFile() || info.isSymLink())
+        return cfg;
+    QFile file(info.filePath());
+    if (!file.open(QIODevice::ReadOnly))
+        return cfg;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isObject())
+        return cfg;
+    const QJsonObject loaded = doc.object();
+    for (auto it = loaded.begin(); it != loaded.end(); ++it)
+        cfg.insert(it.key(), it.value());
+    return cfg;
+}
+
+bool SmartSpaceWidget::saveCloudOcrConfig(const QJsonObject &config) const
+{
+    const QString path = cloudOcrConfigPath();
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+        return false;
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    const QByteArray payload = QJsonDocument(config).toJson(QJsonDocument::Indented);
+    return file.write(payload) == payload.size() && file.commit();
+}
+
+QString SmartSpaceWidget::cloudOcrUsageSummaryText() const
+{
+    QFile file(cloudOcrUsageLogPath());
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return QStringLiteral("暂无云端 OCR 消耗记录（累计 0 tokens）");
+    int runs = 0;
+    qint64 totalPages = 0;
+    qint64 totalDedup = 0;
+    qint64 totalPrompt = 0;
+    qint64 totalCompletion = 0;
+    qint64 totalTokens = 0;
+    QJsonObject last;
+    while (!file.atEnd()) {
+        const QByteArray line = file.readLine().trimmed();
+        if (line.isEmpty())
+            continue;
+        const QJsonDocument doc = QJsonDocument::fromJson(line);
+        if (!doc.isObject())
+            continue;
+        const QJsonObject obj = doc.object();
+        ++runs;
+        totalPages += obj.value(QStringLiteral("pages_processed")).toVariant().toLongLong();
+        totalDedup += obj.value(QStringLiteral("dedup_hits")).toVariant().toLongLong();
+        totalPrompt += obj.value(QStringLiteral("prompt_tokens")).toVariant().toLongLong();
+        totalCompletion += obj.value(QStringLiteral("completion_tokens")).toVariant().toLongLong();
+        totalTokens += obj.value(QStringLiteral("total_tokens")).toVariant().toLongLong();
+        last = obj;
+    }
+    if (runs == 0)
+        return QStringLiteral("暂无云端 OCR 消耗记录（累计 0 tokens）");
+    const QLocale loc;
+    const qint64 lastTotal = last.value(QStringLiteral("total_tokens")).toVariant().toLongLong();
+    const qint64 lastPrompt = last.value(QStringLiteral("prompt_tokens")).toVariant().toLongLong();
+    const qint64 lastComp =
+        last.value(QStringLiteral("completion_tokens")).toVariant().toLongLong();
+    const qint64 lastPages = last.value(QStringLiteral("pages_processed")).toVariant().toLongLong();
+    const qint64 lastDedup = last.value(QStringLiteral("dedup_hits")).toVariant().toLongLong();
+    const qint64 lastErrors = last.value(QStringLiteral("errors")).toVariant().toLongLong();
+    const QString lastTime =
+        QDateTime::fromString(last.value(QStringLiteral("finished_at")).toString(), Qt::ISODate)
+            .toLocalTime()
+            .toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+    QString extraPart;
+    if (lastDedup > 0)
+        extraPart += QStringLiteral("，去重复用 %1 页").arg(loc.toString(lastDedup));
+    if (lastErrors > 0)
+        extraPart += QStringLiteral("，失败 %1 页").arg(loc.toString(lastErrors));
+    const QString recentLine =
+        QStringLiteral("最近一次（%1 · %2）：处理 %3 页%4，消耗 %5 tokens（输入 %6 / 输出 %7）")
+            .arg(lastTime.isEmpty() ? QStringLiteral("最近") : lastTime,
+                 last.value(QStringLiteral("model")).toString(QStringLiteral("qwen-vl-ocr")),
+                 loc.toString(lastPages), extraPart, loc.toString(lastTotal),
+                 loc.toString(lastPrompt), loc.toString(lastComp));
+    const QString totalDedupPart =
+        totalDedup > 0 ? QStringLiteral(" · 去重复用 %1 页").arg(loc.toString(totalDedup))
+                       : QString();
+    const QString totalLine =
+        QStringLiteral("历史累计（%1 次 · 共 %2 页%3）：%4 tokens（输入 %5 / 输出 %6）")
+            .arg(loc.toString(runs), loc.toString(totalPages), totalDedupPart,
+                 loc.toString(totalTokens), loc.toString(totalPrompt),
+                 loc.toString(totalCompletion));
+    return recentLine + QLatin1Char('\n') + totalLine;
+}
+
 QString SmartSpaceWidget::indexerPath() const
 {
     const QDir appDir(QCoreApplication::applicationDirPath());
@@ -2335,12 +2460,17 @@ bool SmartSpaceWidget::applyIndexSnapshot(IndexSnapshot snapshot)
             m_statusLabel->setText(snapshot.error);
         return false;
     }
+    m_snapshotRoots = snapshot.roots;
+    refreshFilterCache(m_snapshotRoots);
     // Exclusions may have changed while the initial snapshot was being read.
     auto &entries = snapshot.entries;
-    entries.erase(
-        std::remove_if(entries.begin(), entries.end(),
-                       [this](const SmartSpaceEntry &entry) { return pathExcluded(entry.path); }),
-        entries.end());
+    if (!m_excludedBoundaries.isEmpty()) {
+        entries.erase(std::remove_if(entries.begin(), entries.end(),
+                                     [this](const SmartSpaceEntry &entry) {
+                                         return pathExcluded(entry.path);
+                                     }),
+                      entries.end());
+    }
     m_entries = std::move(entries);
     m_libraryOnlyEntryCount = 0;
     updateResults(true);
@@ -2390,14 +2520,15 @@ void SmartSpaceWidget::loadIndexAsync()
                         << snapshot.entries.size() << "entries";
             return snapshot;
         },
-        [this, revision](const IndexSnapshot &snapshot) {
+        [this, revision](IndexSnapshot &&snapshot) {
             if (revision == m_indexLoadRevision)
-                applyIndexSnapshot(snapshot);
+                applyIndexSnapshot(std::move(snapshot));
         });
 }
 
 void SmartSpaceWidget::rebuildWatches()
 {
+    refreshFilterCache();
     if (!m_watcher)
         return;
     const QStringList oldDirs = m_watcher->directories();
@@ -2675,33 +2806,89 @@ QString SmartSpaceWidget::relevantSnippetHtml(const SmartSpaceEntry &entry, int 
                : snippets.join(QStringLiteral("<br><br>"));
 }
 
+void SmartSpaceWidget::refreshFilterCache(const QStringList &extraRoots)
+{
+    const QStringList &effectiveExtraRoots = extraRoots.isEmpty() ? m_snapshotRoots : extraRoots;
+    QStringList combinedRoots = m_roots;
+    for (const QString &extra : effectiveExtraRoots) {
+        if (!extra.isEmpty() && !combinedRoots.contains(extra))
+            combinedRoots << extra;
+    }
+    const bool rootsChanged = !m_filterCacheInitialized || combinedRoots != m_cachedRoots;
+    if (!m_filterCacheInitialized || m_excludedFolders != m_cachedExcludedFolders || rootsChanged) {
+        m_excludedBoundaries = compilePathBoundaries(m_excludedFolders, combinedRoots);
+        m_cachedExcludedFolders = m_excludedFolders;
+    }
+    if (!m_filterCacheInitialized || m_scopePath != m_cachedScopePath || rootsChanged) {
+        m_scopeBoundaries = m_scopePath.isEmpty()
+                                ? QVector<PathBoundary>{}
+                                : compilePathBoundaries({m_scopePath}, combinedRoots);
+        m_cachedScopePath = m_scopePath;
+    }
+    if (rootsChanged)
+        m_cachedRoots = combinedRoots;
+    if (!m_filterCacheInitialized || m_hiddenFolders != m_cachedHiddenFolders) {
+        m_hiddenFolderSet.clear();
+        for (const QString &hidden : m_hiddenFolders) {
+            const QString norm = normalizedPath(hidden);
+            const QString canon = canonicalPath(hidden);
+            if (!norm.isEmpty())
+                m_hiddenFolderSet.insert(norm);
+            if (!canon.isEmpty())
+                m_hiddenFolderSet.insert(canon);
+        }
+        m_cachedHiddenFolders = m_hiddenFolders;
+    }
+    if (!m_filterCacheInitialized || m_visibleExtensions != m_cachedVisibleExtensions) {
+        m_visibleExtensionSet.clear();
+        m_visibleAllowOther = false;
+        for (const QString &raw : m_visibleExtensions) {
+            QString ext = raw.toLower();
+            ext.remove(QLatin1Char('.'));
+            if (ext == QLatin1String("__other__"))
+                m_visibleAllowOther = true;
+            else if (!ext.isEmpty())
+                m_visibleExtensionSet.insert(ext);
+        }
+        m_cachedVisibleExtensions = m_visibleExtensions;
+    }
+    m_filterCacheInitialized = true;
+}
+
 bool SmartSpaceWidget::pathInsideScope(const QString &path) const
 {
-    return m_scopePath.isEmpty() || pathIsInside(path, m_scopePath);
+    return m_scopeBoundaries.isEmpty() || pathMatchesBoundaries(path, m_scopeBoundaries);
 }
 
 bool SmartSpaceWidget::pathExcluded(const QString &path) const
 {
-    for (const QString &excluded : m_excludedFolders) {
-        if (pathIsInside(path, excluded))
-            return true;
-    }
-    return false;
+    return pathMatchesBoundaries(path, m_excludedBoundaries);
 }
 
 bool SmartSpaceWidget::folderHidden(const QString &path) const
 {
-    const QString clean = normalizedPath(path);
-    for (const QString &hidden : m_hiddenFolders) {
-        if (clean == normalizedPath(hidden))
-            return true;
-    }
-    return false;
+    return !m_hiddenFolderSet.isEmpty() && m_hiddenFolderSet.contains(fastNormalizedPath(path));
 }
 
 bool SmartSpaceWidget::extensionVisible(const SmartSpaceEntry &entry) const
 {
-    return entry.isDir || formatAllowed(entry.suffix, m_visibleExtensions);
+    if (entry.isDir || m_visibleExtensions.isEmpty())
+        return true;
+    QString ext = entry.suffix;
+    bool clean = !ext.contains(QLatin1Char('.'));
+    if (clean) {
+        for (QChar ch : ext) {
+            if (ch.isUpper()) {
+                clean = false;
+                break;
+            }
+        }
+    }
+    if (!clean)
+        ext = ext.toLower().remove(QLatin1Char('.'));
+    if (m_visibleExtensionSet.contains(ext))
+        return true;
+    return m_visibleAllowOther && !knownFormatIds().contains(ext);
 }
 
 void SmartSpaceWidget::hideFolderFromNavigation(const QString &path)
@@ -2712,6 +2899,7 @@ void SmartSpaceWidget::hideFolderFromNavigation(const QString &path)
     m_hiddenFolders << clean;
     if (!m_scopePath.isEmpty() && pathIsInside(m_scopePath, clean))
         m_scopePath.clear();
+    refreshFilterCache();
     saveSettings();
     updateResults(true);
     QString displayName = QFileInfo(clean).fileName();
@@ -2724,6 +2912,7 @@ void SmartSpaceWidget::hideFolderFromNavigation(const QString &path)
 void SmartSpaceWidget::excludeFolderFromIndex(const QString &path)
 {
     const QString clean = normalizedPath(path);
+    refreshFilterCache();
     if (clean.isEmpty() || pathExcluded(clean))
         return;
     if (qEnvironmentVariableIntValue("UKUI_FENCES_TEST_CONFIRM_EXCLUDE") != 1 &&
@@ -2738,14 +2927,15 @@ void SmartSpaceWidget::excludeFolderFromIndex(const QString &path)
     }
     m_excludedFolders << clean;
     m_hiddenFolders.removeAll(clean);
+    if (!m_scopePath.isEmpty() && pathIsInside(m_scopePath, clean))
+        m_scopePath.clear();
+    refreshFilterCache();
     if (m_libraryJobBusy)
         stopIdleFullIndex();
     m_entries.erase(
         std::remove_if(m_entries.begin(), m_entries.end(),
                        [this](const SmartSpaceEntry &entry) { return pathExcluded(entry.path); }),
         m_entries.end());
-    if (!m_scopePath.isEmpty() && pathIsInside(m_scopePath, clean))
-        m_scopePath.clear();
     saveSettings();
     rebuildWatches();
     updateResults(true);
@@ -2757,6 +2947,8 @@ void SmartSpaceWidget::excludeFolderFromIndex(const QString &path)
 QVector<int> SmartSpaceWidget::matchingFileIndexes() const
 {
     QVector<int> result;
+    if (m_executedQuery.trimmed().isEmpty())
+        result.reserve(m_entries.size() / 2);
     for (int i = 0; i < m_entries.size(); ++i) {
         const SmartSpaceEntry &entry = m_entries.at(i);
         if (fileMatchesCurrentResults(entry))
@@ -3021,8 +3213,10 @@ const SmartSpaceEntry *SmartSpaceWidget::entryForPath(const QString &path) const
 
 void SmartSpaceWidget::updateResults(bool resetFolders)
 {
-    if (resetFolders) {
+    if (resetFolders)
         m_scopePath.clear();
+    refreshFilterCache();
+    if (resetFolders) {
         clearFolderLevels();
         appendRootLevel();
     }
@@ -3201,11 +3395,13 @@ void SmartSpaceWidget::appendRootLevel()
     QHash<QString, QHash<QString, QString>> groupByParent;
     QStringList configuredRoots;
     for (const auto &root : m_roots)
-        configuredRoots << normalizedPath(root);
+        configuredRoots << fastNormalizedPath(root);
     for (const auto &entry : m_entries) {
         if (!fileMatchesCurrentResults(entry, false))
             continue;
-        const QString parent = entry.path.left(entry.path.lastIndexOf(QLatin1Char('/')));
+        const QString parent = entry.parentPath.isEmpty()
+                                   ? entry.path.left(entry.path.lastIndexOf(QLatin1Char('/')))
+                                   : entry.parentPath;
         auto &parents = groupByParent[entry.root];
         auto cached = parents.constFind(parent);
         QString key;
@@ -3214,7 +3410,7 @@ void SmartSpaceWidget::appendRootLevel()
         else {
             QStringList roots;
             if (!entry.root.isEmpty())
-                roots << normalizedPath(entry.root);
+                roots << fastNormalizedPath(entry.root);
             for (const auto &root : configuredRoots)
                 if (!roots.contains(root))
                     roots << root;
@@ -3245,16 +3441,16 @@ void SmartSpaceWidget::appendRootLevel()
     std::sort(folders.begin(), folders.end(), [](const FolderResult &a, const FolderResult &b) {
         return QString::localeAwareCompare(a.name, b.name) < 0;
     });
+    const QIcon folderIcon = QIcon::fromTheme(QStringLiteral("folder"));
     for (const FolderResult &folder : folders) {
-        auto *item =
-            new QListWidgetItem(QIcon::fromTheme(QStringLiteral("folder")), folder.name, list);
+        auto *item = new QListWidgetItem(folderIcon, folder.name, list);
         item->setData(kFolderCountRole, folder.count);
-        item->setData(PathRole, normalizedPath(folder.path));
+        item->setData(PathRole, fastNormalizedPath(folder.path));
         item->setToolTip(folder.path);
     }
     if (folders.isEmpty()) {
         auto *empty = new QListWidgetItem(
-            QIcon::fromTheme(QStringLiteral("folder")),
+            folderIcon,
             m_entries.isEmpty() ? QStringLiteral("本地目录为空 · 已导入的知识库可直接搜索")
                                 : QStringLiteral("当前条件下没有子文件夹"),
             list);
@@ -3275,6 +3471,7 @@ void SmartSpaceWidget::appendRootLevel()
 
 void SmartSpaceWidget::appendFolderLevel(const QString &parentPath, int level)
 {
+    refreshFilterCache();
     clearFolderLevels(level);
     struct FolderResult {
         QString path;
@@ -3283,21 +3480,31 @@ void SmartSpaceWidget::appendFolderLevel(const QString &parentPath, int level)
     };
     QVector<FolderResult> folders;
     QHash<QString, int> folderIndexes;
-    const QString cleanParent = normalizedPath(parentPath);
+    const QString cleanParent = fastNormalizedPath(parentPath);
+    const QVector<PathBoundary> parentBoundaries = compilePathBoundaries({cleanParent}, m_roots);
     for (const SmartSpaceEntry &entry : m_entries) {
-        if (!fileMatchesCurrentResults(entry, false) || !pathIsInside(entry.path, cleanParent))
+        if (!fileMatchesCurrentResults(entry, false))
             continue;
-        const QString relative = QDir(cleanParent).relativeFilePath(entry.path);
-        const int separator = relative.indexOf(QLatin1Char('/'));
-        if (separator <= 0)
+        const QString cleanEntry = fastNormalizedPath(entry.path);
+        QString matchedPrefix;
+        for (const PathBoundary &boundary : parentBoundaries) {
+            if (cleanEntry.startsWith(boundary.prefix)) {
+                matchedPrefix = boundary.prefix;
+                break;
+            }
+        }
+        if (matchedPrefix.isEmpty())
             continue;
-        const QString key = normalizedPath(QDir(cleanParent).filePath(relative.left(separator)));
+        const int separator = cleanEntry.indexOf(QLatin1Char('/'), matchedPrefix.size());
+        if (separator <= matchedPrefix.size())
+            continue;
+        const QString key = cleanEntry.left(separator);
         if (folderHidden(key))
             continue;
         const auto found = folderIndexes.constFind(key);
         if (found == folderIndexes.constEnd()) {
             folderIndexes.insert(key, folders.size());
-            folders.append({key, QFileInfo(key).fileName(), 1});
+            folders.append({key, key.mid(matchedPrefix.size()), 1});
         } else {
             ++folders[found.value()].count;
         }
@@ -3327,9 +3534,9 @@ void SmartSpaceWidget::appendFolderLevel(const QString &parentPath, int level)
     list->setMinimumHeight(0);
     list->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     layout->addWidget(list, 1);
+    const QIcon folderIcon = QIcon::fromTheme(QStringLiteral("folder"));
     for (const FolderResult &folder : folders) {
-        auto *item =
-            new QListWidgetItem(QIcon::fromTheme(QStringLiteral("folder")), folder.name, list);
+        auto *item = new QListWidgetItem(folderIcon, folder.name, list);
         item->setData(kFolderCountRole, folder.count);
         item->setData(PathRole, folder.path);
         item->setToolTip(folder.path);
@@ -3351,13 +3558,14 @@ void SmartSpaceWidget::folderActivated(QListWidgetItem *item, int level)
 {
     if (!item)
         return;
-    const QString path = normalizedPath(item->data(PathRole).toString());
+    const QString path = fastNormalizedPath(item->data(PathRole).toString());
     if (path.isEmpty() || item->flags() == Qt::NoItemFlags)
         return;
     const bool expanded =
         m_folderLevelWidgets.size() > level + 1 &&
         m_folderLevelWidgets.at(level + 1)->property("folderParentPath").toString() == path;
     m_scopePath = path;
+    refreshFilterCache();
     if (expanded)
         clearFolderLevels(level + 1);
     else
@@ -3400,14 +3608,20 @@ void SmartSpaceWidget::openPath(const QString &path)
     if (!entry.isValid())
         return;
     const QFileInfo info(path);
-    const QString suffix=info.suffix().toLower();
-    QFile probe(path);QByteArray magic;
-    if(!info.isDir()&&probe.open(QIODevice::ReadOnly))magic=probe.read(4);
-    if(!info.isDir()&&(suffix=="desktop"||suffix=="sh"||suffix=="run"||suffix=="jar"
-        ||suffix=="deb"||suffix=="appimage"||magic.startsWith("\177ELF")||magic.startsWith("#!"))) {
-        if(smartQuestion(this,QStringLiteral("打开可执行项目"),
-            QStringLiteral("此项目可能执行程序或安装软件。确认来源后再打开。\n\n%1").arg(info.absoluteFilePath()),
-            QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return;
+    const QString suffix = info.suffix().toLower();
+    QFile probe(path);
+    QByteArray magic;
+    if (!info.isDir() && probe.open(QIODevice::ReadOnly))
+        magic = probe.read(4);
+    if (!info.isDir() && (suffix == "desktop" || suffix == "sh" || suffix == "run" ||
+                          suffix == "jar" || suffix == "deb" || suffix == "appimage" ||
+                          magic.startsWith("\177ELF") || magic.startsWith("#!"))) {
+        if (smartQuestion(this, QStringLiteral("打开可执行项目"),
+                          QStringLiteral("此项目可能执行程序或安装软件。确认来源后再打开。\n\n%1")
+                              .arg(info.absoluteFilePath()),
+                          QMessageBox::Yes | QMessageBox::Cancel,
+                          QMessageBox::Cancel) != QMessageBox::Yes)
+            return;
     }
     entry.openAsync(this, [this](bool ok, const QString &error) {
         if (!ok)
@@ -3853,9 +4067,12 @@ bool SmartSpaceWidget::event(QEvent *event)
     return result;
 }
 
-void SmartSpaceWidget::activateIndexService() {
-    if(property("indexServiceActivated").toBool()||qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE"))return;
-    setProperty("indexServiceActivated",true);
+void SmartSpaceWidget::activateIndexService()
+{
+    if (property("indexServiceActivated").toBool() ||
+        qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE"))
+        return;
+    setProperty("indexServiceActivated", true);
     configureIndexScheduling();
     // Login brings up the desktop, file manager and session services in
     // several waves. QFileSystemWatcher can report those startup changes as

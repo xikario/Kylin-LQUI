@@ -72,7 +72,7 @@ class SettingsTheme(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertIn(DARK_COLORS[key], style)
         for selector in ('QFrame[card="true"]', 'QFrame#windowMotionSurface'):
-            self.assertIn('border-radius:12px;', style.split(selector + '{')[1].split('}')[0])
+            self.assertIn('border-radius:16px;', style.split(selector + '{')[1].split('}')[0])
         errors = []
         previous = QtCore.qInstallMessageHandler(lambda _, __, message: errors.append(message))
         try:

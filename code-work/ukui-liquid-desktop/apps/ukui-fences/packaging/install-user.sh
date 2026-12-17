@@ -19,9 +19,13 @@ cmake --install "$BUILD_DIR" --prefix "$USER_PREFIX"
 install -d "$HOME/.config/autostart" "$HOME/.local/share/applications"
 autostart_file="$HOME/.config/autostart/ukui-fences.desktop"
 install -m 0644 "$PROJECT_DIR/packaging/ukui-fences-autostart.desktop" "$autostart_file"
-# Desktop sessions do not consistently include ~/.local/bin in PATH. Resolve
-# the launcher at install time so a reboot always starts this user installation.
-sed -i "s|^Exec=.*|Exec=$USER_PREFIX/bin/ukui-fences-launcher --autostart|" "$autostart_file"
+# XDG autostart only imports the graphical session environment and asks
+# systemd --user to start the HA-managed unit. Direct Exec of the binary
+# would skip RestartSec=0.5 recovery.
+SYSTEMD_INSTALL="$PROJECT_DIR/../../integration/systemd/install.sh"
+if [ -x "$SYSTEMD_INSTALL" ]; then
+    "$SYSTEMD_INSTALL" --fences-only
+fi
 install -m 0644 "$PROJECT_DIR/packaging/ukui-fences.desktop" \
     "$HOME/.local/share/applications/ukui-fences.desktop"
 

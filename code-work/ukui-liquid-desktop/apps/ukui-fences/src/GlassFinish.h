@@ -28,11 +28,14 @@ QImage withScrim(const QImage &image, Scrim preset);
 // radius it replaces; the curve starts earlier but stays inside that arc, so
 // existing masks and hit regions remain valid.
 QPainterPath squirclePath(const QRectF &rect, qreal radius);
-// Cuts the image to `outline` (logical coordinates) and bakes a 1 px inner
-// highlight, brightest at the top-left. Pass an empty outline to keep coverage.
-QImage withEdge(const QImage &image, const QPainterPath &outline, bool clip = true);
+// Bakes a 1 px inner highlight, brightest at the top-left.
+// `clip` DestinationIn-masks to `outline` only when the source has no
+// analytic coverage yet. Pass `radius` > 0 for a superellipse card so the
+// highlight stays concentric; pass `radius` <= 0 for a shaped contour and
+// stroke `outline` itself instead of a rectangular corner.
+QImage withEdge(const QImage &image, const QPainterPath &outline, bool clip = true, qreal radius = -1);
 // Bake into the transparent margin outside the logical outline at the source DPR.
-QImage withElevation(const QImage &source, const QPainterPath &outline);
+QImage withElevation(const QImage &source, const QPainterPath &outline, qreal taper = 0);
 
 constexpr int GRAIN_TILE = 64;   // device pixels; the tile is generated once per process
 constexpr int GRAIN_LEVELS = 3;  // max luma offset in 8-bit steps, before coverage

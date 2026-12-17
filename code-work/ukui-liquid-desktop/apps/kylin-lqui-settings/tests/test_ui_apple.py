@@ -16,6 +16,15 @@ class CompactUi(unittest.TestCase):
         self.fixture=Fixture();self.window=SettingsWindow(self.fixture,font_scale=1);self.window.poll.stop();self.open('fences:appearance')
     def tearDown(self):
         self.window.confirm_discard=lambda:True;self.window.close();self.window.deleteLater();QtTest.QTest.qWait(10)
+    def test_session_reports_live_windows_not_old_trial(self):
+        self.fixture.process=lambda argv,callback:callback(dict(ok=True,fences=312,native=False,
+            taskbar='liquid-panel',visibleTaskbarHosts=1,menu=True,phase='restored'))
+        self.open('fences:session')
+        self.assertIn('Fences',self.window.recovery_status.text())
+        self.assertIn('液态任务栏',self.window.recovery_status.text())
+        self.assertNotIn('Peony',self.window.recovery_status.text())
+        self.assertFalse(any(method=='Page' and args==['session'] for _,method,args in self.fixture.calls))
+
     def wait(self):
         clock=QtCore.QElapsedTimer();clock.start()
         while self.window.busy and clock.elapsed()<2000:QtTest.QTest.qWait(2)

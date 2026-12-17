@@ -299,11 +299,11 @@ void SmartSpaceWidget::showKnowledgeStatus()
         context.quotaGiB = m_libraryQuotaGiB;
         context.cpuPercent = m_ocrCpuPercent;
         context.memoryMiB = m_ocrMemoryMiB;
+        context.cloudOcrSummary = cloudOcrUsageSummaryText();
         body->updateStatus(snapshot, context);
         freshness->setText(sampledAt.isValid()
-                               ? QStringLiteral("已提交数据 · 更新于 %1 · 运行中的文档提交后才计入")
-                                     .arg(sampledAt.toString("HH:mm:ss"))
-                               : QStringLiteral("正在读取已提交的库统计…"));
+                               ? QStringLiteral("更新于 %1").arg(sampledAt.toString("HH:mm:ss"))
+                               : QStringLiteral("正在读取统计…"));
     };
     auto request = [&] {
         if (process->state() != QProcess::NotRunning)
@@ -314,6 +314,14 @@ void SmartSpaceWidget::showKnowledgeStatus()
             args << QStringLiteral("--db")
                  << QDir(currentDirectory).filePath(QStringLiteral("smart-space-knowledge.sqlite"));
         args << QStringLiteral("stats") << QStringLiteral("--details") << QStringLiteral("--fast");
+        const QJsonObject cloudCfg = loadCloudOcrConfig();
+        if (cloudCfg.value(QStringLiteral("enabled")).toBool()) {
+            const int minBytes = qMax(0, cloudCfg.value(QStringLiteral("min_bytes")).toInt(30720));
+            const QString mode =
+                cloudCfg.value(QStringLiteral("mode")).toString(QStringLiteral("pending-pdfs"));
+            args << QStringLiteral("--ocr-min-bytes") << QString::number(minBytes)
+                 << QStringLiteral("--ocr-mode") << mode;
+        }
         process->start(QStandardPaths::findExecutable(QStringLiteral("python3")), args);
         refresh->setEnabled(false);
     };
@@ -660,6 +668,19 @@ void SmartSpaceWidget::startGuidedBuild(bool ocr, bool ocrOnly, const QString &s
     if (!m_providerConfig.isEmpty() && QFileInfo::exists(m_providerConfig))
         args << QStringLiteral("--provider-config") << m_providerConfig
              << QStringLiteral("--provider-approval") << m_providerApprovedDigest;
+    m_lastCloudOcrSummary = QJsonObject();
+    if (ocr || ocrOnly) {
+        const QJsonObject cloudCfg = loadCloudOcrConfig();
+        if (cloudCfg.value(QStringLiteral("enabled")).toBool()) {
+            if (cloudCfg.value(QStringLiteral("api_key")).toString().trimmed().isEmpty()) {
+                smartInformation(this, QStringLiteral("云端 OCR 未配置密钥"),
+                                 QStringLiteral("已开启阿里视觉 OCR 加速，但尚未填写 API "
+                                                "Key。请在「设置 → 云端 OCR」中填写后再执行。"));
+                return;
+            }
+            args << QStringLiteral("--cloud-ocr-config") << cloudOcrConfigPath();
+        }
+    }
     if (ocrOnly)
         args << QStringLiteral("--ocr-only");
     else if (ocr)
@@ -669,6 +690,8 @@ void SmartSpaceWidget::startGuidedBuild(bool ocr, bool ocrOnly, const QString &s
     if (singleStage == QLatin1String("text"))
         args << QStringLiteral("--text-only");
     startKnowledgeTask(QStringLiteral("pipeline"), args);
+    if (m_knowledgeProcess)
+        m_knowledgeProcess->setProperty("ocrOnly", ocrOnly);
 }
 
 void SmartSpaceWidget::startKnowledgeBuild()
@@ -1043,7 +1066,8 @@ void SmartSpaceWidget::handleKnowledgeOutput()
                 if (!db.isEmpty())
                     m_knowledgeDirectory = QFileInfo(db).absolutePath();
                 saveSettings();
-                loadIndexAsync();
+                if (!m_knowledgeProcess->property("ocrOnly").toBool())
+                    loadIndexAsync();
             }
             const QString stage = object.value(QStringLiteral("stage")).toString();
             if (object.value(QStringLiteral("phase")).toString() == QLatin1String("start")) {
@@ -1055,10 +1079,46 @@ void SmartSpaceWidget::handleKnowledgeOutput()
                     ? QStringLiteral("扫描文件清单（遍历目录，不重新提取已有正文）")
                 : stage == QLatin1String("text")
                     ? QStringLiteral("校验并更新正文（复用未变化内容，不运行 OCR）")
+                : stage == QLatin1String("cloud-ocr")
+                    ? QStringLiteral("3/3 阿里视觉 OCR 加速中（仅 OCR，可暂停）")
                 : stage == QLatin1String("retry")
                     ? QStringLiteral("正在重新处理选中文件（沿用资源限制，可暂停）")
                     : QStringLiteral("3/3 受限 OCR 补全（可暂停）");
             m_statusLabel->setText(text);
+        }
+        if (task == QLatin1String("cloud-ocr")) {
+            if (object.value(QStringLiteral("done")).toBool()) {
+                m_lastCloudOcrSummary = object;
+            } else if (object.contains(QStringLiteral("processed"))) {
+                const int done = object.value(QStringLiteral("processed")).toInt();
+                const int total = object.value(QStringLiteral("total")).toInt();
+                if (m_libraryJobBusy && total > 0) {
+                    m_indexProgress->setRange(0, 100);
+                    m_indexProgress->setFormat(QStringLiteral("云端 OCR %p%"));
+                    m_indexProgress->setValue(qBound(0, int(done * 100.0 / total), 100));
+                    m_indexProgress->show();
+                }
+                const QLocale loc;
+                const int dedupHits = object.value(QStringLiteral("dedupHits")).toInt();
+                const QString dedupPart =
+                    dedupHits > 0 ? QStringLiteral(" · 去重复用 %1").arg(loc.toString(dedupHits))
+                                  : QString();
+                m_statusLabel->setText(
+                    QStringLiteral("云端 OCR %1/%2 页 · 本次已消耗 %3 tokens（输入 %4 / 输出 %5）· "
+                                   "缓存命中 %6%7")
+                        .arg(loc.toString(done), loc.toString(total),
+                             loc.toString(object.value(QStringLiteral("totalTokens"))
+                                              .toVariant()
+                                              .toLongLong()),
+                             loc.toString(object.value(QStringLiteral("promptTokens"))
+                                              .toVariant()
+                                              .toLongLong()),
+                             loc.toString(object.value(QStringLiteral("completionTokens"))
+                                              .toVariant()
+                                              .toLongLong()),
+                             loc.toString(object.value(QStringLiteral("cacheHits")).toInt()),
+                             dedupPart));
+            }
         }
         if (m_libraryJobBusy && !object.value(QStringLiteral("done")).toBool()) {
             qreal completed = 0, total = 0;
@@ -1139,6 +1199,7 @@ void SmartSpaceWidget::finishKnowledgeTask(int exitCode, int exitStatus)
     const QString task = m_knowledgeProcess->property("knowledgeTask").toString();
     const bool userPaused = m_knowledgeProcess->property("userPaused").toBool();
     const bool timedOut = m_knowledgeProcess->property("timedOut").toBool();
+    const bool ocrOnlyTask = m_knowledgeProcess->property("ocrOnly").toBool();
     m_knowledgeProcess->deleteLater();
     m_knowledgeProcess = nullptr;
     m_knowledgeUsesProcessGroup = false;
@@ -1205,13 +1266,46 @@ void SmartSpaceWidget::finishKnowledgeTask(int exitCode, int exitStatus)
         if (!completedDb.isEmpty())
             m_knowledgeDirectory = QFileInfo(completedDb).absolutePath();
         saveSettings();
-        loadIndexAsync();
+        if (ocrOnlyTask) {
+            if (!m_executedQuery.isEmpty())
+                startKnowledgeSearch(m_executedQuery);
+        } else {
+            loadIndexAsync();
+        }
         const auto states = result.value(QStringLiteral("extractionStates")).toObject();
-        m_statusLabel->setText(
-            QStringLiteral("建库完成 · %1 文档 · %2 部分提取 · %3 失败 · 点击查看详情")
-                .arg(result.value(QStringLiteral("documents")).toInt())
-                .arg(states.value(QStringLiteral("partial")).toInt())
-                .arg(states.value(QStringLiteral("failed")).toInt()));
+        const QJsonObject cloudOcr = result.value(QStringLiteral("cloudOcr")).toObject().isEmpty()
+                                         ? m_lastCloudOcrSummary
+                                         : result.value(QStringLiteral("cloudOcr")).toObject();
+        if (!cloudOcr.isEmpty()) {
+            const QLocale loc;
+            const int dedupHits = cloudOcr.value(QStringLiteral("dedupHits")).toInt();
+            const QString dedupPart =
+                dedupHits > 0 ? QStringLiteral(" · 去重复用 %1 页").arg(loc.toString(dedupHits))
+                              : QString();
+            m_statusLabel->setText(
+                QStringLiteral("OCR 补全完成 · 云端 %1 页%2 · 本次消耗 %3 tokens（输入 %4 / 输出 "
+                               "%5）· 累计 %6 tokens · 点击查看详情")
+                    .arg(
+                        loc.toString(cloudOcr.value(QStringLiteral("pagesProcessed")).toInt()),
+                        dedupPart,
+                        loc.toString(
+                            cloudOcr.value(QStringLiteral("totalTokens")).toVariant().toLongLong()),
+                        loc.toString(cloudOcr.value(QStringLiteral("promptTokens"))
+                                         .toVariant()
+                                         .toLongLong()),
+                        loc.toString(cloudOcr.value(QStringLiteral("completionTokens"))
+                                         .toVariant()
+                                         .toLongLong()),
+                        loc.toString(cloudOcr.value(QStringLiteral("cumulativeTotalTokens"))
+                                         .toVariant()
+                                         .toLongLong())));
+        } else {
+            m_statusLabel->setText(
+                QStringLiteral("建库完成 · %1 文档 · %2 部分提取 · %3 失败 · 点击查看详情")
+                    .arg(result.value(QStringLiteral("documents")).toInt())
+                    .arg(states.value(QStringLiteral("partial")).toInt())
+                    .arg(states.value(QStringLiteral("failed")).toInt()));
+        }
         return;
     }
     if (task == QLatin1String("library")) {

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=RIME液态输入法
+Comment=Fcitx liquid candidate panel via systemd --user
+Exec=/bin/sh -c "systemctl --user import-environment DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP QT_QPA_PLATFORMTHEME QT_IM_MODULE GTK_IM_MODULE XMODIFIERS LANG; systemctl --user start fcitx-liquid-panel.service"
+Terminal=false
+X-UKUI-FcitxLiquid=true
+X-GNOME-Autostart-enabled=true
+X-Kylin-Lqui-Systemd=true

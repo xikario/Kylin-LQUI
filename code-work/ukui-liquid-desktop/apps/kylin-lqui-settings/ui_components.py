@@ -3,7 +3,7 @@ import base64
 import html
 from PyQt5 import QtCore, QtGui, QtWidgets
 from design import FlowLayout
-from ui_tokens import PREVIEW_BYTES, PREVIEW_PIXELS, widget_colors
+from ui_tokens import PREVIEW_BYTES, PREVIEW_PIXELS, widget_colors, RADII
 
 
 class ComboOptionDelegate(QtWidgets.QStyledItemDelegate):
@@ -28,7 +28,7 @@ class ComboOptionDelegate(QtWidgets.QStyledItemDelegate):
         if enabled and (chosen or highlighted):
             painter.setPen(QtCore.Qt.NoPen)
             painter.setBrush(QtGui.QColor(colors['selected'] if chosen else colors['hover']))
-            painter.drawRoundedRect(area, 5, 5)
+            painter.drawRoundedRect(area, max(4, RADII['control'] - 3), max(4, RADII['control'] - 3))
         ink = QtGui.QColor(colors['disabledText'] if not enabled else colors['selectedText'] if chosen else colors['text'])
         if chosen:
             x = area.right()-16 if rtl else area.left()+16
@@ -188,6 +188,99 @@ class ModeChoiceRow(QtWidgets.QWidget):
     def set_help(self,text):self.help.setText(text);self.help.setVisible(bool(text))
 
 
+_TAB_ABBREVIATIONS = {
+    '索引范围': '索引',
+    '文件格式': '格式',
+    '更新策略': '更新',
+    '云端 OCR': '云OCR',
+    '外部数据源': '数据源',
+}
+
+
+def compact_tab_label(text):
+    cleaned = str(text or '').strip()
+    if cleaned in _TAB_ABBREVIATIONS:
+        return _TAB_ABBREVIATIONS[cleaned]
+    if cleaned.isascii():
+        return cleaned if len(cleaned) <= 6 else cleaned[:5] + '…'
+    if len(cleaned) > 4:
+        return cleaned[:3] + '…'
+    return cleaned
+
+
+class TabNavBar(QtWidgets.QWidget):
+    """Horizontal button navigation bar for page category tabs."""
+    activated = QtCore.pyqtSignal(int)
+
+    def __init__(self, options, allowed=()):
+        super().__init__()
+        self.setObjectName('tabNavBar')
+        self.setMinimumWidth(0)
+        self.options = [str(t) for t in options]
+        self._compact_options = [compact_tab_label(t) for t in self.options]
+        self._compact = False
+        self.buttons = []
+        self.group = QtWidgets.QButtonGroup(self)
+        self.flow = FlowLayout(self)
+        self.flow.setContentsMargins(0, 2, 0, 2)
+        self.flow.setSpacing(6)
+        for index, text in enumerate(self.options):
+            btn = QtWidgets.QPushButton(text, self)
+            btn.setCheckable(True)
+            btn.setCursor(QtCore.Qt.PointingHandCursor)
+            btn.setProperty('tabNav', True)
+            btn.setToolTip(text)
+            btn.setAccessibleName(text)
+            btn.setEnabled(index >= len(allowed) or bool(allowed[index]))
+            btn.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
+            self.group.addButton(btn, index)
+            self.flow.addWidget(btn)
+            self.buttons.append(btn)
+        self.group.buttonClicked[int].connect(self.activated)
+        self.setFocusProxy(self.buttons[0] if self.buttons else None)
+
+    def count(self):
+        return len(self.options)
+
+    def isEditable(self):
+        return False
+
+    def findText(self, text):
+        if text in self.options:
+            return self.options.index(text)
+        if text in self._compact_options:
+            return self._compact_options.index(text)
+        return -1
+
+    def currentIndex(self):
+        return self.group.checkedId()
+
+    def setCurrentIndex(self, index):
+        self.group.setExclusive(False)
+        for i, button in enumerate(self.buttons):
+            button.setChecked(i == index)
+        self.group.setExclusive(True)
+
+    def reflow(self, available):
+        fm = self.fontMetrics()
+        pad = max(22, round(24))
+        spacing = self.flow.spacing()
+        full_width = sum(fm.horizontalAdvance(t) + pad for t in self.options) + spacing * max(0, len(self.options) - 1)
+        use_compact = (available > 0 and full_width > available) or (available <= 0 and len(self.options) >= 7)
+        if use_compact != self._compact:
+            self._compact = use_compact
+            labels = self._compact_options if use_compact else self.options
+            for btn, text in zip(self.buttons, labels):
+                btn.setText(text)
+            self.flow.invalidate()
+            self.updateGeometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.width() > 0:
+            self.reflow(self.width())
+
+
 class ActionButton(QtWidgets.QPushButton):
     """Native button semantics with bounded, wrapping captions and Enter."""
     def __init__(self,text=''):
@@ -196,7 +289,11 @@ class ActionButton(QtWidgets.QPushButton):
         bounds=self.fontMetrics().boundingRect(QtCore.QRect(0,0,max(1,width-20),100000),QtCore.Qt.TextWordWrap|QtCore.Qt.TextWrapAnywhere,self.text())
         return max(32,bounds.height()+10)
     def sizeHint(self):
-        size=super().sizeHint();size.setWidth(min(280,size.width()));size.setHeight(self.heightForWidth(size.width()));return size
+        size=super().sizeHint()
+        # Quiet actions have smaller QSS padding than our text painter. Reserve
+        # its 10 DIP insets too, so a short caption never orphans one glyph.
+        width=max(size.width(),self.fontMetrics().horizontalAdvance(self.text())+24)
+        size.setWidth(min(280,width));size.setHeight(self.heightForWidth(size.width()));return size
     def minimumSizeHint(self):return QtCore.QSize(min(80,self.sizeHint().width()),max(32,self.fontMetrics().height()+10))
     def keyPressEvent(self,event):
         if event.key() in (QtCore.Qt.Key_Return,QtCore.Qt.Key_Enter):

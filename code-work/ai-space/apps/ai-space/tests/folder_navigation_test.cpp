@@ -26,21 +26,37 @@ class SmartSpaceStartupTestAccess
     {
         SmartSpaceWidget widget;
         QTemporaryDir launchFixture;
-        const QString marker=launchFixture.path()+"/executed",desktop=launchFixture.path()+"/invoice.pdf.desktop";
-        QFile launcher(desktop);require(launcher.open(QIODevice::WriteOnly),"fixture launcher writable");
-        launcher.write(("[Desktop Entry]\nType=Application\nName=invoice\nExec=/usr/bin/touch "+marker+"\n").toUtf8());launcher.close();
-        bool confirmed=false;
-        QTimer::singleShot(0,[&]{
-            auto *dialog=widget.findChild<QDialog*>("smartSpaceMessage");
-            auto *label=dialog?dialog->findChild<QLabel*>("smartMessageText"):nullptr;
-            if(dialog){confirmed=label&&label->textFormat()==Qt::PlainText&&label->text().contains(desktop);dialog->reject();}
+        const QString marker = launchFixture.path() + "/executed",
+                      desktop = launchFixture.path() + "/invoice.pdf.desktop";
+        QFile launcher(desktop);
+        require(launcher.open(QIODevice::WriteOnly), "fixture launcher writable");
+        launcher.write(("[Desktop Entry]\nType=Application\nName=invoice\nExec=/usr/bin/touch " +
+                        marker + "\n")
+                           .toUtf8());
+        launcher.close();
+        bool confirmed = false;
+        QTimer::singleShot(0, [&] {
+            auto *dialog = widget.findChild<QDialog *>("smartSpaceMessage");
+            auto *label = dialog ? dialog->findChild<QLabel *>("smartMessageText") : nullptr;
+            if (dialog) {
+                confirmed = label && label->textFormat() == Qt::PlainText &&
+                            label->text().contains(desktop);
+                dialog->reject();
+            }
         });
         widget.openPath(desktop);
-        require(confirmed&&!QFile::exists(marker),"executable search results require confirmation and Cancel does not launch");
-        SmartSpaceEntry misleading;misleading.path=desktop;misleading.name="<b>invoice.pdf.desktop";
-        auto *fileCard=widget.createFileCard(misleading,nullptr);bool plain=false;
-        for(auto *label:fileCard->findChildren<QLabel*>())if(label->text()==misleading.name)plain=label->textFormat()==Qt::PlainText;
-        require(plain,"filename markup is displayed literally");fileCard->deleteLater();
+        require(confirmed && !QFile::exists(marker),
+                "executable search results require confirmation and Cancel does not launch");
+        SmartSpaceEntry misleading;
+        misleading.path = desktop;
+        misleading.name = "<b>invoice.pdf.desktop";
+        auto *fileCard = widget.createFileCard(misleading, nullptr);
+        bool plain = false;
+        for (auto *label : fileCard->findChildren<QLabel *>())
+            if (label->text() == misleading.name)
+                plain = label->textFormat() == Qt::PlainText;
+        require(plain, "filename markup is displayed literally");
+        fileCard->deleteLater();
         widget.resize(1000, 750);
         widget.m_roots = QStringList{QStringLiteral("/data/materials")};
         for (int group = 0; group < 30; ++group) {

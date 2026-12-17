@@ -19,6 +19,18 @@
 class Test:public QObject {
 Q_OBJECT
 private slots:
+void nestedHelpRemainsVisibleInDirectForm(){
+    QWidget root;QFormLayout form(&root);
+    auto *row=new QHBoxLayout;
+    row->addWidget(new QLineEdit(&root));
+    row->addWidget(new QLabel("独立说明",&root));
+    form.addRow("名称",row);
+    LquiSettings::Bridge bridge("fixture",[&](const QString&){return &root;},[]{return QJsonArray{QJsonObject{{"id","general"}}};});
+    const auto fields=QJsonDocument::fromJson(bridge.Page("general").toUtf8()).object()["fields"].toArray();
+    QStringList notes;
+    for(const auto &field:fields)if(field.toObject()["kind"]=="note")notes<<field.toObject()["value"].toString();
+    QCOMPARE(notes,QStringList{"独立说明"});
+}
 void optInGridOrderIsStableAndTabsRemainFiltered(){
     QWidget gridRoot;gridRoot.setProperty("settingsUiVersion",1);QGridLayout grid(&gridRoot);
     QLineEdit c,a,b;c.setObjectName("c");a.setObjectName("a");b.setObjectName("b");grid.addWidget(&c,1,0);grid.addWidget(&b,0,1);grid.addWidget(&a,0,0);

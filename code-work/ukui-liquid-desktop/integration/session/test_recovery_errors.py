@@ -29,4 +29,8 @@ class RecoveryErrors(unittest.TestCase):
         trial=self.trial();trial.state['phase']='recovery-required'
         self.assertFalse(trial.check());trial.session.owner.assert_not_called()
 
+    def test_status_reports_persistent_takeover_supported(self):
+        self.assertTrue(callable(bridge.user_unit_active))
+        self.assertTrue(callable(bridge.restore_systemd_native))
+
 if __name__=='__main__':unittest.main()

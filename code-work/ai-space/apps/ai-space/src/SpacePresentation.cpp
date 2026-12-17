@@ -1,6 +1,7 @@
 #include "SpacePresentation.h"
 #include <QDir>
 #include <QFileInfo>
+#include <QSet>
 namespace AiSpaceUi
 {
 QString normalizedPath(QString path)
@@ -11,22 +12,122 @@ QString normalizedPath(QString path)
     return path;
 }
 
+QString fastNormalizedPath(const QString &path)
+{
+    if (!path.isEmpty() && path.at(0) == QLatin1Char('/') &&
+        (path.size() == 1 || path.at(path.size() - 1) != QLatin1Char('/')) &&
+        !path.contains(QLatin1String("//")) && !path.contains(QLatin1String("/./")) &&
+        !path.contains(QLatin1String("/../")) && !path.endsWith(QLatin1String("/.")) &&
+        !path.endsWith(QLatin1String("/.."))) {
+        return path;
+    }
+    return normalizedPath(path);
+}
+
+QString canonicalPath(const QString &path)
+{
+    if (path.isEmpty())
+        return {};
+    QString value = QFileInfo(path).absoluteFilePath();
+    QStringList suffix;
+    while (!QFileInfo(value).exists() && !QFileInfo(value).isSymLink()) {
+        const QFileInfo current(value);
+        suffix.prepend(current.fileName());
+        const QString up = current.absolutePath();
+        if (up == value)
+            break;
+        value = up;
+    }
+    const QString resolved = QFileInfo(value).canonicalFilePath();
+    if (!resolved.isEmpty())
+        value = resolved;
+    for (const auto &part : suffix)
+        value = QDir(value).filePath(part);
+    return normalizedPath(value);
+}
+
 bool pathIsInside(const QString &path, const QString &folder)
 {
-    auto canonical=[](QString value){
-        value=QFileInfo(value).absoluteFilePath();QStringList suffix;
-        while(!QFileInfo(value).exists()&&!QFileInfo(value).isSymLink()) {
-            const QFileInfo current(value);suffix.prepend(current.fileName());
-            const QString up=current.absolutePath();if(up==value)break;value=up;
-        }
-        const QString resolved=QFileInfo(value).canonicalFilePath();if(!resolved.isEmpty())value=resolved;
-        for(const auto &part:suffix)value=QDir(value).filePath(part);
-        return normalizedPath(value);
+    if (path.isEmpty() || folder.isEmpty())
+        return false;
+    const QString child = canonicalPath(path);
+    const QString parent = canonicalPath(folder);
+    return !parent.isEmpty() &&
+           (child == parent ||
+            child.startsWith(parent == QLatin1String("/") ? parent : parent + QLatin1Char('/')));
+}
+
+QVector<PathBoundary> compilePathBoundaries(const QStringList &folders, const QStringList &roots)
+{
+    struct RootAlias {
+        QString canon;
+        QString canonPrefix;
+        QString norm;
     };
-    if(path.isEmpty()||folder.isEmpty())return false;
-    const QString child = canonical(path);
-    const QString parent = canonical(folder);
-    return !parent.isEmpty() && (child == parent || child.startsWith(parent == QLatin1String("/") ? parent : parent + QLatin1Char('/')));
+    QVector<RootAlias> aliases;
+    for (const QString &root : roots) {
+        if (root.isEmpty())
+            continue;
+        const QString normRoot = normalizedPath(root);
+        const QString canonRoot = canonicalPath(root);
+        if (!normRoot.isEmpty() && !canonRoot.isEmpty() && canonRoot != normRoot) {
+            const QString canonPrefix =
+                canonRoot == QLatin1String("/") ? canonRoot : canonRoot + QLatin1Char('/');
+            aliases.append({canonRoot, canonPrefix, normRoot});
+        }
+    }
+
+    QSet<QString> seen;
+    QVector<PathBoundary> result;
+    auto addBoundary = [&seen, &result](const QString &clean) {
+        if (clean.isEmpty() || seen.contains(clean))
+            return;
+        seen.insert(clean);
+        result.append({clean, clean == QLatin1String("/") ? clean : clean + QLatin1Char('/')});
+    };
+
+    for (const QString &folder : folders) {
+        if (folder.isEmpty())
+            continue;
+        const QString normFolder = normalizedPath(folder);
+        const QString canonFolder = canonicalPath(folder);
+        addBoundary(normFolder);
+        addBoundary(canonFolder);
+        if (canonFolder.isEmpty())
+            continue;
+        const QString canonFolderPrefix =
+            canonFolder == QLatin1String("/") ? canonFolder : canonFolder + QLatin1Char('/');
+        for (const RootAlias &alias : aliases) {
+            if (canonFolder == alias.canon || canonFolder.startsWith(alias.canonPrefix)) {
+                const QString relative =
+                    alias.canon == QLatin1String("/")
+                        ? canonFolder.mid(1)
+                        : canonFolder.mid(alias.canon.size() +
+                                          (canonFolder.size() > alias.canon.size() ? 1 : 0));
+                const QString mapped = relative.isEmpty()
+                                           ? alias.norm
+                                           : (alias.norm == QLatin1String("/")
+                                                  ? QLatin1Char('/') + relative
+                                                  : alias.norm + QLatin1Char('/') + relative);
+                addBoundary(normalizedPath(mapped));
+            } else if (alias.canon == canonFolder || alias.canon.startsWith(canonFolderPrefix)) {
+                addBoundary(alias.norm);
+            }
+        }
+    }
+    return result;
+}
+
+bool pathMatchesBoundaries(const QString &path, const QVector<PathBoundary> &boundaries)
+{
+    if (boundaries.isEmpty() || path.isEmpty())
+        return false;
+    const QString clean = fastNormalizedPath(path);
+    for (const PathBoundary &boundary : boundaries) {
+        if (boundary.matches(clean))
+            return true;
+    }
+    return false;
 }
 
 QString categoryTitle(const QString &category)

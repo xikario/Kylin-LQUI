@@ -39,7 +39,7 @@
 
 namespace {
 const QColor accent("#9ae8db");
-const QRect digitalClockTab(14,8,43,22), digitalTimerTab(59,8,57,22);
+const QRect digitalClockTab(19,12,45,22), digitalTimerTab(66,12,57,22);
 void paintClockSwitcher(QPainter &p,bool timerPage) {
     const QRect bounds=digitalClockTab.united(digitalTimerTab).adjusted(-2,-2,2,2);
     const qreal dpr=p.device()->devicePixelRatioF();
@@ -54,7 +54,7 @@ void paintClockSwitcher(QPainter &p,bool timerPage) {
         g.setBrush(QColor(220,235,248,18));
         g.drawRoundedRect(track,track.height()/2,track.height()/2);
         g.setPen(Qt::NoPen);
-        g.setBrush(QColor(228,241,246,32));
+        g.setBrush(QColor(132,232,215,46));
         const QRectF active=timerPage?digitalTimerTab:digitalClockTab;
         g.drawRoundedRect(active,active.height()/2,active.height()/2);
         g.end();
@@ -250,7 +250,7 @@ void LiquidDesklet::bakeMaterial(const LiquidMaterial::Prepared &material) {
         m_optics->setPreparedWallpaper(material);
         const auto colors=Palette::extract(material.source);
         m_optics->setAmbientTint(colors.primary,0.07);
-        m_material=GlassFinish::withEdge(GlassFinish::withScrim(m_optics->renderPanel(QRect(QPoint(),size()),radius,outline),GlassFinish::scrim()),outline);
+        m_material=GlassFinish::withEdge(GlassFinish::withScrim(m_optics->renderPanel(QRect(QPoint(),size()),radius,outline),GlassFinish::scrim()),outline,false,radius);
     }
     m_materialGlobal=QRect(mapToGlobal(QPoint()),size());
     if(!m_material.isNull())VideoWallpaperRegion::publish(this,VideoWallpaperRegion::coverage(m_material,devicePixelRatioF()));
@@ -509,7 +509,7 @@ void ClockDesklet::updateControls(){
     arrangeControls();
     const QString tabStyle=m_style.digital?QStringLiteral(
         "QPushButton{color:#cdd8db;background:transparent;border:0;border-radius:11px;padding:0;}"
-        "QPushButton:checked{color:#f7fafb;font-weight:600;}"
+        "QPushButton:checked{color:#b6f9eb;font-weight:600;}"
         "QPushButton:hover{color:white;background:rgba(228,241,246,16);}"
         "QPushButton:focus{border:1px solid rgba(228,241,246,140);}") : QString();
     for(auto *tab:{m_clockTab,m_timerTab}){

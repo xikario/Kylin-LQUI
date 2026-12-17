@@ -94,7 +94,15 @@ static int runDeskletTest(const QString &root)
         check(inside && sq.boundingRect()==r,"squircle stays inside the circular corner it replaces");
         check(sq.contains(QPointF(100,0.5)) && sq.contains(QPointF(0.5,60)) && !sq.contains(QPointF(1.5,1.5)),"squircle keeps straight edges and cuts the corner");
         QImage flat(QSize(400,240),QImage::Format_ARGB32_Premultiplied);flat.fill(qRgba(40,40,40,255));flat.setDevicePixelRatio(2);
-        const QImage e=withEdge(flat,squirclePath(r,10));
+        const QImage e=withEdge(flat,squirclePath(r,10),true,10);
+        QPainterPath wedge; wedge.moveTo(20,10); wedge.lineTo(180,10); wedge.lineTo(100,110); wedge.closeSubpath();
+        QImage blob(QSize(400,240),QImage::Format_ARGB32_Premultiplied); blob.fill(qRgba(40,40,40,255)); blob.setDevicePixelRatio(2);
+        const QImage shaped=withEdge(blob,wedge,true,-1);
+        // At DPR 2 the wedge begins at row 20; row 22 is already interior.
+        check(qAlpha(shaped.pixel(0,0))==0 && qAlpha(shaped.pixel(200,19))==0
+              && qRed(shaped.pixel(200,20))>40 && qRed(shaped.pixel(200,21))>40
+              && shaped.pixel(200,22)==blob.pixel(200,22) && shaped.pixel(200,200)==blob.pixel(200,200),
+              "shaped outline has a 1 DIP inner highlight without clipping the body or leaking out");
         check(e.devicePixelRatio()==2 && qAlpha(e.pixel(0,0))==0 && e.pixel(200,120)==flat.pixel(200,120),"edge cuts corners and leaves the interior untouched");
         check(qRed(e.pixel(200,1))>qRed(e.pixel(200,238)) && qRed(e.pixel(200,238))>=40,"inner highlight is brighter at the top than the bottom");
         check(qRed(e.pixel(1,120))>qRed(e.pixel(398,120)),"inner highlight is brighter on the left than the right");

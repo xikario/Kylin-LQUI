@@ -29,7 +29,7 @@ void drawNote(QPainter &p, bool paired) {
 QString timeLabel(qint64 us){const auto s=us/1000000;return QString("%1:%2").arg(s/60).arg(s%60,2,10,QChar('0'));}
 QIcon transportIcon(int kind) {
     QPixmap pix(40,40);pix.fill(Qt::transparent);pix.setDevicePixelRatio(2);
-    QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);p.setBrush(QColor("#f4f7ff"));
+    QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);p.setBrush(kind<2 ? QColor("#123b3a") : QColor("#f4f7ff"));
     if(kind==1){p.drawRoundedRect(QRectF(5,4,3,12),.7,.7);p.drawRoundedRect(QRectF(12,4,3,12),.7,.7);}
     else {if(kind==2){p.translate(20,0);p.scale(-1,1);}QPainterPath triangle;triangle.moveTo(5,4);triangle.lineTo(15,10);triangle.lineTo(5,16);triangle.closeSubpath();p.drawPath(triangle);if(kind==2 || kind==3)p.drawRoundedRect(QRectF(15,4,2,12),.5,.5);}
     QIcon icon(pix);
@@ -42,8 +42,13 @@ QIcon transportIcon(int kind) {
 }
 }
 MusicDesklet::MusicDesklet(DesktopCanvas *canvas):LiquidDesklet(canvas,"music","音乐",QSize(360,180)),m_player(new MprisPlayer(this)) {
-    m_previous=button("","musicPrevious");m_play=button("","musicPlayPause");m_next=button("","musicNext");
+    m_previous=button("","musicPrevious");m_play=button("","musicPlayPause",true);m_next=button("","musicNext");
     m_open=button("打开播放器","musicOpen");m_cover=button("","musicCover");
+    m_previous->setProperty("liquidButtonFlat",true);
+    m_next->setProperty("liquidButtonFlat",true);
+    m_play->setStyleSheet("QPushButton{background:#9ae8db;border:0;border-radius:18px;padding:0;}"
+        "QPushButton:hover{background:#c3fff3;}QPushButton:pressed{background:#79ccbf;}"
+        "QPushButton:disabled{background:rgba(190,223,226,132);}QPushButton:focus{border:2px solid white;}");
     m_cover->setStyleSheet("QPushButton{background:transparent;border:0;border-radius:10px;}QPushButton:hover{background:rgba(255,255,255,20);}");
     m_cover->setProperty("liquidButtonFlat",true);
     m_previous->setIcon(transportIcon(2));m_next->setIcon(transportIcon(3));
@@ -137,9 +142,9 @@ void MusicDesklet::paintFloatingNotes(QPainter &p) {
 void MusicDesklet::arrangeControls(){
     if(!m_player)return;
     m_cover->setGeometry(16,22,80,80);
-    m_previous->setGeometry(112,68,32,30);m_play->setGeometry(150,68,36,30);m_next->setGeometry(192,68,32,30);
-    m_open->setGeometry(236,68,width()-252,30);
-    m_seek->setGeometry(16,height()-46,width()-150,18);m_volume->setGeometry(52,height()-24,width()-114,16);
+    m_previous->setGeometry(108,70,34,32);m_play->setGeometry(148,68,36,36);m_next->setGeometry(190,70,34,32);
+    m_open->setGeometry(236,71,width()-252,30);
+    m_seek->setGeometry(20,height()-59,width()-136,18);m_volume->setGeometry(56,height()-33,width()-118,16);
 }
 void MusicDesklet::applyArtPalette(){
     // Recomputed only when the decoded cover changes (keyed by cacheKey).
@@ -194,21 +199,28 @@ void MusicDesklet::paintContent(QPainter &p){
     const QImage cover=m_player->cover();
     if(!cover.isNull()){
         const int side=qMin(cover.width(),cover.height());p.drawImage(art,cover,QRectF((cover.width()-side)/2,(cover.height()-side)/2,side,side));
-    }else{text(p,art,"♫",36,QColor("#9ae8db"));}p.restore();
+    }else{
+        QLinearGradient shade(art.topLeft(),art.bottomRight());
+        shade.setColorAt(0,QColor(105,199,197,110));shade.setColorAt(1,QColor(44,72,120,150));
+        p.fillRect(art,shade);
+        p.translate(art.center()-QPointF(7,-3));p.scale(1.8,1.8);
+        p.setBrush(QColor("#b6fff1"));drawNote(p,true);
+    }
+    p.restore();
     paintFloatingNotes(p);
     const QString title=m_player->connected()?(m_player->title().isEmpty()?"尚未选择歌曲":m_player->title())
         : m_player->discovering()?"正在发现播放器…"
-        : !m_player->activeService().isEmpty()?"正在连接 "+m_player->clientName():"暂无已配置的播放器运行";
-    QString subtitle=m_player->artist();if(subtitle.isEmpty())subtitle=m_player->connected()?"在播放器中选择音乐":"点击右侧按钮，开始听音乐";
+        : !m_player->activeService().isEmpty()?"正在连接 "+m_player->clientName():"还没有播放音乐";
+    QString subtitle=m_player->artist();if(subtitle.isEmpty())subtitle=m_player->connected()?"在播放器中选择音乐":"打开播放器，选择一首歌";
     if(!m_player->error().isEmpty())subtitle=m_player->error();
     if(!m_player->clientName().isEmpty())subtitle=m_player->clientName()+" · "+subtitle;
-    QFont f=font();f.setPixelSize(14);f.setBold(true);
-    text(p,QRectF(112,21,width()-128,24),QFontMetrics(f).elidedText(title,Qt::ElideRight,width()-128),14,inkColor(),true,Qt::AlignLeft|Qt::AlignVCenter);
+    QFont f=font();f.setPixelSize(16);f.setBold(true);
+    text(p,QRectF(112,21,width()-128,24),QFontMetrics(f).elidedText(title,Qt::ElideRight,width()-128),16,inkColor(),true,Qt::AlignLeft|Qt::AlignVCenter);
     f.setPixelSize(11);f.setBold(false);
     text(p,QRectF(112,47,width()-128,18),QFontMetrics(f).elidedText(subtitle,Qt::ElideRight,width()-128),11,mutedColor(),false,Qt::AlignLeft|Qt::AlignVCenter);
-    text(p,QRectF(width()-128,height()-47,112,20),timeLabel(m_player->position())+" / "+timeLabel(m_player->length()),11,mutedColor());
-    text(p,QRectF(16,height()-25,32,18),"音量",10,mutedColor());
-    text(p,QRectF(width()-57,height()-25,38,18),QString::number(m_volume->value())+"%",10,mutedColor());
+    text(p,QRectF(width()-110,height()-60,94,20),timeLabel(m_player->position())+" / "+timeLabel(m_player->length()),11,mutedColor());
+    text(p,QRectF(16,height()-34,32,18),"音量",10,mutedColor());
+    text(p,QRectF(width()-57,height()-34,38,18),QString::number(m_volume->value())+"%",10,mutedColor());
 }
 void MusicDesklet::showEvent(QShowEvent *event){LiquidDesklet::showEvent(event);m_player->setVisible(!m_canvas->desktopCovered());syncNotesAnimation();}
 void MusicDesklet::hideEvent(QHideEvent *event){m_player->setVisible(false);syncNotesAnimation();LiquidDesklet::hideEvent(event);}

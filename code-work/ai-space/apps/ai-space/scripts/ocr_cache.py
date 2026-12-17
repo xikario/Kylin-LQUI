@@ -1,5 +1,6 @@
 """Bounded page cache with an indexed size ledger, not a directory scan per page."""
 import contextlib
+import native_worker
 import fcntl
 import stat
 import os
@@ -93,6 +94,8 @@ class PageCache:
                 ).fetchone()
                 if not row:
                     break
+                if not isinstance(row[0], str) or not NAME.fullmatch(row[0]):
+                    raise OSError("invalid cache ledger entry")
                 with contextlib.suppress(FileNotFoundError):
                     (self.folder / row[0]).unlink()
                 self.db.execute("DELETE FROM pages WHERE name=?", (row[0],))
@@ -115,7 +118,36 @@ class PageCache:
             os.close(descriptor)
 
 
+def read(target):
+    if native_worker.enabled():
+        value = native_worker.request("cache_read", dict(path=str(target.absolute())))
+        if isinstance(value, str):
+            return value.replace("\r\n", "\n").replace("\r", "\n")
+    from text_safety import open_regular_binary
+
+    try:
+        with open_regular_binary(target) as handle:
+            data = handle.read(2 * 1024 ** 2 + 1)
+        if len(data) <= 2 * 1024 ** 2:
+            return data.decode().replace("\r\n", "\n").replace("\r", "\n")
+    except (OSError, UnicodeError, ValueError):
+        pass
+    return None
+
+
 def save(target, text, limit):
+    if not NAME.fullmatch(target.name) or len(text.encode()) > min(limit, 2 * 1024 ** 2):
+        raise OSError("invalid cache page or size")
+    if native_worker.enabled():
+        result = native_worker.request(
+            "cache_write",
+            dict(path=str(target.absolute()), text=text, limit=limit, pages=MAX_PAGES),
+            timeout=15,
+        )
+        if result is True:
+            return
+        if result is not None:
+            raise OSError("OCR cache unavailable: %s" % result)
     folder = str(target.parent.resolve())
     cache = _CACHES.get(folder)
     if cache is None:

@@ -191,7 +191,7 @@ private:
     void drawMetricCard(QPainter &p, const QRect &rect,
                         const QString &title, const QString &detail,
                         double percent, const QColor &accent,
-                        const QVector<double> &history);
+                        const QVector<double> &history, bool hasCoreBars = false);
     void drawProcessPanel(QPainter &p, const QRect &rect,
                           const Palette &colors);
     void drawOverviewPanel(QPainter &p, const QRect &rect,

@@ -26,6 +26,7 @@ inline void configure(LiquidOpticsRenderer &renderer){
     // applying that finish here zeroed refractionOffsetStrength everywhere.
     renderer.setCornerExponent(3.0);
     renderer.setGrain(true);
+    renderer.setPreciseCorners(false);
     renderer.setAdaptiveSmoke(false);
     renderer.setAmbientTint({});
     renderer.setFinish(LiquidOpticsRenderer::Finish::Original);
@@ -38,6 +39,7 @@ inline void configure(LiquidOpticsRenderer &renderer){
 inline QImage renderPopup(LiquidOpticsRenderer &renderer,const QRect &rect,qreal radius=PopupRadius, bool adaptiveSmoke=true){
     renderer.setCornerExponent(3.0);
     renderer.setGrain(true);
+    renderer.setPreciseCorners(false);
     renderer.setAmbientTint(renderer.sampledBackdropTint(rect), .06);
     renderer.setAdaptiveSmoke(adaptiveSmoke);
     QImage image=renderer.renderPanel(rect,radius);

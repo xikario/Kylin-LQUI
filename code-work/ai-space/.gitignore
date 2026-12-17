@@ -14,3 +14,5 @@ releases/
 
 .venv/
 build-sanitize/
+native/target/
+native/writer/target/

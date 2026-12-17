@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 parser=argparse.ArgumentParser()
 parser.add_argument("--fences",type=Path,required=True)
@@ -87,6 +88,25 @@ with (contextlib.nullcontext(str(args.workspace)) if args.inside else tempfile.T
         print('PASS takeover refuses to close a desktop process that owns file/dialog windows',flush=True)
         bind('XDestroyWindow',[P,W],I)(display,window);flush(display);bind('XCloseDisplay',[P],I)(display)
         wait(lambda:not any(not item['desktop'] for item in bridge.native_surfaces()),'fixture file window removed without touching the desktop')
+        # Private lab has no UKUI session manager. Only replace its stopModule
+        # method; identity, D-Bus readiness and mapped windows are real.
+        def stop_fixture(method):
+            assert method == 'stopModule' and args.inside
+            current = bridge.native_desktops()
+            assert len(current)==1 and current[0]['pid']==native.pid
+            native.terminate()
+            return True
+        with patch.object(bridge,'user_unit_active',return_value=True), patch.object(session,'module',side_effect=stop_fixture):
+            report=bridge.reconcile(session,timeout=10)
+            assert report['stopRequested'] and not bridge.native_desktops() and visible()
+            print('PASS session hand-off with mapped Fences and native windows',flush=True)
+            native=start([bridge.NATIVE,'-w','-d'],'native-returned.log')
+            wait(bridge.native_surface_ready,'late native login module appeared')
+            report=bridge.reconcile(session,timeout=10)
+            assert report['stopRequested'] and not bridge.native_desktops() and visible()
+            print('PASS second native module hand-off, without touching the real session',flush=True)
+        native=start([bridge.NATIVE,'-w','-d'],'native-trials.log')
+        wait(bridge.native_surface_ready,'native desktop ready for recovery trials')
         for mode,seconds in (("deadline",5),("exit",30),("hide",30)):
             if mode=="hide":
                 fences=start([str(args.fences.resolve()),"--autostart"],"fences-restarted.log");wait(visible,"Fences restarted for hide recovery")

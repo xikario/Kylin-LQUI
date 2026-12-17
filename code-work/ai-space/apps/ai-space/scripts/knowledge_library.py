@@ -223,27 +223,34 @@ def manifest(db, path, required=False):
     if app_id != APPLICATION_ID:
         if required:
             raise ValueError("Select an .aikb file exported by AI Space")
-        return dict(
-            format="legacy-sqlite",
-            format_version=0,
-            library_id=dict(db.execute("SELECT key,value FROM meta")).get("library_id")
-            or str(uuid.uuid5(uuid.NAMESPACE_URL, str(Path(path).resolve()))),
-            version="local-"
-            + format(Path(path).stat().st_mtime_ns, "x")
-            + "-"
-            + format(
-                Path(str(path) + "-wal").stat().st_mtime_ns
-                if Path(str(path) + "-wal").exists()
-                else 0,
-                "x",
-            ),
-            name="个人知识库",
-            originals=False,
+        return _legacy_manifest(
+            path, dict(db.execute("SELECT key,value FROM meta")).get("library_id")
         )
     row = db.execute("SELECT json FROM aikb_manifest WHERE id=1 AND length(json)<=65536").fetchone()
     if not row or len(row[0]) > 65536:
         raise ValueError("Invalid AIKB manifest")
-    value = json.loads(row[0])
+    return _parse_manifest(row[0])
+
+
+def _legacy_manifest(path, library_id):
+    return dict(
+        format="legacy-sqlite",
+        format_version=0,
+        library_id=library_id or str(uuid.uuid5(uuid.NAMESPACE_URL, str(Path(path).resolve()))),
+        version="local-"
+        + format(Path(path).stat().st_mtime_ns, "x")
+        + "-"
+        + format(
+            Path(str(path) + "-wal").stat().st_mtime_ns if Path(str(path) + "-wal").exists() else 0,
+            "x",
+        ),
+        name="个人知识库",
+        originals=False,
+    )
+
+
+def _parse_manifest(raw):
+    value = json.loads(raw)
     if value.get("format") != "aikb" or value.get("format_version") != FORMAT_VERSION:
         raise ValueError("Unsupported AIKB format version")
     uuid.UUID(value["library_id"])
@@ -275,6 +282,20 @@ def reference(m, doc_id, chunk_id):
     return "aispace://%s/%s/%d/%d" % (m["library_id"], m["version"], doc_id, chunk_id)
 
 
+def _service(operation, payload, timeout=4):
+    # The exported, independent skill deliberately has no native dependencies.
+    if (
+        os.environ.get("AI_SPACE_BACKEND") == "python"
+        or not Path(__file__).with_name("ai-space-worker").is_file()
+    ):
+        return None
+    try:
+        import native_worker
+    except ImportError:
+        return None
+    return native_worker.request(operation, payload, timeout=timeout)
+
+
 def storage_plan(directory, required_bytes=0, reserve_gib=2, max_gib=32):
     directory = Path(directory).expanduser().absolute()
     parent = directory
@@ -284,9 +305,18 @@ def storage_plan(directory, required_bytes=0, reserve_gib=2, max_gib=32):
         raise ValueError("Set positive disk reserve and library quota")
     free = shutil.disk_usage(parent).free
     reserve, cap = int(reserve_gib * GIB), int(max_gib * GIB)
-    if required_bytes > cap:
+    decision = _service("quota", [free, required_bytes, reserve, cap])
+    if decision not in ("quota", "reserve", "ok"):
+        decision = (
+            "quota"
+            if required_bytes > cap
+            else "reserve"
+            if free - required_bytes < reserve
+            else "ok"
+        )
+    if decision == "quota":
         raise StorageLimitError("Library exceeds configured size limit")
-    if free - required_bytes < reserve:
+    if decision == "reserve":
         raise StorageLimitError(
             "Insufficient disk space: need %d bytes plus %d reserved bytes; available %d"
             % (required_bytes, reserve, free)
@@ -858,7 +888,7 @@ def set_ignored(path, ids, ignored):
     )
 
 
-def stats(path, details=False, fast=False):
+def stats(path, details=False, fast=False, ocr_min_bytes=0, ocr_mode=""):
     with contextlib.closing(open_readonly(path)) as db:
         db.execute("BEGIN")  # One consistent snapshot while another worker commits.
         m = manifest(db, path)
@@ -882,13 +912,16 @@ def stats(path, details=False, fast=False):
                 "SELECT count(*) FROM ignored_documents"
             ).fetchone()[0]
             result["failurePending"] = 0
+            has_availability = bool(
+                db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='document_availability'"
+                ).fetchone()
+            )
             result["retainedAbsent"] = (
                 db.execute(
                     "SELECT count(*) FROM document_availability WHERE status='unseen'"
                 ).fetchone()[0]
-                if db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE name='document_availability'"
-                ).fetchone()
+                if has_availability
                 else 0
             )
             checkpoint = Path(path).parent / "catalog/job.json"
@@ -899,6 +932,9 @@ def stats(path, details=False, fast=False):
             except (OSError, ValueError):
                 result["checkpoint"] = {}
             pending_docs = pending_pages = pending_images = empty_pages = empty_images = 0
+            actionable_docs = actionable_pages = actionable_images = small_skipped_images = 0
+            ocr_min_bytes = max(0, int(ocr_min_bytes or 0))
+            ocr_mode = (ocr_mode or "").strip()
             failures = []
             summary_exists = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='extraction_summary'"
@@ -911,16 +947,95 @@ def stats(path, details=False, fast=False):
             )
             pending_complete = summary_ready or not fast
             if summary_ready:
-                row = db.execute(
-                    """SELECT coalesce(sum(CASE WHEN i.document_id IS NULL AND (s.pending_pages>0 OR s.pending_images>0) THEN 1 ELSE 0 END),0),
-                    coalesce(sum(CASE WHEN i.document_id IS NULL THEN s.pending_pages ELSE 0 END),0),
-                    coalesce(sum(CASE WHEN i.document_id IS NULL THEN s.pending_images ELSE 0 END),0),
-                    coalesce(sum(s.empty_pages),0),coalesce(sum(s.empty_images),0)
-                    FROM extraction_summary s LEFT JOIN ignored_documents i ON i.document_id=s.document_id"""
-                ).fetchone()
+                if has_availability:
+                    row = db.execute(
+                        """SELECT coalesce(sum(CASE WHEN i.document_id IS NULL AND coalesce(a.status,'present')!='unseen' AND (s.pending_pages>0 OR s.pending_images>0) THEN 1 ELSE 0 END),0),
+                        coalesce(sum(CASE WHEN i.document_id IS NULL AND coalesce(a.status,'present')!='unseen' THEN s.pending_pages ELSE 0 END),0),
+                        coalesce(sum(CASE WHEN i.document_id IS NULL AND coalesce(a.status,'present')!='unseen' THEN s.pending_images ELSE 0 END),0),
+                        coalesce(sum(s.empty_pages),0),coalesce(sum(s.empty_images),0)
+                        FROM extraction_summary s
+                        LEFT JOIN ignored_documents i ON i.document_id=s.document_id
+                        LEFT JOIN document_availability a ON a.document_id=s.document_id"""
+                    ).fetchone()
+                else:
+                    row = db.execute(
+                        """SELECT coalesce(sum(CASE WHEN i.document_id IS NULL AND (s.pending_pages>0 OR s.pending_images>0) THEN 1 ELSE 0 END),0),
+                        coalesce(sum(CASE WHEN i.document_id IS NULL THEN s.pending_pages ELSE 0 END),0),
+                        coalesce(sum(CASE WHEN i.document_id IS NULL THEN s.pending_images ELSE 0 END),0),
+                        coalesce(sum(s.empty_pages),0),coalesce(sum(s.empty_images),0)
+                        FROM extraction_summary s LEFT JOIN ignored_documents i ON i.document_id=s.document_id"""
+                    ).fetchone()
                 pending_docs, pending_pages, pending_images, empty_pages, empty_images = row
+                if ocr_min_bytes > 0 and pending_images > 0:
+                    if has_availability:
+                        small_skipped_images = db.execute(
+                            """SELECT count(*) FROM extraction_summary s
+                            JOIN documents d ON d.id=s.document_id
+                            LEFT JOIN ignored_documents i ON i.document_id=s.document_id
+                            LEFT JOIN document_availability a ON a.document_id=s.document_id
+                            WHERE i.document_id IS NULL AND coalesce(a.status,'present')!='unseen'
+                              AND s.pending_images>0 AND d.size<?""",
+                            (ocr_min_bytes,),
+                        ).fetchone()[0]
+                    else:
+                        small_skipped_images = db.execute(
+                            """SELECT count(*) FROM extraction_summary s
+                            JOIN documents d ON d.id=s.document_id
+                            LEFT JOIN ignored_documents i ON i.document_id=s.document_id
+                            WHERE i.document_id IS NULL AND s.pending_images>0 AND d.size<?""",
+                            (ocr_min_bytes,),
+                        ).fetchone()[0]
+                include_pdfs = ocr_mode != "pending-images"
+                include_imgs = ocr_mode != "pending-pdfs"
+                actionable_pages = pending_pages if include_pdfs else 0
+                actionable_images = (
+                    max(0, pending_images - small_skipped_images) if include_imgs else 0
+                )
+                if include_pdfs and include_imgs and small_skipped_images == 0:
+                    actionable_docs = pending_docs
+                else:
+                    avail_join = (
+                        "LEFT JOIN document_availability a ON a.document_id=s.document_id"
+                        if has_availability
+                        else ""
+                    )
+                    avail_cond = (
+                        "AND coalesce(a.status,'present')!='unseen'" if has_availability else ""
+                    )
+                    conds = []
+                    qparams = []
+                    if include_pdfs:
+                        conds.append("s.pending_pages>0")
+                    if include_imgs:
+                        if ocr_min_bytes > 0:
+                            conds.append("(s.pending_images>0 AND d.size>=?)")
+                            qparams.append(ocr_min_bytes)
+                        else:
+                            conds.append("s.pending_images>0")
+                    actionable_docs = (
+                        db.execute(
+                            f"""SELECT count(*) FROM extraction_summary s
+                            JOIN documents d ON d.id=s.document_id
+                            LEFT JOIN ignored_documents i ON i.document_id=s.document_id
+                            {avail_join}
+                            WHERE i.document_id IS NULL {avail_cond} AND ({' OR '.join(conds)})""",
+                            qparams,
+                        ).fetchone()[0]
+                        if conds
+                        else 0
+                    )
             elif not fast:
                 skipped = ignored_ids(db)
+                unseen = (
+                    {
+                        r[0]
+                        for r in db.execute(
+                            "SELECT document_id FROM document_availability WHERE status='unseen'"
+                        )
+                    }
+                    if has_availability
+                    else set()
+                )
                 for ident, name, source, status, issues, kind in db.execute(
                     "SELECT d.id,d.name,d.path,e.status,e.issues_json,e.source_kind FROM extraction_state e JOIN documents d ON d.id=e.document_id WHERE e.status!='complete'"
                 ):
@@ -934,10 +1049,13 @@ def stats(path, details=False, fast=False):
                         {str(v) for v in values if str(v).startswith("empty_ocr_page:")}
                     )
                     empty_images += int(kind == "image" and status == "no_text")
-                    if (pages or image) and ident not in skipped:
+                    if (pages or image) and ident not in skipped and ident not in unseen:
                         pending_docs += 1
                         pending_pages += len(pages)
                         pending_images += int(image)
+                actionable_docs = pending_docs
+                actionable_pages = pending_pages
+                actionable_images = pending_images
             result["failurePending"] = db.execute(
                 "SELECT count(*) FROM extraction_state e WHERE e.status IN ('failed','missing') AND NOT EXISTS(SELECT 1 FROM ignored_documents i WHERE i.document_id=e.document_id)"
             ).fetchone()[0]
@@ -967,9 +1085,15 @@ def stats(path, details=False, fast=False):
                 documents=pending_docs if pending_complete else None,
                 pdfPages=pending_pages if pending_complete else None,
                 images=pending_images if pending_complete else None,
+                actionableDocuments=actionable_docs if pending_complete else None,
+                actionablePdfPages=actionable_pages if pending_complete else None,
+                actionableImages=actionable_images if pending_complete else None,
+                smallSkippedImages=small_skipped_images if pending_complete else None,
+                ocrMinBytes=ocr_min_bytes,
+                ocrMode=ocr_mode,
                 emptyOcrPages=empty_pages if pending_complete else None,
                 imagesWithoutText=empty_images if pending_complete else None,
-                scope="已提取文档中的明确待OCR标记；未检测文件不计入，非完整扫描任务队列",
+                scope="已提取的当前在库文档中的明确待OCR标记；已移走/缺失文件与未检测文件不计入",
             )
             result["failures"] = failures
         return result
@@ -983,12 +1107,140 @@ def _snippet(content, query):
     return ("…" if start else "") + content[start : start + 650]
 
 
+def _filename_rows(db, segments, limit):
+    # Metadata is small (one row/document), unlike millions of body
+    # chunks. Provide useful filename hits even for extremely common
+    # words whose full-text ranking may exceed the interactive budget.
+    predicates = " AND ".join("instr(lower(d.name),?)>0" for _ in segments)
+    title_arguments = [s.casefold() for s in segments]
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='document_names_fts'").fetchone():
+        expression = " AND ".join(
+            '"' + " ".join(c for c in segment.casefold() if c.isalnum()) + '"'
+            for segment in segments
+            if any(c.isalnum() for c in segment)
+        )
+        # Index narrows candidates, then the original substring check
+        # preserves filename matching semantics. Old read-only packages
+        # continue through the deadline-bounded compatibility path.
+        if expression:
+            predicates = (
+                "d.id IN (SELECT rowid FROM document_names_fts WHERE document_names_fts MATCH ?) AND "
+                + predicates
+            )
+            title_arguments.insert(0, expression)
+    title_sql = (
+        """SELECT d.id,substr(d.path,1,32768),substr(d.name,1,4096),substr(d.category,1,128),d.modified_ms,d.size,
+        (SELECT id FROM chunks WHERE document_id=d.id ORDER BY ordinal LIMIT 1),e.status,d.content_hash
+        FROM documents d LEFT JOIN extraction_state e ON e.document_id=d.id WHERE """
+        + predicates
+        + " LIMIT ?"
+    )
+    for row in db.execute(title_sql, title_arguments + [limit]):
+        yield (*row, availability(db, row[0]))
+
+
+def _body_rows(db, segments, phrases, seen, deadline, output):
+    # Standalone Skills and legacy installations use this streaming path.
+    sql = "SELECT chunk_id,document_id,rank FROM chunks_fts WHERE chunks_fts MATCH ? AND rank MATCH 'bm25(8.0,3.0,1.0)' ORDER BY rank LIMIT ?"
+    hit_count = 0
+    passes = [(False, " AND ".join('"' + p + '"' for p in phrases), None)]
+    if len(phrases) > 1:
+        passes.append((True, " OR ".join('"' + p + '"' for p in phrases), None))
+    elif len(segments[0]) > 2 and re.fullmatch(r"[\u3400-\u9fff]+", segments[0]):
+        text = segments[0]
+        grams = list(dict.fromkeys(text[i : i + 2] for i in range(len(text) - 1)))[:40]
+        passes.append((True, " OR ".join('"' + " ".join(g) + '"' for g in grams), grams))
+    for relaxed, expression, grams in passes:
+        if relaxed and hit_count:
+            break
+        for chunk_id, advertised_document, rank in db.execute(sql, (expression, 4096)):
+            hit_count += 1
+            if time.monotonic() > deadline:
+                output["timed_out"] = True
+                return
+            if advertised_document in seen:
+                continue
+            row = db.execute(
+                """SELECT d.id,substr(d.path,1,32768),substr(d.name,1,4096),substr(d.category,1,128),d.modified_ms,d.size,
+                c.ordinal,substr(c.locator,1,4096),substr(c.content,1,32768),e.status,d.content_hash
+                FROM chunks c JOIN documents d ON d.id=c.document_id
+                LEFT JOIN extraction_state e ON e.document_id=d.id WHERE c.id=?""",
+                (chunk_id,),
+            ).fetchone()
+            if not row or row[0] != advertised_document:
+                continue
+            yield row, chunk_id, availability(db, advertised_document), relaxed, grams
+    if hit_count >= 4096:
+        output["truncated"] = True
+
+
+def _native_search(path, query, limit, deadline, body_only):
+    # No worker or native dependency is required for exported Skills.
+    if (
+        os.environ.get("AI_SPACE_BACKEND") == "python"
+        or not Path(__file__).with_name("ai-space-worker").is_file()
+    ):
+        return None
+    try:
+        import native_worker
+    except ImportError:
+        return None
+    remaining = deadline - time.monotonic()
+    if remaining < 0.15:
+        return None
+    resolved = Path(path).expanduser().resolve()
+    result = native_worker.request(
+        "search",
+        dict(
+            path=str(resolved),
+            query=query,
+            limit=limit,
+            body_only=bool(body_only),
+            budget_ms=int(remaining * 1000) - 30,
+        ),
+        timeout=remaining,
+    )
+    if not isinstance(result, dict):
+        return None
+    identity = result.get("identity")
+    if not isinstance(identity, dict):
+        return None
+    if "manifest" in identity:
+        if not isinstance(identity["manifest"], str) or len(identity["manifest"]) > 65536:
+            return None
+        result["library"] = _parse_manifest(identity["manifest"])
+    elif "legacy_id" in identity and isinstance(identity["legacy_id"], (str, type(None))):
+        result["library"] = _legacy_manifest(path, identity["legacy_id"])
+    else:
+        return None
+    if any(
+        type(result.get(key)) is not bool
+        for key in ("relaxed", "timed_out", "body_searched", "capped")
+    ):
+        return None
+    if not isinstance(result.get("grams"), list) or not all(
+        isinstance(g, str) for g in result["grams"]
+    ):
+        return None
+    for key, size in (("titles", 10), ("bodies", 13)):
+        rows = result.get(key)
+        if not isinstance(rows, list) or any(
+            not isinstance(row, list) or len(row) != size for row in rows
+        ):
+            return None
+    if len(result["titles"]) + len(result["bodies"]) > limit or (body_only and result["titles"]):
+        return None
+    return result
+
+
 def search_one(path, query, limit=20, budget_ms=1800, body_only=False):
     if len(query) > 1000:
         raise ValueError("请使用不超过1000字的关键词查询")
     started = time.monotonic()
     deadline = started + max(10, min(budget_ms, 30000)) / 1000
     limit = max(1, min(int(limit), 200))
+    # These terms are also used for public match labels and Python fallback.
+    # The Rust search computes its own plan in the same request as ranking.
     segments = SEGMENT.findall(query)[:12]
     phrases = [" ".join(TOKEN.findall(s.casefold())) for s in segments]
     phrases = [p for p in phrases if p]
@@ -1005,45 +1257,68 @@ def search_one(path, query, limit=20, budget_ms=1800, body_only=False):
     )
     if not phrases:
         return output
-    with contextlib.closing(open_readonly(path)) as db:
-        m = manifest(db, path)
-        db.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
-        # Iterate ranked chunk IDs lazily and skip repeated documents before
-        # loading raw text. A long report must not fill every candidate slot.
-        sql = "SELECT chunk_id,document_id,rank FROM chunks_fts WHERE chunks_fts MATCH ? AND rank MATCH 'bm25(8.0,3.0,1.0)' ORDER BY rank LIMIT ?"
-        candidate_cap = 4096
+    native = _native_search(path, query, limit, deadline, body_only) if budget_ms >= 250 else None
+    with contextlib.ExitStack() as stack:
+        if native is not None:
+            m = native["library"]
+        else:
+            db = stack.enter_context(contextlib.closing(open_readonly(path)))
+            m = manifest(db, path)
+            db.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+            stack.callback(db.set_progress_handler, None, 0)
         try:
             seen = set()
-            # Metadata is small (one row/document), unlike millions of body
-            # chunks. Provide useful filename hits even for extremely common
-            # words whose full-text ranking may exceed the interactive budget.
-            predicates = " AND ".join("instr(lower(d.name),?)>0" for _ in segments)
-            title_arguments = [s.casefold() for s in segments]
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='document_names_fts'").fetchone():
-                expression = " AND ".join(
-                    '"' + " ".join(c for c in segment.casefold() if c.isalnum()) + '"'
-                    for segment in segments
-                    if any(c.isalnum() for c in segment)
+            if native is not None:
+                output["timed_out"] = native["timed_out"]
+                output["truncated"] = native["capped"]
+                titles = native["titles"]
+            else:
+                titles = [] if body_only else _filename_rows(db, segments, limit)
+            remaining = deadline - time.monotonic()
+            if native is not None and remaining > 0.02:
+                presented = _service(
+                    "present",
+                    dict(
+                        library=m,
+                        hits=native,
+                        query=query,
+                        limit=limit,
+                        path=str(Path(path).absolute()),
+                        segments=segments,
+                        pieces=SEGMENT.findall(query),
+                    ),
+                    timeout=remaining,
                 )
-                # Index narrows candidates, then the original substring check
-                # preserves filename matching semantics. Old read-only packages
-                # continue through the deadline-bounded compatibility path.
-                if expression:
-                    predicates = (
-                        "d.id IN (SELECT rowid FROM document_names_fts WHERE document_names_fts MATCH ?) AND "
-                        + predicates
+                if (
+                    isinstance(presented, list)
+                    and len(presented) <= limit
+                    and all(
+                        isinstance(hit, dict) and "lowConfidence" in hit and "reference" in hit
+                        for hit in presented
                     )
-                    title_arguments.insert(0, expression)
-            title_sql = (
-                """SELECT d.id,substr(d.path,1,32768),substr(d.name,1,4096),substr(d.category,1,128),d.modified_ms,d.size,
-                (SELECT id FROM chunks WHERE document_id=d.id ORDER BY ordinal LIMIT 1),e.status,d.content_hash
-                FROM documents d LEFT JOIN extraction_state e ON e.document_id=d.id WHERE """
-                + predicates
-                + " LIMIT ?"
-            )
-            for doc_id, origin, name, category, modified, size, chunk_id, state, digest in (
-                [] if body_only else db.execute(title_sql, title_arguments + [limit])
-            ):
+                ):
+                    output.update(
+                        results=presented,
+                        library_id=m["library_id"],
+                        body_searched=native["body_searched"] if len(titles) < limit else False,
+                        truncated=native["capped"] or len(presented) >= limit,
+                        lowConfidence=bool(presented)
+                        and all(r["lowConfidence"] for r in presented),
+                        elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                    )
+                    return output
+            for (
+                doc_id,
+                origin,
+                name,
+                category,
+                modified,
+                size,
+                chunk_id,
+                state,
+                digest,
+                source,
+            ) in titles:
                 seen.add(doc_id)
                 identity = document_identity(m, origin, digest)
                 has_body = chunk_id is not None
@@ -1066,7 +1341,7 @@ def search_one(path, query, limit=20, budget_ms=1800, body_only=False):
                         library_version=identity["version"],
                         library_name=m["name"],
                         reference=reference(identity, doc_id, chunk_id),
-                        sourceAvailability=availability(db, doc_id),
+                        sourceAvailability=source,
                         source_db=str(Path(path).absolute()),
                         extractionStatus=state or "legacy",
                         matchedSegments=segments,
@@ -1076,94 +1351,69 @@ def search_one(path, query, limit=20, budget_ms=1800, body_only=False):
                         match_scope="filename",
                     )
                 )
-            hit_count = 0
+            bodies = ()
             if len(output["results"]) >= limit:
                 output["truncated"] = True
-                output["library_id"] = m["library_id"]
-                output["elapsed_ms"] = round((time.monotonic() - started) * 1000, 2)
-                return output
-            output["body_searched"] = True
-            passes = [(False, " AND ".join('"' + p + '"' for p in phrases), None)]
-            if len(phrases) > 1:
-                passes.append((True, " OR ".join('"' + p + '"' for p in phrases), None))
-            elif len(segments[0]) > 2 and re.fullmatch(r"[\u3400-\u9fff]+", segments[0]):
-                text = segments[0]
-                grams = list(dict.fromkeys(text[i : i + 2] for i in range(len(text) - 1)))[:40]
-                passes.append((True, " OR ".join('"' + " ".join(g) + '"' for g in grams), grams))
-            for relaxed, expression, grams in passes:
-                if relaxed and hit_count:
-                    break
-                for chunk_id, advertised_document, rank in db.execute(
-                    sql, (expression, candidate_cap)
-                ):
-                    hit_count += 1
-                    if time.monotonic() > deadline:
-                        output["timed_out"] = True
-                        break
-                    if advertised_document in seen:
-                        continue
-                    row = db.execute(
-                        """SELECT d.id,substr(d.path,1,32768),substr(d.name,1,4096),substr(d.category,1,128),d.modified_ms,d.size,
-                        c.ordinal,substr(c.locator,1,4096),substr(c.content,1,32768),e.status,d.content_hash
-                        FROM chunks c JOIN documents d ON d.id=c.document_id
-                        LEFT JOIN extraction_state e ON e.document_id=d.id WHERE c.id=?""",
-                        (chunk_id,),
-                    ).fetchone()
-                    if not row or row[0] != advertised_document:
-                        continue
-                    doc_id, origin, name, category, modified, size, ordinal, locator, content, state, digest = (
-                        row
-                    )
-                    identity = document_identity(m, origin, digest)
-                    haystack = re.sub(r"\s+", "", name + " " + content).casefold()
-                    coverage_terms = grams or segments
-                    matched = [
-                        s for s in coverage_terms if re.sub(r"\s+", "", s).casefold() in haystack
-                    ]
-                    if grams and len(matched) < max(2, (len(grams) + 1) // 2):
-                        continue
-                    seen.add(doc_id)
-                    low = not matched
-                    output["results"].append(
-                        dict(
-                            path=origin,
-                            originalPath=origin,
-                            name=name,
-                            category=category,
-                            modifiedMs=modified,
-                            size=size,
-                            locator=locator,
-                            snippet=_snippet(content, " ".join(matched) if grams else query),
-                            document_id=doc_id,
-                            chunk_id=chunk_id,
-                            ordinal=ordinal,
-                            library_id=m["library_id"],
-                            library_version=identity["version"],
-                            library_name=m["name"],
-                            reference=reference(identity, doc_id, chunk_id),
-                            sourceAvailability=availability(db, doc_id),
-                            source_db=str(Path(path).absolute()),
-                            extractionStatus=state or "legacy",
-                            matchedSegments=matched,
-                            lowConfidence=low,
-                            score=min(
-                                90 if relaxed else 99,
-                                40
-                                + int(50 * len(matched) / max(1, len(coverage_terms)))
-                                + (5 if query in name else 0),
-                            )
-                            if not low
-                            else 30,
-                            relaxed=relaxed,
-                            match_scope="body",
+            elif native is not None:
+                output["body_searched"] = native["body_searched"]
+                bodies = (
+                    (r[:11], r[11], r[12], native["relaxed"], native["grams"])
+                    for r in native["bodies"]
+                )
+            else:
+                output["body_searched"] = True
+                bodies = _body_rows(db, segments, phrases, seen, deadline, output)
+            for row, chunk_id, source, relaxed, grams in bodies:
+                doc_id, origin, name, category, modified, size, ordinal, locator, content, state, digest = (
+                    row
+                )
+                identity = document_identity(m, origin, digest)
+                haystack = re.sub(r"\s+", "", name + " " + content).casefold()
+                coverage_terms = grams or segments
+                matched = [
+                    s for s in coverage_terms if re.sub(r"\s+", "", s).casefold() in haystack
+                ]
+                if grams and len(matched) < max(2, (len(grams) + 1) // 2):
+                    continue
+                seen.add(doc_id)
+                low = not matched
+                output["results"].append(
+                    dict(
+                        path=origin,
+                        originalPath=origin,
+                        name=name,
+                        category=category,
+                        modifiedMs=modified,
+                        size=size,
+                        locator=locator,
+                        snippet=_snippet(content, " ".join(matched) if grams else query),
+                        document_id=doc_id,
+                        chunk_id=chunk_id,
+                        ordinal=ordinal,
+                        library_id=m["library_id"],
+                        library_version=identity["version"],
+                        library_name=m["name"],
+                        reference=reference(identity, doc_id, chunk_id),
+                        sourceAvailability=source,
+                        source_db=str(Path(path).absolute()),
+                        extractionStatus=state or "legacy",
+                        matchedSegments=matched,
+                        lowConfidence=low,
+                        score=min(
+                            90 if relaxed else 99,
+                            40
+                            + int(50 * len(matched) / max(1, len(coverage_terms)))
+                            + (5 if query in name else 0),
                         )
+                        if not low
+                        else 30,
+                        relaxed=relaxed,
+                        match_scope="body",
                     )
-                    if len(output["results"]) >= limit:
-                        output["truncated"] = True
-                        break
-                if output["timed_out"] or output["truncated"]:
+                )
+                if len(output["results"]) >= limit:
+                    output["truncated"] = True
                     break
-            output["truncated"] = output["truncated"] or hit_count >= candidate_cap
             output["lowConfidence"] = bool(output["results"]) and all(
                 r["lowConfidence"] for r in output["results"]
             )
@@ -1171,8 +1421,6 @@ def search_one(path, query, limit=20, budget_ms=1800, body_only=False):
             if "interrupted" not in str(exc):
                 raise
             output["timed_out"] = True
-        finally:
-            db.set_progress_handler(None, 0)
         output["library_id"] = m["library_id"]
     output["elapsed_ms"] = round((time.monotonic() - started) * 1000, 2)
     return output
@@ -1729,7 +1977,7 @@ def search_libraries(
             )
         )
         for rank, row in enumerate(answer["results"], 1):
-            row["_fusion"] = 1 / (60 + rank)
+            row["_fusion"] = rank
             results.append(row)
     if not selected:
         coverage.append(
@@ -1739,7 +1987,20 @@ def search_libraries(
                 error="No knowledge library is available",
             )
         )
-    results.sort(key=lambda r: (r["lowConfidence"], -r["score"], -r["_fusion"]))
+    remaining = budget_ms / 1000 - (time.monotonic() - started)
+    order = (
+        _service(
+            "fusion",
+            [[r["lowConfidence"], r["score"], r["_fusion"]] for r in results],
+            timeout=remaining,
+        )
+        if results and remaining > 0.02
+        else None
+    )
+    if isinstance(order, list) and sorted(order) == list(range(len(results))):
+        results = [results[i] for i in order]
+    else:
+        results.sort(key=lambda r: (r["lowConfidence"], -r["score"], r["_fusion"]))
     for row in results:
         row.pop("_fusion")
     return dict(
@@ -1770,6 +2031,8 @@ def main(argv=None):
     statistics.add_argument(
         "--fast", action="store_true", help="do not scan legacy OCR diagnostics"
     )
+    statistics.add_argument("--ocr-min-bytes", type=int, default=0)
+    statistics.add_argument("--ocr-mode", default="")
     p = commands.add_parser("enable")
     p.add_argument("--library-id", required=True)
     p.add_argument("--version", required=True)
@@ -1868,7 +2131,7 @@ def main(argv=None):
                 args.max_gib,
             )
         elif args.command == "stats":
-            result = stats(db, args.details, args.fast)
+            result = stats(db, args.details, args.fast, args.ocr_min_bytes, args.ocr_mode)
         elif args.command == "failures":
             result = failure_list(db, args.ignored, args.offset, args.limit, args.category)
         elif args.command == "failure-policy":

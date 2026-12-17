@@ -1,0 +1,9 @@
+[Unit]
+Description=Fallback panel when kylin-liquid-dock repeatedly fails
+Conflicts=kylin-liquid-dock.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'd="${DISPLAY:-:0}"; a="${XAUTHORITY:-$HOME/.Xauthority}"; liquid="$HOME/.local/bin/ukui-panel-liquid"; if [ -x "$liquid" ]; then DISPLAY="$d" XAUTHORITY="$a" nohup "$liquid" --retry-liquid >/dev/null 2>&1 & elif [ -x /usr/bin/ukui-panel ]; then DISPLAY="$d" XAUTHORITY="$a" nohup /usr/bin/ukui-panel >/dev/null 2>&1 & fi'
+ExecStartPost=/bin/sh -c 'command -v notify-send >/dev/null && DISPLAY="${DISPLAY:-:0}" XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" notify-send -u critical "Kylin-LQUI 任务栏自愈" "独立 Dock 连续异常退出，已自动恢复液态或原生任务栏。" || true'

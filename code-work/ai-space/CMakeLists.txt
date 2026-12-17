@@ -32,6 +32,50 @@ add_custom_target(ai-space-runtime ALL
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${APP}/skills ${CMAKE_BINARY_DIR}/share/ai-space/skills
     COMMAND ${CMAKE_COMMAND} -E copy ${APP}/scripts/knowledge_library.py
         ${CMAKE_BINARY_DIR}/share/ai-space/skills/ai-space-index-query/scripts/knowledge_library.py)
+option(AI_SPACE_RUST "Build the optional bounded native indexing worker" OFF)
+if(AI_SPACE_RUST)
+    find_program(AI_CARGO cargo REQUIRED)
+    # Some UKUI images provide the SQLite runtime without an unversioned
+    # linker name. Use the system library shared with Python's FTS5 backend.
+    find_library(AI_SQLITE_LIBRARY NAMES sqlite3 libsqlite3.so.0 REQUIRED)
+    set(AI_SQLITE_LINK_DIR "${CMAKE_BINARY_DIR}/rust/sqlite-link")
+    file(MAKE_DIRECTORY "${AI_SQLITE_LINK_DIR}")
+    file(CREATE_LINK "${AI_SQLITE_LIBRARY}" "${AI_SQLITE_LINK_DIR}/libsqlite3.so" SYMBOLIC)
+    set(WORKER_BIN "${CMAKE_BINARY_DIR}/libexec/ai-space/ai-space-worker")
+    add_custom_command(OUTPUT "${WORKER_BIN}"
+        COMMAND ${CMAKE_COMMAND} -E env --unset=MAKEFLAGS --unset=MFLAGS "SQLITE3_LIB_DIR=${AI_SQLITE_LINK_DIR}" ${AI_CARGO} build --release --locked --manifest-path ${CMAKE_SOURCE_DIR}/native/Cargo.toml
+                --target-dir ${CMAKE_BINARY_DIR}/rust
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/libexec/ai-space
+        COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_BINARY_DIR}/rust/release/ai-space-worker ${WORKER_BIN}
+        DEPENDS native/Cargo.toml native/Cargo.lock native/src/main.rs native/src/office.rs
+                native/src/legacy.rs native/src/cache.rs native/src/process.rs native/src/services.rs
+                native/src/extract.rs native/src/scheduler.rs native/src/search.rs native/src/text.rs VERBATIM)
+    # Compile separately. SQLite extensions use the host API table, whereas
+    # the read-only worker links to the system library directly.
+    set(WRITER_LIB "${CMAKE_BINARY_DIR}/libexec/ai-space/libai_space_writer.so")
+    add_custom_command(OUTPUT "${WRITER_LIB}"
+        COMMAND ${CMAKE_COMMAND} -E env --unset=MAKEFLAGS --unset=MFLAGS ${AI_CARGO} build --release --locked
+                --manifest-path ${CMAKE_SOURCE_DIR}/native/writer/Cargo.toml --target-dir ${CMAKE_BINARY_DIR}/rust-writer
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/libexec/ai-space
+        COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_BINARY_DIR}/rust-writer/release/libai_space_writer.so ${WRITER_LIB}
+        DEPENDS native/writer/Cargo.toml native/writer/Cargo.lock native/writer/src/lib.rs native/src/text.rs VERBATIM)
+    add_custom_target(ai-space-native DEPENDS ${WORKER_BIN} ${WRITER_LIB})
+    install(FILES ${WRITER_LIB} DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/ai-space)
+    add_dependencies(ai-space-runtime ai-space-native)
+    install(PROGRAMS ${WORKER_BIN} DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/ai-space)
+    if(BUILD_TESTING)
+        add_test(NAME ai-space-rust-parity COMMAND ${Python3_EXECUTABLE} ${APP}/tests/native_test.py ${CMAKE_BINARY_DIR}/libexec/ai-space)
+        add_test(NAME ai-space-rust-search COMMAND ${Python3_EXECUTABLE} ${APP}/tests/native_search_test.py ${CMAKE_BINARY_DIR}/libexec/ai-space)
+        add_test(NAME ai-space-rust-writer COMMAND ${Python3_EXECUTABLE} ${APP}/tests/native_writer_test.py ${CMAKE_BINARY_DIR}/libexec/ai-space)
+        add_test(NAME ai-space-rust-scheduler COMMAND ${Python3_EXECUTABLE} ${APP}/tests/native_scheduler_test.py ${CMAKE_BINARY_DIR}/libexec/ai-space)
+        add_test(NAME ai-space-rust-documents COMMAND ${Python3_EXECUTABLE} ${APP}/tests/native_documents_test.py ${CMAKE_BINARY_DIR}/libexec/ai-space)
+        set_tests_properties(ai-space-rust-documents PROPERTIES TIMEOUT 120)
+        set_tests_properties(ai-space-rust-writer ai-space-rust-scheduler PROPERTIES TIMEOUT 120)
+    endif()
+else()
+    file(REMOVE "${CMAKE_BINARY_DIR}/libexec/ai-space/ai-space-worker"
+                "${CMAKE_BINARY_DIR}/libexec/ai-space/libai_space_writer.so")
+endif()
 add_library(ai-space-core STATIC
     ${APP}/src/Migration.cpp ${APP}/src/SmartSpaceWidget.cpp
     ${APP}/src/IndexSnapshotLoader.cpp ${APP}/src/PreviewPane.cpp
@@ -53,9 +97,9 @@ add_executable(ai-space ${APP}/src/main.cpp ${APP}/src/AiSpaceController.cpp ${A
 target_link_libraries(ai-space PRIVATE ai-space-core)
 add_dependencies(ai-space ai-space-runtime)
 install(TARGETS ai-space RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(PROGRAMS ${APP}/scripts/smart_space_indexer.py ${APP}/scripts/smart_space_knowledge.py
+install(PROGRAMS ${APP}/scripts/job_scheduler.py ${APP}/scripts/knowledge_writer.py ${APP}/scripts/native_worker.py ${APP}/scripts/smart_space_indexer.py ${APP}/scripts/smart_space_knowledge.py
     ${APP}/scripts/smart_space_extract.py ${APP}/scripts/legacy_ppt.py ${APP}/scripts/knowledge_library.py
-    ${APP}/scripts/knowledge_jobs.py ${APP}/scripts/knowledge_maintenance.py ${APP}/scripts/job_recovery.py ${APP}/scripts/ocr_budget.py ${APP}/scripts/provider_policy.py ${APP}/scripts/text_safety.py ${APP}/scripts/xml_safety.py ${APP}/scripts/ocr_environment.py ${APP}/scripts/gvariant_json.py ${APP}/scripts/failure_store.py ${APP}/scripts/ocr_cache.py ${APP}/scripts/rtf_text.py ${APP}/scripts/snapshot_io.py ${APP}/scripts/local_path_policy.py DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/ai-space)
+    ${APP}/scripts/knowledge_jobs.py ${APP}/scripts/knowledge_maintenance.py ${APP}/scripts/job_recovery.py ${APP}/scripts/ocr_budget.py ${APP}/scripts/provider_policy.py ${APP}/scripts/text_safety.py ${APP}/scripts/xml_safety.py ${APP}/scripts/ocr_environment.py ${APP}/scripts/gvariant_json.py ${APP}/scripts/failure_store.py ${APP}/scripts/ocr_cache.py ${APP}/scripts/rtf_text.py ${APP}/scripts/snapshot_io.py ${APP}/scripts/local_path_policy.py ${APP}/scripts/cloud_ocr_alibaba.py DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/ai-space)
 install(DIRECTORY ${APP}/scripts/_vendor/ DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/ai-space/_vendor
     PATTERN "__pycache__" EXCLUDE PATTERN "*.pyc" EXCLUDE)
 install(FILES ${APP}/packaging/ai-space.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
@@ -181,11 +225,20 @@ set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
 set(CPACK_DEBIAN_PACKAGE_MAINTAINER "AI Space contributors")
 set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt5core5a (>= 5.12), libqt5gui5 (>= 5.12), libqt5widgets5 (>= 5.12), libqt5dbus5 (>= 5.12), libqt5network5 (>= 5.12), libx11-6, zlib1g, python3 (>= 3.8), util-linux")
+if(AI_SPACE_RUST)
+    string(APPEND CPACK_DEBIAN_PACKAGE_DEPENDS ", libsqlite3-0")
+endif()
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "poppler-utils, tesseract-ocr, tesseract-ocr-chi-sim")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 include(CPack)
 
-set(LQUI_SETTINGS_SOURCE "${CMAKE_SOURCE_DIR}/../ukui-liquid-desktop/shared/settings" CACHE PATH "Canonical settings bridge source")
+# A standalone clone has no neighbouring desktop checkout. Keep explicit
+# overrides strict: an invalid SDK path must not silently select another bridge.
+set(_settings_default "${CMAKE_CURRENT_SOURCE_DIR}/../ukui-liquid-desktop/shared/settings")
+if(NOT EXISTS "${_settings_default}/CMakeLists.txt")
+    set(_settings_default "${CMAKE_CURRENT_SOURCE_DIR}/vendor/lqui-settings")
+endif()
+set(LQUI_SETTINGS_SOURCE "${_settings_default}" CACHE PATH "Settings bridge source")
 add_subdirectory("${LQUI_SETTINGS_SOURCE}" lqui-settings)
 target_link_libraries(ai-space-core PUBLIC lqui-settings-bridge)
 
@@ -199,5 +252,9 @@ if(BUILD_TESTING)
     add_executable(ai-space-skill-export-test ${APP}/tests/skill_export_test.cpp)
     target_link_libraries(ai-space-skill-export-test PRIVATE ai-space-core)
     add_test(NAME ai-space-skill-export COMMAND ai-space-skill-export-test)
+    add_executable(ai-space-path-boundary-test ${APP}/tests/path_boundary_test.cpp)
+    target_link_libraries(ai-space-path-boundary-test PRIVATE ai-space-core)
+    add_test(NAME ai-space-path-boundary COMMAND ai-space-path-boundary-test)
+    add_test(NAME ai-space-cloud-ocr-alibaba COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${APP}/tests -p test_cloud_ocr_alibaba.py -v)
     add_test(NAME ai-space-review-20261101 COMMAND ${Python3_EXECUTABLE} ${APP}/tests/test_review_20261101.py)
 endif()

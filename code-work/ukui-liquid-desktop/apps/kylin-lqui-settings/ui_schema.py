@@ -325,6 +325,7 @@ def pinned_page_row(row, section_title=''):
     that list and must stay next to it, even if one button says 保存/恢复.
     清空 (clear data) is destructive and never joins the page command bar."""
     fields=row['fields']
+    if len(fields)==1 and fields[0].get('kind')=='tabs':return True
     if row.get('entity') or row.get('attachments'):return False
     if row['actions'] and all(f['kind']=='action' for f in fields):
         if section_title:return False

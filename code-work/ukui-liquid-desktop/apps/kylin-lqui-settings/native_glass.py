@@ -24,11 +24,21 @@ class NativeGlass:
         if adaptive_smoke and hasattr(self.library,'lqui_glass_set_adaptive_smoke'):
             setter=self.library.lqui_glass_set_adaptive_smoke;setter.argtypes=[ctypes.c_void_p,ctypes.c_int];setter.restype=None
             setter(self.handle,1);self.adaptive_smoke=True
-    def render(self,rect,dpr,radius):
+    def render(self,rect,dpr,radius,*,fence_preset=None):
         key=(rect.x(),rect.y(),rect.width(),rect.height(),dpr,radius)
+        render=self.library.lqui_glass_render
+        args=()
+        if fence_preset is not None:
+            if fence_preset not in range(4) or not hasattr(self.library,'lqui_glass_render_fence'):
+                return QtGui.QImage()
+            args=(fence_preset,)
+            key+=args
+            render=self.library.lqui_glass_render_fence
+            render.argtypes=self.library.lqui_glass_render.argtypes+[ctypes.c_int]
+            render.restype=ctypes.c_int
         if key not in self.cache:
             output=QtGui.QImage(max(1,int(rect.width()*dpr+.5)),max(1,int(rect.height()*dpr+.5)),QtGui.QImage.Format_ARGB32_Premultiplied);output.fill(QtCore.Qt.transparent)
-            ok=self.library.lqui_glass_render(self.handle,rect.x(),rect.y(),rect.width(),rect.height(),dpr,radius,int(output.bits()),output.width(),output.height(),output.bytesPerLine())
+            ok=render(self.handle,rect.x(),rect.y(),rect.width(),rect.height(),dpr,radius,int(output.bits()),output.width(),output.height(),output.bytesPerLine(),*args)
             if not ok:return QtGui.QImage()
             output.setDevicePixelRatio(dpr)
             if len(self.cache)>=32:self.cache.clear()

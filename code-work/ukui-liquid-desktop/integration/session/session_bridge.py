@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Bounded Fences desktop takeover with native-desktop recovery; no login changes."""
+"""Fences session checks, guarded desktop hand-off, trial and native recovery."""
 import argparse
 import ctypes
 import fcntl
@@ -16,6 +16,7 @@ import time
 from gi.repository import Gio, GLib
 
 NATIVE = "/usr/bin/peony-qt-desktop"
+NATIVE_UNIT = "ukui-fences-native.service"
 DISPLAY = os.environ.get("DISPLAY", "")
 KEY = hashlib.sha256(DISPLAY.encode()).hexdigest()[:12]
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", str(Path.home()/".local/state"))) / "ukui-liquid-desktop"
@@ -56,6 +57,10 @@ def native_desktops():
 
 def native_surfaces():
     pids = {item["pid"] for item in native_desktops()}
+    return client_surfaces(pids)
+
+
+def client_surfaces(pids):
     if not pids:
         return []
     x = ctypes.CDLL("libX11.so.6")
@@ -68,6 +73,13 @@ def native_surfaces():
     root = bind("XDefaultRootWindow", [P], W)
     atom = bind("XInternAtom", [P, ctypes.c_char_p, I], W)
     get = bind("XGetWindowProperty", [P,W,W,ctypes.c_long,ctypes.c_long,I,W,ctypes.POINTER(W),ctypes.POINTER(I),ctypes.POINTER(W),ctypes.POINTER(W),ctypes.POINTER(P)], I)
+    # XGetWindowAttributes writes the complete native ABI structure.
+    class Attributes(ctypes.Structure):
+        _fields_ = [("geometry", I*6), ("visual", P), ("root", W), ("windowClass", I),
+                    ("gravityAndBacking", I*3), ("planes", W), ("pixel", W),
+                    ("saveUnder", I), ("colormap", W), ("installed", I), ("mapState", I),
+                    ("masks", ctypes.c_long*3), ("overrideRedirect", I), ("screen", P)]
+    attributes = bind("XGetWindowAttributes", [P,W,ctypes.POINTER(Attributes)], I)
     free = bind("XFree", [P], I)
     handler_type = ctypes.CFUNCTYPE(I,P,P)
     ignore = handler_type(lambda *_: 0)
@@ -86,11 +98,16 @@ def native_surfaces():
         return result
     try:
         desktop_type=atom(display,b"_NET_WM_WINDOW_TYPE_DESKTOP",0)
+        dock_type=atom(display,b"_NET_WM_WINDOW_TYPE_DOCK",0)
         result=[]
         for window in values(root(display),b"_NET_CLIENT_LIST"):
             pid=values(window,b"_NET_WM_PID")
             if pid and pid[0] in pids:
-                result.append({"pid":pid[0],"window":window,"desktop":desktop_type in values(window,b"_NET_WM_WINDOW_TYPE")})
+                attrs = Attributes()
+                viewable = bool(attributes(display, window, ctypes.byref(attrs)) and attrs.mapState == 2)
+                types = values(window,b"_NET_WM_WINDOW_TYPE")
+                result.append({"pid":pid[0], "window":window, "viewable":viewable,
+                               "desktop":desktop_type in types, "dock":dock_type in types})
         return result
     finally:
         close_display(display)
@@ -98,12 +115,42 @@ def native_surfaces():
 
 
 def native_surface_ready():
-    return any(surface["desktop"] for surface in native_surfaces())
+    return any(surface["desktop"] and surface["viewable"] for surface in native_surfaces())
+
+
+def user_unit_active(name):
+    try:
+        result = subprocess.run(
+            ["systemctl", "--user", "is-active", name],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2)
+        return result.returncode == 0 and result.stdout.decode().strip() == "active"
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def managed_native_pid():
+    try:
+        result = subprocess.run(["systemctl", "--user", "show", "--value", "-p", "MainPID", NATIVE_UNIT],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2, text=True)
+        return int(result.stdout) if result.returncode == 0 else 0
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return 0
+
+
+def restore_systemd_native():
+    # Never remove the working desktop before its replacement is mapped.
+    session = Session()
+    subprocess.run(["systemctl", "--user", "stop", "ukui-fences-takeover.service"], check=True, timeout=5)
+    session.restore_native(managed=True)
+    subprocess.run(["systemctl", "--user", "start", "ukui-fences-fallback.service"],
+                   check=True, timeout=25)
+    if not native_surface_ready() or user_unit_active("ukui-fences.service"):
+        raise RuntimeError("回退未完成，请检查原生桌面窗口和 Fences 状态")
 
 
 def require_desktop_only():
     surfaces=native_surfaces()
-    if not any(surface["desktop"] for surface in surfaces):
+    if not any(surface["desktop"] and surface["viewable"] for surface in surfaces):
         raise RuntimeError("原生桌面尚未就绪，未开始试运行")
     if any(not surface["desktop"] for surface in surfaces):
         raise RuntimeError("原生桌面进程还承载文件管理器或对话窗口，请先关闭这些窗口再试运行；没有结束任何进程")
@@ -170,33 +217,102 @@ class Session:
             raise RuntimeError("请先显示 Fences 桌面")
         return owner, identity
 
+    def visible_fences(self):
+        owner, identity = self.fences()
+        windows = [w for w in client_surfaces({identity["pid"]}) if w["desktop"] and w["viewable"]]
+        if not windows:
+            raise RuntimeError("Fences 尚未映射 X11 桌面窗口")
+        return owner, identity, windows
+
     def module(self, method):
-        if not self.owner("org.gnome.SessionManager"):
+        manager = self.owner("org.gnome.SessionManager")
+        if not manager:
             return False
-        self.call("org.gnome.SessionManager", "/org/gnome/SessionManager", "org.gnome.SessionManager", method, "(s)", ("peony-desktop.desktop",))
+        pid = self.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                        "GetConnectionUnixProcessID", "(s)", (manager,))[0]
+        if not process_identity(pid):
+            raise RuntimeError("会话管理器与当前用户或显示器不匹配")
+        self.call(manager, "/org/gnome/SessionManager", "org.gnome.SessionManager", method,
+                  "(s)", ("peony-desktop.desktop",))
         return True
 
-    def restore_native(self):
+    def restore_native(self, managed=False):
         if native_surface_ready():
             return
-        requested = False
-        try:
-            requested = self.module("startModule")
-        except GLib.Error:
-            pass
-        if requested:
-            deadline = time.monotonic()+6
-            while time.monotonic() < deadline and not native_desktops():
-                time.sleep(.2)
-        if not native_desktops():
-            subprocess.Popen([NATIVE, "-w", "-d"], stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        if managed:
+            # UKUI startModule is a no-reply request and may silently do
+            # nothing after stopModule. A separate cgroup survives Fences exit.
+            if not native_desktops():
+                subprocess.run(["systemctl", "--user", "--no-block", "start", NATIVE_UNIT],
+                               check=True, timeout=4)
+        else:
+            # A bounded trial may run without a systemd user manager.
+            try:
+                requested = self.module("startModule")
+            except GLib.Error:
+                requested = False
+            if requested:
+                deadline = time.monotonic()+6
+                while time.monotonic() < deadline and not native_desktops():
+                    time.sleep(.2)
+            if not native_desktops():
+                subprocess.Popen([NATIVE, "-w", "-d"], stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         deadline = time.monotonic()+8
         while time.monotonic() < deadline:
             if native_surface_ready():
                 return
             time.sleep(.2)
         raise RuntimeError("原生桌面尚未恢复；Fences 未被关闭，可再次点击恢复")
+
+
+def reconcile(session, timeout=32):
+    """Resolve login ordering in either direction. Never signal a Peony PID here."""
+    start = time.monotonic()
+    deadline = start + timeout
+    stable_since = None
+    stopped = False
+    retry_at = start
+    problem = "等待桌面就绪"
+    while time.monotonic() < deadline:
+        try:
+            if not user_unit_active("ukui-fences.service") or guard_running(read_state()):
+                raise RuntimeError("Fences 服务未就绪或正在试运行，保留原生桌面")
+            owner, identity, windows = session.visible_fences()
+            native = native_desktops()
+            now = time.monotonic()
+            if native:
+                stable_since = None
+                problem = "原生桌面仍在运行"
+                if now >= retry_at:
+                    require_desktop_only()
+                    # Recheck identity and visibility immediately before hand-off.
+                    if session.visible_fences()[:2] != (owner, identity) or native_desktops() != native:
+                        raise RuntimeError("桌面所有者变更，重试")
+                    if len(native) == 1 and managed_native_pid() == native[0]["pid"]:
+                        # Only stop our own unit, never a desktop by process name.
+                        require_desktop_only()
+                        if process_identity(native[0]["pid"]) != native[0]:
+                            raise RuntimeError("原生桌面身份变更，重试")
+                        subprocess.run(["systemctl", "--user", "--no-block", "stop", NATIVE_UNIT],
+                                       check=True, timeout=3)
+                    elif not session.module("stopModule"):
+                        raise RuntimeError("会话管理器尚未就绪")
+                    stopped = True
+                    retry_at = now + 3
+            else:
+                if stable_since is None:
+                    stable_since = now
+                # A systemd target can precede UKUI's required components. Do not
+                # interpret an empty early process list as a successful hand-off.
+                if now - stable_since >= (2 if stopped else 15):
+                    return {"display":DISPLAY, "fencesPid":identity["pid"],
+                            "windows":len(windows), "nativeRunning":False, "stopRequested":stopped}
+        except (RuntimeError, GLib.Error, OSError, subprocess.SubprocessError) as error:
+            stable_since = None
+            problem = str(error)
+        time.sleep(.4)
+    raise RuntimeError("未确认单桌面：" + problem)
 
 
 class Trial:
@@ -309,23 +425,55 @@ def main():
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--status", action="store_true")
     action.add_argument("--restore", action="store_true")
+    action.add_argument("--reconcile", action="store_true")
+    action.add_argument("--ensure-native", action="store_true")
+    action.add_argument("--prepare-native", action="store_true")
     action.add_argument("--trial", type=int, metavar="SECONDS")
     args = parser.parse_args()
     if not DISPLAY:
         raise RuntimeError("需要当前 X11 显示会话")
+    if args.prepare_native:
+        # A child launched inside Fences' cgroup would die on Fences exit.
+        # Ask the separate native unit to own the replacement instead.
+        subprocess.run(["systemctl", "--user", "stop", "ukui-fences-takeover.service"],
+                       timeout=4, check=True)
+        Session().restore_native(managed=True)
+        return
+    if args.ensure_native:
+        Session().restore_native(managed=True)
+        return
+    if args.reconcile:
+        with LOCK.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            print(json.dumps(reconcile(Session())))
+        return
     if args.status:
         state = read_state()
         schema = Gio.SettingsSchemaSource.get_default().lookup("org.ukui.session.required-components", True)
         state["loginDesktopProvider"] = Gio.Settings.new_full(schema, None, None).get_string("filemanager") if schema else None
-        state["persistentTakeoverSupported"] = False
+        state["persistentTakeoverSupported"] = True
+        state["fencesServiceActive"] = user_unit_active("ukui-fences.service")
         state["active"] = bool(state.get("active") and guard_running(state))
         state["nativeRunning"] = bool(native_desktops())
+        state["nativeVisible"] = native_surface_ready()
+        try:
+            _, identity, windows = Session().visible_fences()
+            state["liveFencesPid"] = identity["pid"]
+            state["visibleFencesWindows"] = len(windows)
+        except (GLib.Error, RuntimeError):
+            state["visibleFencesWindows"] = 0
+        state["exclusiveDesktop"] = bool(state["fencesServiceActive"] and state["visibleFencesWindows"] and not state["nativeRunning"])
         state["remainingSeconds"] = max(0, int(state.get("deadline", 0)-time.time())) if state["active"] else 0
         print(json.dumps(state, ensure_ascii=False))
         return
     if args.restore:
         state = read_state()
-        if guard_running(state):
+        if user_unit_active("ukui-fences.service") and not guard_running(state):
+            restore_systemd_native()
+            state.update(display=DISPLAY, active=False, phase="restored",
+                         reason="systemd-rollback", persistentTakeoverSupported=True)
+            write_state(state)
+        elif guard_running(state):
             os.kill(state["guardPid"], signal.SIGUSR1)
         else:
             Session().restore_native()

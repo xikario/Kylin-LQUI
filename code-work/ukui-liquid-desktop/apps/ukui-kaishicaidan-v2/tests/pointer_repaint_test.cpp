@@ -390,7 +390,7 @@ public:
         auto &config=StartMenuConfig::instance();
         config.setPanelOpacity(92);
         const QString configPath=QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)+"/ukui-kaishicaidan-v2/settings.conf";
-        auto readConfig=[&]{QFile file(configPath);file.open(QIODevice::ReadOnly);return file.readAll();};
+        auto readConfig=[&]{QFile file(configPath);return file.open(QIODevice::ReadOnly)?file.readAll():QByteArray();};
         const auto beforeSettings=readConfig();
         {
             SettingsDialog settings(&menu);settings.show();settle(260);

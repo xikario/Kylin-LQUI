@@ -3,6 +3,7 @@
 #include "MprisPlayer.h"
 #include "DesktopIcon.h"
 #include <QSlider>
+#include <QBuffer>
 #include <QPushButton>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -43,7 +44,7 @@ static int runMusicTest(const QString &root){
             && player->length()==180000000 && seek->isEnabled();});
         check(player->connected() && player->title()=="测试歌曲" && player->artist()=="测试歌手","late player startup populates track metadata through real D-Bus");
         check(!player->cover().isNull() && player->length()==180000000 && seek->isEnabled(),"cover duration and seek capabilities load");
-        settle(120);const int builds=card->materialBuilds();
+        settle(120);
         play->click();settle(180);check(player->playing() && fixture.playCount==1 && player->progressActive(),"play control starts real MPRIS playback and visible progress timer");
         check(card->notesAnimating(),"MPRIS playing starts floating notes");
         canvas.setReduceMotion(true);
@@ -63,6 +64,8 @@ static int runMusicTest(const QString &root){
             QDir().mkpath(preview);
             for(int i=0;i<36;++i){card->grab().save(preview+QString("/frame-%1.png").arg(i,3,10,QChar('0')));settle(100);}
         }
+        // Measure playback alone, not the deliberate pair of theme changes above.
+        const int builds=card->materialBuilds();
         const auto before=player->position();settle(1100);
         check(player->position()>before+900000 && card->materialBuilds()==builds,"playing progress advances without rebuilding the glass material");
         play->click();settle(150);const auto paused=player->position();settle(120);
@@ -80,7 +83,11 @@ static int runMusicTest(const QString &root){
         seek->setSliderDown(false);settle(100);
         check(fixture.seekCount==seekCount,"changing track while dragging does not seek the new song unexpectedly");
         QTcpServer server;check(server.listen(QHostAddress::LocalHost),"isolated cover HTTP fixture starts");
-        int downloads=0;QFile coverFile(root+"/cover.png");coverFile.open(QIODevice::ReadOnly);const QByteArray image=coverFile.readAll();
+        int downloads=0;
+        const QColor remoteColor("#3072ac");
+        QBuffer encoded;encoded.open(QIODevice::WriteOnly);
+        cover.fill(remoteColor);cover.save(&encoded,"PNG");
+        const QByteArray image=encoded.data();
         bool holdCover=false;
         QList<QPointer<QTcpSocket>> heldCovers;
         const auto sendCover=[&image](QTcpSocket *socket){
@@ -93,8 +100,10 @@ static int runMusicTest(const QString &root){
                 if(holdCover)heldCovers.append(socket);else sendCover(socket);
             });QObject::connect(socket,&QTcpSocket::disconnected,socket,&QObject::deleteLater);
         });
-        fixture.art=QString("http://127.0.0.1:%1/cover.png").arg(server.serverPort());fixture.notify({{"Metadata",fixture.metadata()}});settle(200);
-        check(downloads==1 && !player->cover().isNull(),"remote artwork loads asynchronously");
+        fixture.art=QString("http://127.0.0.1:%1/cover.png").arg(server.serverPort());fixture.notify({{"Metadata",fixture.metadata()}});
+        check(waitMusic([&]{return downloads==1 && !player->cover().isNull()
+                  && player->cover().pixelColor(0,0).rgb()==remoteColor.rgb();}),
+              "remote artwork loads asynchronously and replaces the local artwork");
         const int revision=player->metadataRevision();
         fixture.pos=45000000;fixture.notify({{"Position",fixture.pos}});settle(60);
         const int reads=fixture.positionReads;

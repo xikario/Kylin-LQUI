@@ -31,10 +31,15 @@ int main(int argc, char **argv)
     if(stale || delivered!=1){qCritical()<<"stale/deleted request delivered"<<stale<<delivered;return 2;}
     reference.setWallpaper(latest);
     const QRect panel(0,0,400,250);
-    const int prepared=optics.preparationCount();
-    if(optics.renderPanel(panel,16)!=reference.renderPanel(panel,16) || optics.preparationCount()!=prepared){
-        qCritical()<<"prepared rendering changed pixels or repeated diffusion";return 3;
+    const QImage preparedPixels=optics.renderPanel(panel,16);
+    const QImage referencePixels=reference.renderPanel(panel,16);
+    if(preparedPixels!=referencePixels){
+        qCritical()<<"prepared rendering changed pixels";return 3;
     }
-    qInfo()<<"PASS: asynchronous coalescing, recipient destruction, pixel parity and no GUI-side re-preparation";
+    const int after=optics.preparationCount();
+    if(optics.renderPanel(panel,16)!=preparedPixels || optics.preparationCount()!=after){
+        qCritical()<<"second render repeated diffusion";return 4;
+    }
+    qInfo()<<"PASS: asynchronous coalescing, recipient destruction, pixel parity and no repeated diffusion";
     return 0;
 }

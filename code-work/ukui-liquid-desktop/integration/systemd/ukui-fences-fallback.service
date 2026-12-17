@@ -1,0 +1,10 @@
+[Unit]
+Description=Fallback to Native Peony Desktop when ukui-fences repeatedly fails
+Conflicts=ukui-fences.service ukui-fences-takeover.service
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 %h/.local/libexec/ukui-liquid-desktop/session_bridge.py --ensure-native
+TimeoutStartSec=22

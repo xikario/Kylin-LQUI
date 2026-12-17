@@ -88,7 +88,11 @@ void AiSpaceController::initialize(bool visible, bool settings)
         m_pending.append(
             [](SmartSpaceWidget *w) { QTimer::singleShot(0, w, &SmartSpaceWidget::showSettings); });
     BackgroundTask::run(
-        this, [] { return qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE") ? MigrationResult{} : migrateLegacyData(false); },
+        this,
+        [] {
+            return qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE") ? MigrationResult{}
+                                                                      : migrateLegacyData(false);
+        },
         [this](const MigrationResult &result) {
             auto *widget = new SmartSpaceWidget;
             m_widget = widget;
@@ -131,7 +135,7 @@ void AiSpaceController::initialize(bool visible, bool settings)
             }
             if (m_requestedVisible)
                 showWindow();
-            else if(!qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE"))
+            else if (!qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE"))
                 widget->showMinimized();
             m_uiReadyMs = m_startup.elapsed();
             for (auto &action : m_pending)
@@ -145,7 +149,8 @@ void AiSpaceController::initialize(bool visible, bool settings)
             menu->addAction(QStringLiteral("退出AI空间"), this, &AiSpaceController::quit);
             m_tray->setContextMenu(menu);
             m_tray->setToolTip(QStringLiteral("AI空间"));
-            if(!qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE"))m_tray->show();
+            if (!qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE"))
+                m_tray->show();
             connect(m_tray, &QSystemTrayIcon::activated, this,
                     [this](QSystemTrayIcon::ActivationReason r) {
                         if (r == QSystemTrayIcon::Trigger)
@@ -285,7 +290,13 @@ QString AiSpaceController::status() const
 }
 void AiSpaceController::showWindow()
 {
-    if(qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE")){qunsetenv("LQUI_SETTINGS_SERVICE");if(m_widget)m_widget->activateIndexService();if(m_tray)m_tray->show();}
+    if (qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE")) {
+        qunsetenv("LQUI_SETTINGS_SERVICE");
+        if (m_widget)
+            m_widget->activateIndexService();
+        if (m_tray)
+            m_tray->show();
+    }
     m_requestedVisible = true;
     if (m_widget) {
         if (m_widget->isMinimized()) {
@@ -298,8 +309,21 @@ void AiSpaceController::showWindow()
             m_widget->show();
         else
             m_widget->showNormal();
-        bool onScreen=false;for(auto *screen:QGuiApplication::screens())if(screen->availableGeometry().intersected(m_widget->frameGeometry()).width()>100&&screen->availableGeometry().intersected(m_widget->frameGeometry()).height()>80)onScreen=true;
-        if(!onScreen){auto *screen=QGuiApplication::screenAt(QCursor::pos());if(!screen)screen=QGuiApplication::primaryScreen();if(screen){const auto area=screen->availableGeometry().adjusted(12,12,-12,-12);m_widget->resize(m_widget->size().boundedTo(area.size()));m_widget->move(area.center()-m_widget->rect().center());}}
+        bool onScreen = false;
+        for (auto *screen : QGuiApplication::screens())
+            if (screen->availableGeometry().intersected(m_widget->frameGeometry()).width() > 100 &&
+                screen->availableGeometry().intersected(m_widget->frameGeometry()).height() > 80)
+                onScreen = true;
+        if (!onScreen) {
+            auto *screen = QGuiApplication::screenAt(QCursor::pos());
+            if (!screen)
+                screen = QGuiApplication::primaryScreen();
+            if (screen) {
+                const auto area = screen->availableGeometry().adjusted(12, 12, -12, -12);
+                m_widget->resize(m_widget->size().boundedTo(area.size()));
+                m_widget->move(area.center() - m_widget->rect().center());
+            }
+        }
         m_widget->raise();
         m_widget->activateWindow();
         notify();
@@ -322,7 +346,8 @@ void AiSpaceController::toggleWindow()
 }
 void AiSpaceController::showSettings()
 {
-    if(LquiSettings::open("space:general"))return;
+    if (LquiSettings::open("space:general"))
+        return;
     showWindow();
     perform([](SmartSpaceWidget *w) { QTimer::singleShot(0, w, &SmartSpaceWidget::showSettings); });
 }
@@ -437,6 +462,21 @@ void AiSpaceController::search(const QString &q)
     perform([q](SmartSpaceWidget *w) { w->searchFor(q); });
 }
 
-QWidget *AiSpaceController::settingsBridgeRoot(){if(!m_widget)return nullptr;if(!m_settingsForm){m_settingsForm=m_widget->createSettingsPage(nullptr);m_settingsForm->hide();}return m_settingsForm;}
+QWidget *AiSpaceController::settingsBridgeRoot()
+{
+    if (!m_widget)
+        return nullptr;
+    if (!m_settingsForm) {
+        m_settingsForm = m_widget->createSettingsPage(nullptr);
+        m_settingsForm->hide();
+    }
+    return m_settingsForm;
+}
 
-bool AiSpaceController::quitSettingsService(){if(!qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE")||(m_widget&&m_widget->indexBusy()))return false;QTimer::singleShot(0,qApp,&QCoreApplication::quit);return true;}
+bool AiSpaceController::quitSettingsService()
+{
+    if (!qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE") || (m_widget && m_widget->indexBusy()))
+        return false;
+    QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+    return true;
+}

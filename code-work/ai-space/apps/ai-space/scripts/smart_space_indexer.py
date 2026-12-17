@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import native_worker
 import xml_safety as ElementTree
 from snapshot_io import RecordList, ReuseMap, records
 from smart_space_extract import Extraction, EXTRACTOR_VERSION, detect_kind
@@ -94,6 +95,10 @@ KNOWN_INDEX_SUFFIXES = (
 
 
 def compact_text(value: str, limit: int) -> str:
+    if 4096 <= len(value) <= 2 ** 20 and limit >= 0:
+        result = native_worker.request("compact", value, limit)
+        if isinstance(result, str) and len(result) <= limit:
+            return result
     value = value.replace("\x00", " ")
     value = re.sub(r"[\t\r\f\v]+", " ", value)
     value = re.sub(r"\n{3,}", "\n\n", value)
@@ -168,7 +173,12 @@ def category_for(path: Path, is_dir: bool = False) -> str:
 
 def run_text_command(arguments: Sequence[str], timeout: int) -> str:
     try:
-        completed = subprocess.run(
+        from ocr_budget import run_pdf_tool
+
+        run = (
+            run_pdf_tool if Path(arguments[0]).name in {"pdftotext", "pdfinfo"} else subprocess.run
+        )
+        completed = run(
             list(arguments),
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -196,8 +206,16 @@ def stat_ns(path: Path) -> int:
 
 def extract_plain_text(path: Path, limit: int) -> str:
     try:
-        from text_safety import text_lines
+        from text_safety import text_lines, text_encoding, open_regular_binary
 
+        if native_worker.enabled():
+            with open_regular_binary(path) as source:
+                encoding = text_encoding(source.read(65536))
+            value = native_worker.request(
+                "preview", dict(path=str(path.absolute()), encoding=encoding, limit=limit)
+            )
+            if isinstance(value, str):
+                return value
         pieces = []
         count = 0
         for no, value in text_lines(path):
@@ -548,7 +566,8 @@ def ocr_state(
     """
     if is_dir:
         return "not-needed", "folder"
-    if extractor.startswith("ocr-unavailable:"):return "unavailable",extractor.split(":",1)[1]
+    if extractor.startswith("ocr-unavailable:"):
+        return "unavailable", extractor.split(":", 1)[1]
     suffix = path.suffix.lower()
     if suffix in IMAGE_SUFFIXES:
         if extractor == "tesseract":
@@ -585,16 +604,26 @@ def entry_for(
     content_budget: List[int],
     ocr_pdf_pages: int,
     read_tags: bool,
+    stat_result: Optional[os.stat_result] = None,
+    is_symlink: bool = False,
 ) -> Dict:
-    try:
-        stat = path.lstat()
-    except OSError:
-        stat = None
+    if stat_result is not None:
+        stat = stat_result
+    else:
+        try:
+            stat = path.lstat()
+        except OSError:
+            stat = None
     meta_mtime_ns = stat_ns(metadata_path(path, is_dir)) if read_tags else 0
-    mtime_ns = stat_ns(path)
+    if stat is not None and not is_symlink:
+        mtime_ns = int(getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1_000_000_000)))
+    else:
+        mtime_ns = stat_ns(path)
     content, extractor = ("", "metadata")
+    revision = [stat.st_dev, stat.st_ino, stat.st_ctime_ns] if stat and not is_dir else None
     reusable = (
         isinstance(previous, dict)
+        and previous.get("sourceRevision", revision) == revision
         and previous.get("mtimeNs") == mtime_ns
         and (not read_tags or previous.get("metaMtimeNs", 0) == meta_mtime_ns)
         and previous.get("size", 0) == (0 if is_dir or not stat else int(stat.st_size))
@@ -643,8 +672,10 @@ def entry_for(
         try:
             content, extractor = extract_content(path, ocr_images, extraction_limit, ocr_pdf_pages)
         except (RuntimeError, ValueError) as error:
-            if not ocr_images or not str(error).startswith(("ocr_","tesseract not installed")):raise
-            content=str(previous.get("content", ""));extractor="ocr-unavailable:"+str(error)
+            if not ocr_images or not str(error).startswith(("ocr_", "tesseract not installed")):
+                raise
+            content = str(previous.get("content", ""))
+            extractor = "ocr-unavailable:" + str(error)
         content = content[: max(0, content_budget[0])]
         stats["extracted"] += 1
     if content:
@@ -687,6 +718,7 @@ def entry_for(
         "extractor": extractor,
         "extractorVersion": EXTRACTOR_VERSION,
         "mtimeNs": mtime_ns,
+        **({"sourceRevision": revision} if revision else {}),
         "metaMtimeNs": meta_mtime_ns,
         "ocrEnabled": bool(ocr_images),
         "ocrPdfPages": ocr_pdf_pages,
@@ -695,6 +727,18 @@ def entry_for(
         "tagsEnabled": read_tags,
         "source": "filesystem",
     }
+
+
+def _name_extension_included(
+    name: str, included_set: frozenset, include_all: bool, include_other: bool
+) -> bool:
+    if include_all:
+        return True
+    dot = name.rfind(".")
+    if dot <= 0:
+        return include_other
+    suffix = name[dot:].lower()
+    return suffix[1:] in included_set or (include_other and suffix not in KNOWN_INDEX_SUFFIXES)
 
 
 def scan_root(
@@ -715,9 +759,16 @@ def scan_root(
     excluded: List[str] = None,
     included_extensions: List[str] = None,
 ) -> List[Dict]:
+    from local_path_policy import PathBoundaries
+
     excluded = excluded or []
     included_extensions = included_extensions or []
-    if path_is_excluded(root, excluded):
+    excluded_bounds = PathBoundaries(excluded, [str(root)])
+    included_set = frozenset(included_extensions)
+    include_all = not included_set or "*" in included_set
+    include_other = "__other__" in included_set
+
+    if excluded_bounds.matches(str(root)):
         return []
     if max_items > 0 and state["items"] >= max_items:
         return []
@@ -744,36 +795,71 @@ def scan_root(
             {"path": str(error.filename or root), "error": str(error), "phase": "directory-read"}
         )
 
-    for current, directories, files in os.walk(str(root), followlinks=False, onerror=walk_error):
+    def entry_excluded(entry_path: str, is_link: bool) -> bool:
+        if not excluded:
+            return False
+        if is_link:
+            return path_is_excluded(Path(entry_path), excluded)
+        return excluded_bounds.matches_normalized(entry_path)
+
+    def walk_dir(current_dir: str):
         if max_items > 0 and state["items"] >= max_items:
-            directories[:] = []
             state["truncated"] = 1
-            break
-        current_path = Path(current)
-        directories[:] = sorted(
-            name
-            for name in directories
-            if name not in IGNORED_DIRS
-            and not name.startswith(".")
-            and not path_is_excluded(current_path / name, excluded)
-        )
-        for name in directories:
+            return
+        try:
+            raw_entries = native_worker.entries(current_dir)
+        except OSError as error:
+            walk_error(error)
+            return
+
+        directories = []
+        files = []
+        for entry in raw_entries:
+            name = entry.name
+            if name.startswith("."):
+                continue
+            try:
+                is_link = entry.is_symlink()
+                is_real_dir = entry.is_dir(follow_symlinks=False)
+                is_dir_entry = is_real_dir or (is_link and entry.is_dir(follow_symlinks=True))
+            except OSError:
+                is_link = False
+                is_real_dir = False
+                is_dir_entry = False
+            if is_dir_entry:
+                if name in IGNORED_DIRS:
+                    continue
+                if not entry_excluded(entry.path, is_link):
+                    directories.append((name, entry, is_real_dir, is_link))
+            else:
+                if _name_extension_included(name, included_set, include_all, include_other):
+                    if not entry_excluded(entry.path, is_link):
+                        files.append((name, entry, is_link))
+
+        directories.sort(key=lambda pair: pair[0])
+        files.sort(key=lambda pair: pair[0])
+
+        for _name, dir_entry, _is_real_dir, is_link in directories:
             if max_items > 0 and state["items"] >= max_items:
                 state["truncated"] = 1
-                break
-            path = current_path / name
+                return
+            path_str = dir_entry.path
+            path = Path(path_str)
             try:
+                stat_result = dir_entry.stat(follow_symlinks=False)
                 item = entry_for(
                     path,
                     root,
                     True,
                     ocr_images,
                     max_content,
-                    previous.get(str(path), {}),
+                    previous.get(path_str, {}),
                     stats,
                     content_budget,
                     ocr_pdf_pages,
                     read_tags,
+                    stat_result=stat_result,
+                    is_symlink=is_link,
                 )
                 if journal:
                     journal.record(item)
@@ -783,31 +869,29 @@ def scan_root(
             except Exception as error:  # isolate unreadable or malformed entries
                 if isinstance(error, InterruptedError):
                     raise
-                errors.append({"path": str(path), "error": str(error)[:300]})
-        for name in sorted(files):
+                errors.append({"path": path_str, "error": str(error)[:300]})
+
+        for _name, file_entry, is_link in files:
             if max_items > 0 and state["items"] >= max_items:
                 state["truncated"] = 1
-                directories[:] = []
-                break
-            if name.startswith("."):
-                continue
-            path = current_path / name
-            if path_is_excluded(path, excluded) or not extension_is_included(
-                path, included_extensions
-            ):
-                continue
+                return
+            path_str = file_entry.path
+            path = Path(path_str)
             try:
+                stat_result = file_entry.stat(follow_symlinks=False)
                 item = entry_for(
                     path,
                     root,
                     False,
                     ocr_images,
                     max_content,
-                    previous.get(str(path), {}),
+                    previous.get(path_str, {}),
                     stats,
                     content_budget,
                     ocr_pdf_pages,
                     read_tags,
+                    stat_result=stat_result,
+                    is_symlink=is_link,
                 )
                 if journal:
                     journal.record(item)
@@ -817,15 +901,24 @@ def scan_root(
             except Exception as error:
                 if isinstance(error, InterruptedError):
                     raise
-                errors.append({"path": str(path), "error": str(error)[:300]})
-            if progress[0] % 25 == 0:
+                errors.append({"path": path_str, "error": str(error)[:300]})
+            if progress[0] % 250 == 0:
                 print(
                     json.dumps(
-                        {"progress": progress[0], "total": total_items, "path": str(path)},
+                        {"progress": progress[0], "total": total_items, "path": path_str},
                         ensure_ascii=False,
                     ),
                     flush=True,
                 )
+
+        for _name, dir_entry, is_real_dir, _is_link in directories:
+            if max_items > 0 and state["items"] >= max_items:
+                state["truncated"] = 1
+                return
+            if is_real_dir:
+                yield from walk_dir(dir_entry.path)
+
+    yield from walk_dir(str(root))
     return
 
 
@@ -871,30 +964,84 @@ def compact_payload_for_storage(payload: Dict) -> Dict:
     return stored
 
 
+def _write_ui_stream_header(handle, payload: Dict) -> None:
+    metadata = dict(payload)
+    items = metadata.pop("items", [])
+    item_count = len(items) if isinstance(items, (list, RecordList)) else 0
+    metadata["uiStreamVersion"] = 1
+    metadata["uiStreamItems"] = item_count
+    encoded_meta = json.dumps(metadata, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    handle.write(b"UKFIDX1\n")
+    handle.write(struct.pack("<II", 1, len(encoded_meta)))
+    handle.write(encoded_meta)
+    handle.write(struct.pack("<I", item_count))
+
+
+def _write_ui_stream_record(handle, stored: Dict) -> None:
+    flags = 1 if stored.get("isDir") else 0
+    if str(stored.get("source", "")).startswith("provider:"):
+        flags |= 2  # Provider content never authorizes local reads.
+    size = int(stored.get("size", 0) or 0)
+    modified_ms = -1
+    modified = str(stored.get("modified", ""))
+    try:
+        parsed = dt.datetime.fromisoformat(modified.replace("Z", "+00:00"))
+        modified_ms = int(parsed.timestamp() * 1000)
+    except (TypeError, ValueError, OverflowError):
+        mtime_ns = int(stored.get("mtimeNs", 0) or 0)
+        if mtime_ns:
+            modified_ms = mtime_ns // 1_000_000
+    handle.write(struct.pack("<Bqq", flags, size, modified_ms))
+    for key in (
+        "path",
+        "root",
+        "name",
+        "category",
+        "content",
+        "extractor",
+        "ocrStatus",
+        "ocrReason",
+    ):
+        encoded = str(stored.get(key, "") or "").encode("utf-8")
+        handle.write(struct.pack("<I", len(encoded)))
+        handle.write(encoded)
+
+
 def atomic_json_write(output: Path, payload: Dict) -> None:
     payload["generation"] = uuid.uuid4().hex
     output.parent.mkdir(parents=True, exist_ok=True)
+    stream_output = Path(str(output) + ".ui.bin.gz")
     descriptor, temporary = tempfile.mkstemp(prefix=output.name + ".", dir=str(output.parent))
+    stream_descriptor, stream_temporary = tempfile.mkstemp(
+        prefix=stream_output.name + ".", dir=str(stream_output.parent)
+    )
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle, os.fdopen(
+            stream_descriptor, "wb"
+        ) as stream_raw:
             metadata = {"generation": payload["generation"]}
             metadata.update(
                 {key: value for key, value in payload.items() if key not in ("items", "generation")}
             )
             header = json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))
             handle.write(header[:-1] + ',"items":[')
-            for index, item in enumerate(payload.get("items", [])):
-                if index:
-                    handle.write(",")
-                json.dump(
-                    compact_item_for_storage(item),
-                    handle,
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
+            with gzip.GzipFile(
+                fileobj=stream_raw, mode="wb", compresslevel=5, mtime=0
+            ) as stream_handle:
+                _write_ui_stream_header(stream_handle, payload)
+                for index, item in enumerate(payload.get("items", [])):
+                    stored = compact_item_for_storage(item) if isinstance(item, dict) else item
+                    if not isinstance(stored, dict):
+                        stored = {}
+                    if index:
+                        handle.write(",")
+                    json.dump(stored, handle, ensure_ascii=False, separators=(",", ":"))
+                    _write_ui_stream_record(stream_handle, stored)
             handle.write("]}")
             handle.flush()
             os.fsync(handle.fileno())
+            stream_raw.flush()
+            os.fsync(stream_raw.fileno())
         if output.is_file():
             # Retain one exact generation before replacing the canonical
             # snapshot. The hard link is atomic and avoids a 100+ MiB copy.
@@ -927,12 +1074,14 @@ def atomic_json_write(output: Path, payload: Dict) -> None:
                 except OSError:
                     pass
         os.replace(temporary, str(output))
-        atomic_ui_stream_write(output, payload)
+        os.utime(stream_temporary, None)
+        os.replace(stream_temporary, str(stream_output))
     finally:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
+        for path in (temporary, stream_temporary):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
 
 def atomic_ui_stream_write(output: Path, payload: Dict) -> Path:
@@ -951,52 +1100,12 @@ def atomic_ui_stream_write(output: Path, payload: Dict) -> Path:
     try:
         with os.fdopen(descriptor, "wb") as raw:
             with gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=5, mtime=0) as handle:
-                metadata = dict(payload)
-                items = metadata.pop("items", [])
-                metadata["uiStreamVersion"] = 1
-                metadata["uiStreamItems"] = (
-                    len(items) if isinstance(items, (list, RecordList)) else 0
-                )
-                encoded_meta = json.dumps(
-                    metadata, ensure_ascii=False, separators=(",", ":")
-                ).encode("utf-8")
-                handle.write(b"UKFIDX1\n")
-                handle.write(struct.pack("<II", 1, len(encoded_meta)))
-                handle.write(encoded_meta)
-                item_count = len(items) if isinstance(items, (list, RecordList)) else 0
-                handle.write(struct.pack("<I", item_count))
+                _write_ui_stream_header(handle, payload)
+                items = payload.get("items", [])
                 if isinstance(items, (list, RecordList)):
                     for item in items:
                         stored = compact_item_for_storage(item) if isinstance(item, dict) else item
-                        if not isinstance(stored, dict):
-                            stored = {}
-                        flags = 1 if stored.get("isDir") else 0
-                        if str(stored.get("source", "")).startswith("provider:"):
-                            flags |= 2  # Provider content never authorizes local reads.
-                        size = int(stored.get("size", 0) or 0)
-                        modified_ms = -1
-                        modified = str(stored.get("modified", ""))
-                        try:
-                            parsed = dt.datetime.fromisoformat(modified.replace("Z", "+00:00"))
-                            modified_ms = int(parsed.timestamp() * 1000)
-                        except (TypeError, ValueError, OverflowError):
-                            mtime_ns = int(stored.get("mtimeNs", 0) or 0)
-                            if mtime_ns:
-                                modified_ms = mtime_ns // 1_000_000
-                        handle.write(struct.pack("<Bqq", flags, size, modified_ms))
-                        for key in (
-                            "path",
-                            "root",
-                            "name",
-                            "category",
-                            "content",
-                            "extractor",
-                            "ocrStatus",
-                            "ocrReason",
-                        ):
-                            encoded = str(stored.get(key, "") or "").encode("utf-8")
-                            handle.write(struct.pack("<I", len(encoded)))
-                            handle.write(encoded)
+                        _write_ui_stream_record(handle, stored if isinstance(stored, dict) else {})
             raw.flush()
             os.fsync(raw.fileno())
         os.replace(temporary, str(stream_output))
@@ -1083,38 +1192,77 @@ def count_candidates(
     the same hidden/ignored-directory policy as scan_root, so the percentage
     remains meaningful even for a large idle/full run.
     """
+    from local_path_policy import PathBoundaries
+
     count = 0
     excluded = excluded or []
     included_extensions = included_extensions or []
+    included_set = frozenset(included_extensions)
+    include_all = not included_set or "*" in included_set
+    include_other = "__other__" in included_set
     for root in roots:
-        if path_is_excluded(root, excluded):
+        excluded_bounds = PathBoundaries(excluded, [str(root)])
+        if excluded_bounds.matches(str(root)):
             continue
         if max_items > 0 and count >= max_items:
             break
         count += 1  # configured root itself
-        # This is an estimate; the real scan records every read failure.
         for current, directories, files in os.walk(
             str(root), followlinks=False, onerror=lambda error: None
         ):
-            current_path = Path(current)
             directories[:] = sorted(
                 name
                 for name in directories
                 if name not in IGNORED_DIRS
                 and not name.startswith(".")
-                and not path_is_excluded(current_path / name, excluded)
+                and not excluded_bounds.matches(os.path.join(current, name))
             )
             count += len(directories)
-            count += sum(
-                1
-                for name in files
-                if not name.startswith(".")
-                and not path_is_excluded(current_path / name, excluded)
-                and extension_is_included(current_path / name, included_extensions)
-            )
+            for name in files:
+                if name.startswith(".") or not _name_extension_included(
+                    name, included_set, include_all, include_other
+                ):
+                    continue
+                if not excluded_bounds.matches(os.path.join(current, name)):
+                    count += 1
             if max_items > 0 and count >= max_items:
                 return max_items
     return count
+
+
+def recover_records(lines):
+    items = native_worker.request("recover", lines)
+    if isinstance(items, list):
+        for item in items:
+            yield item["path"], item
+        return
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("kind") != "entry":
+            continue
+        item = record.get("item")
+        if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"]:
+            yield item["path"], item
+
+
+def journal_pairs(source):
+    lines, size = [], 0
+    for raw in source:
+        try:
+            line = raw.decode("utf-8")
+        except UnicodeError:
+            # A power loss can split a multi-byte character in the final line.
+            continue
+        if lines and (len(lines) == 256 or size + len(raw) > 512 * 1024):
+            yield from recover_records(lines)
+            lines, size = [], 0
+        lines.append(line)
+        size += len(raw)
+    if lines:
+        yield from recover_records(lines)
 
 
 class ResumeJournal:
@@ -1125,44 +1273,40 @@ class ResumeJournal:
     records so a later run can reuse them after a user interruption.
     """
 
-    def __init__(self, path: Path, signature: Dict):
+    def __init__(self, path: Path, signature: Dict, flush_every: int = 1):
         self.path = path
         self.signature = signature
+        self.flush_every = max(1, int(flush_every))
+        self._pending_flushes = 0
         path.parent.mkdir(parents=True, exist_ok=True)
         self.entries = ReuseMap(directory=str(path.parent))
         self.handle = None
         valid = False
         try:
-            with path.open("r", encoding="utf-8") as source:
-                header = json.loads(source.readline())
+            with path.open("rb") as source:
+                header = json.loads(source.readline().decode("utf-8"))
                 valid = (
                     isinstance(header, dict)
                     and header.get("kind") == "header"
                     and header.get("signature") == signature
                 )
                 if valid:
-                    for line in source:
-                        try:
-                            record = json.loads(line)
-                        except (ValueError, UnicodeError):
-                            continue
-                        item = record.get("item") if isinstance(record, dict) else None
-                        if (
-                            isinstance(record, dict)
-                            and record.get("kind") == "entry"
-                            and isinstance(item, dict)
-                            and isinstance(item.get("path"), str)
-                        ):
-                            self.entries[item["path"]] = item
+                    self.entries.bulk_load(journal_pairs(source))
+                    source.seek(-1, os.SEEK_END)
+                    needs_separator = source.read(1) != b"\n"
         except (OSError, ValueError, UnicodeError):
             valid = False
         path.parent.mkdir(parents=True, exist_ok=True)
         mode = "a" if valid else "w"
-        self.handle = path.open(mode, encoding="utf-8", buffering=1)
+        self.handle = path.open(
+            mode, encoding="utf-8", buffering=65536 if self.flush_every > 1 else 1
+        )
         try:
             os.chmod(str(path), 0o600)
         except OSError:
             pass
+        if valid and needs_separator:
+            self.handle.write("\n")
         if not valid:
             self.entries.clear()
             self.handle.write(
@@ -1189,9 +1333,10 @@ class ResumeJournal:
             json.dumps({"kind": "entry", "item": item}, ensure_ascii=False, separators=(",", ":"))
             + "\n"
         )
-        # Line buffering makes every completed document immediately resumable
-        # without the cost of fsync for every item.
-        self.handle.flush()
+        self._pending_flushes += 1
+        if self._pending_flushes >= self.flush_every:
+            self.handle.flush()
+            self._pending_flushes = 0
 
     def close(self, completed: bool = False) -> None:
         if self.handle:
@@ -1444,6 +1589,7 @@ def previous_items(output: Path) -> Dict[str, Dict]:
     result = ReuseMap(directory=str(output.parent))
     try:
         version = None
+        count = 0
         for key, value in records(output):
             if key == "version":
                 version = value
@@ -1453,6 +1599,9 @@ def previous_items(output: Path) -> Dict[str, Dict]:
                 and isinstance(value.get("path"), str)
             ):
                 result[value["path"]] = value
+                count += 1
+                if count % 1000 == 0:
+                    result.db.commit()
         if version != INDEX_VERSION:
             result.clear()
         result.db.commit()
@@ -1944,44 +2093,64 @@ def main() -> int:
                 signature["excludedRoots"] = excluded_roots
             if included_extensions and "*" not in included_extensions:
                 signature["includedExtensions"] = included_extensions
-            journal = ResumeJournal(Path(args.resume_state).expanduser(), signature)
+            journal = ResumeJournal(
+                Path(args.resume_state).expanduser(),
+                signature,
+                flush_every=1000 if args.metadata_only else 1,
+            )
             checkpoint = journal.entries
             if checkpoint:
                 previous.update(checkpoint)
                 print(json.dumps({"resuming": len(checkpoint)}, ensure_ascii=False), flush=True)
+    previous_keys = previous.keys_set() if isinstance(previous, ReuseMap) else set(previous.keys())
     print(json.dumps({"phase": "counting"}, ensure_ascii=False), flush=True)
     total_items = 0  # Unknown until the single directory walk completes.
     print(json.dumps({"total": total_items, "progress": 0}, ensure_ascii=False), flush=True)
     state = {"items": 0, "truncated": 0}
+    seen_fs_paths: Set[str] = set()
+    ocr_pending_count = 0
+    last_item_path = ""
+    has_provider = bool(args.provider_config)
     for root in roots:
-        items.extend(
-            scan_root(
-                root,
-                args.ocr_images,
-                max_content,
-                errors,
-                progress,
-                previous,
-                stats,
-                state,
-                max_items,
-                content_budget,
-                ocr_pdf_pages,
-                read_tags,
-                total_items,
-                journal,
-                excluded_roots,
-                included_extensions,
-            )
-        )
+        batch = []
+        for item in scan_root(
+            root,
+            args.ocr_images,
+            max_content,
+            errors,
+            progress,
+            previous,
+            stats,
+            state,
+            max_items,
+            content_budget,
+            ocr_pdf_pages,
+            read_tags,
+            total_items,
+            journal,
+            excluded_roots,
+            included_extensions,
+        ):
+            if not read_tags:
+                item["tags"] = []
+            if not has_provider:
+                key = str(item.get("path", ""))
+                if not key or key in seen_fs_paths:
+                    continue
+                seen_fs_paths.add(key)
+                if item_ocr_state(item)[0] == "pending":
+                    ocr_pending_count += 1
+            last_item_path = str(item.get("path", ""))
+            batch.append(item)
+            if len(batch) >= 1000:
+                items.extend(batch)
+                batch.clear()
+        if batch:
+            items.extend(batch)
     total_items = state["items"]
     print(
         json.dumps(
-            {
-                "progress": state["items"],
-                "total": total_items,
-                "path": str(items[-1].get("path", "")) if items else "",
-            },
+            {"progress": state["items"], "total": total_items, "path": last_item_path},
             ensure_ascii=False,
         ),
         flush=True,
@@ -1990,36 +2159,51 @@ def main() -> int:
     if state["truncated"]:
         errors.append({"path": "<limits>", "error": "item limit reached; narrow the indexed roots"})
 
-    if args.provider_config:
-        items.extend(item for item in collect_provider_items(Path(args.provider_config).expanduser(), roots, errors)
-                     if not (os.path.isabs(item["path"]) and path_is_excluded(Path(item["path"]), excluded_roots)))
-    if not read_tags:
-        # The widget's tag feature is intentionally removed.  Also discard
-        # legacy/provider tag fields so a no-tag snapshot cannot reintroduce
-        # them indirectly.
-        for index, item in enumerate(items):
-            item["tags"] = []
-            items[index] = item
-    stats["ocrPending"] = sum(
-        1 for item in items if isinstance(item, dict) and item_ocr_state(item)[0] == "pending"
-    )
-    # A local filesystem record is authoritative when a provider returns the
-    # same path.  Providers still contribute virtual/external paths.
-    deduplicated = ReuseMap(directory=str(output.parent))
-    for item in items:
-        key = str(item.get("path", ""))
-        if key and (key not in deduplicated or item.get("source") == "filesystem"):
-            deduplicated[key] = item
-    compacted = RecordList(directory=str(output.parent))
-    compacted.extend(deduplicated.values())
-    items.close()
-    items = compacted
-    deduplicated.close()
-    if max_items > 0 and len(items) > max_items:
-        items.truncate(max_items)
-        stats["truncated"] = 1
-    current_paths = {str(item.get("path")) for item in items if item.get("source") == "filesystem"}
-    stats["deleted"] = sum(path not in current_paths for path in previous)
+    if has_provider:
+        provider_items = [
+            item
+            for item in collect_provider_items(
+                Path(args.provider_config).expanduser(), roots, errors
+            )
+            if not (
+                os.path.isabs(item["path"]) and path_is_excluded(Path(item["path"]), excluded_roots)
+            )
+        ]
+        if not read_tags:
+            for item in provider_items:
+                item["tags"] = []
+        items.extend(provider_items)
+        stats["ocrPending"] = sum(
+            1 for item in items if isinstance(item, dict) and item_ocr_state(item)[0] == "pending"
+        )
+        # A local filesystem record is authoritative when a provider returns the
+        # same path.  Providers still contribute virtual/external paths.
+        deduplicated = ReuseMap(directory=str(output.parent))
+        for item in items:
+            key = str(item.get("path", ""))
+            if key and (key not in deduplicated or item.get("source") == "filesystem"):
+                deduplicated[key] = item
+        compacted = RecordList(directory=str(output.parent))
+        compacted.extend(deduplicated.values())
+        items.close()
+        items = compacted
+        deduplicated.close()
+        if max_items > 0 and len(items) > max_items:
+            items.truncate(max_items)
+            stats["truncated"] = 1
+        current_paths = {
+            str(item.get("path")) for item in items if item.get("source") == "filesystem"
+        }
+        stats["deleted"] = len(previous_keys - current_paths)
+    else:
+        stats["ocrPending"] = ocr_pending_count
+        if max_items > 0 and len(items) > max_items:
+            items.truncate(max_items)
+            stats["truncated"] = 1
+            seen_fs_paths = {
+                str(item.get("path")) for item in items if item.get("source") == "filesystem"
+            }
+        stats["deleted"] = len(previous_keys - seen_fs_paths)
 
     tags = (
         sorted({tag for item in items for tag in item.get("tags", [])}, key=str.casefold)

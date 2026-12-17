@@ -16,6 +16,8 @@ target_include_directories(liquid-candidate SYSTEM PRIVATE ${FCITX_LIQUID_X11_IN
 target_link_libraries(liquid-candidate PUBLIC ukui-liquid-optics ukui-liquid-popup Qt5::DBus)
 add_executable(fcitx-liquid-panel src/main.cpp)
 set_target_properties(fcitx-liquid-panel PROPERTIES SKIP_BUILD_RPATH TRUE INSTALL_RPATH "")
+target_include_directories(fcitx-liquid-panel PRIVATE ../ukui-liquid-desktop/shared/crash-guard)
+target_link_options(fcitx-liquid-panel PRIVATE -rdynamic)
 target_link_libraries(fcitx-liquid-panel PRIVATE liquid-candidate)
 add_executable(candidate-test tests/candidate_test.cpp)
 target_link_libraries(candidate-test PRIVATE liquid-candidate Qt5::Test)
@@ -39,3 +41,13 @@ get_property(LQUI_EXISTING_TESTS DIRECTORY PROPERTY TESTS)
 foreach(LQUI_TEST IN LISTS LQUI_EXISTING_TESTS)
   set_property(TEST ${LQUI_TEST} APPEND PROPERTY ENVIRONMENT "LQUI_SETTINGS_LEGACY=1")
 endforeach()
+
+if(EXISTS /usr/bin/xvfb-run AND EXISTS /usr/bin/dbus-run-session AND EXISTS /usr/bin/python3)
+  add_test(NAME candidate-tray-lifecycle COMMAND /usr/bin/xvfb-run -a /usr/bin/dbus-run-session --
+           env LQUI_TEST_PRIVATE_BUS=1 /usr/bin/python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/tray_lifecycle_test.py
+           $<TARGET_FILE:fcitx-liquid-panel>)
+  set_tests_properties(candidate-tray-lifecycle PROPERTIES TIMEOUT 45)
+endif()
+if(Python3_Interpreter_FOUND)
+  add_test(NAME candidate-session-templates COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_session_templates.py)
+endif()

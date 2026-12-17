@@ -472,6 +472,8 @@ void DesktopIcon::setIconAppearance(IconVisualStyle style, IconSurface surface,
     strength=qBound(0.,strength,1.);
     if (m_visualStyle==style && m_iconSurface==surface && m_liquidAccent==accent
         && qFuzzyCompare(m_liquidStrength+1,strength+1)) return;
+    // Even at the same size, only fence labels reserve room for a suffix.
+    if (m_iconSurface!=surface) m_labelSpace=QSize();
     m_visualStyle=style; m_iconSurface=surface;
     m_liquidAccent=accent; m_liquidStrength=strength; update();
 }
@@ -629,7 +631,7 @@ QRect DesktopIcon::labelRect() const
     return QRect(2, iconRect.bottom() + 3,
                  width() - 4,
                  qMin(height() - iconRect.bottom() - 4,
-                      fm.lineSpacing() * 3));
+                      fm.lineSpacing() * (m_iconSurface==IconSurface::Fence ? 2 : 3)));
 }
 
 QString DesktopIcon::gridLabel(const QFont &font,const QSize &space)
@@ -650,19 +652,25 @@ QString DesktopIcon::gridLabel(const QFont &font,const QSize &space)
             if(!line.isValid())break;
             line.setLineWidth(width);
             const int start=line.textStart();
-            if(i+1==maxLines && start+line.textLength()<name.size())
-                lines<<fm.elidedText(name.mid(start),Qt::ElideRight,space.width());
-            else lines<<name.mid(start,line.textLength()).trimmed();
+            if(i+1==maxLines && start+line.textLength()<name.size()) {
+                const auto tail=name.mid(start);
+                const int dot=tail.lastIndexOf('.');
+                const bool suffix=m_iconSurface==IconSurface::Fence && dot>0 && tail.size()-dot<=9;
+                const int remaining=suffix ? space.width()-fm.horizontalAdvance(tail.mid(dot)) : 0;
+                if (remaining>fm.horizontalAdvance(QStringLiteral("…")))
+                    lines<<fm.elidedText(tail.left(dot),Qt::ElideRight,remaining)+tail.mid(dot);
+                else lines<<fm.elidedText(tail,Qt::ElideRight,space.width());
+            } else lines<<name.mid(start,line.textLength()).trimmed();
         }
         layout.endLayout();
         return lines;
     };
     QStringList lines=wrap(space.width());
     // Redistribute a short last line when all of the filename still fits.
-    if(lines.size()>1 && !lines.last().endsWith(QChar(0x2026))){
+    if(lines.size()>1 && !lines.last().contains(QChar(0x2026))){
         const int width=qMin(space.width(),qCeil(qreal(fm.horizontalAdvance(name))/lines.size())+fm.averageCharWidth());
         const auto balanced=wrap(width);
-        if(balanced.size()==lines.size() && !balanced.last().endsWith(QChar(0x2026)))
+        if(balanced.size()==lines.size() && !balanced.last().contains(QChar(0x2026)))
             lines=balanced;
     }
     m_wrappedLabel=lines.join('\n');
@@ -850,7 +858,7 @@ void DesktopIcon::paintEvent(QPaintEvent *)
         p.drawRoundedRect(cx - rw, cy - rh, rw * 2, rh * 2, 8, 8);
     }
 
-    // 文件名最多三行，长词也允许换行。
+    // 分区最多两行，保留长文件名后缀；桌面仍可显示三行。
     QFont font;
     if (!m_fontFamily.isEmpty())
         font.setFamily(m_fontFamily);
@@ -871,14 +879,25 @@ void DesktopIcon::paintEvent(QPaintEvent *)
 
     if(m_selected && !m_listMode) {
         const QRect label=fm.boundingRect(textRect,flags,text).intersected(textRect).adjusted(-2,-1,2,1);
-        p.setPen(Qt::NoPen);p.setBrush(QColor(42,100,178,185));p.drawRoundedRect(label,3,3);
+        QColor tint = m_liquidAccent.isValid() ? m_liquidAccent : QColor(60,120,203);
+        tint = m_fontColor.lightness()>128 ? tint.darker(148) : tint.lighter(153);
+        tint.setAlpha(192);
+        p.setPen(Qt::NoPen);p.setBrush(tint);
+        p.drawRoundedRect(label.adjusted(-1,0,1,0),6,6);
     }
     const QColor textColor = m_cut
         ? QColor(210, 210, 210, 155)
         : m_fontColor;
 
     const int luminance = (textColor.red()*299 + textColor.green()*587 + textColor.blue()*114)/1000;
-    if (luminance >= 128 && !m_cut) {
+    if (luminance >= 128 && !m_cut && m_iconSurface==IconSurface::Fence) {
+        // A soft contact shadow, not a second set of heavy letter strokes.
+        p.setPen(QColor(3,13,30,50));
+        for (const QPoint offset : {QPoint(-1,0), QPoint(1,0), QPoint(0,-1), QPoint(0,2)})
+            p.drawText(textRect.translated(offset),flags,text);
+        p.setPen(QColor(0,7,20,165));
+        p.drawText(textRect.translated(0,1),flags,text);
+    } else if (luminance >= 128 && !m_cut) {
         p.setPen(QColor(0, 0, 0, 72));
         for (const QPoint offset : {QPoint(-1, 0), QPoint(1, 0), QPoint(0, -1), QPoint(0, 2)})
             p.drawText(textRect.translated(offset), flags, text);

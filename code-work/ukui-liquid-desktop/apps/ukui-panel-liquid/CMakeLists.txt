@@ -41,9 +41,11 @@ target_link_libraries(lqui-calendar-geometry-bridge PRIVATE Qt5::Widgets ${CMAKE
 set_target_properties(lqui-calendar-geometry-bridge PROPERTIES SKIP_BUILD_RPATH TRUE INSTALL_RPATH "")
 add_dependencies(ukuiliquidpanel lqui-calendar-geometry-bridge)
 set_target_properties(ukuiliquidpanel PROPERTIES SKIP_BUILD_RPATH TRUE INSTALL_RPATH "")
-target_include_directories(ukuiliquidpanel PRIVATE ${X11_INCLUDE_DIR} ${XCB_INCLUDE_DIR} ../../shared/desktop-launch)
+target_include_directories(ukuiliquidpanel PRIVATE ${X11_INCLUDE_DIR} ${XCB_INCLUDE_DIR} ../../shared/desktop-launch ../../shared/crash-guard)
+target_link_options(ukuiliquidpanel PRIVATE -rdynamic)
 target_link_libraries(ukuiliquidpanel PRIVATE ukui-panel-layout ukui-liquid-popup ukui-liquid-optics Qt5::DBus ${X11_LIBRARY} ${XCB_LIBRARY})
-add_library(lqui-glass-bridge SHARED ../kylin-lqui-settings/native_glass_bridge.cpp src/WallpaperBackdrop.cpp)
+add_library(lqui-glass-bridge SHARED ../kylin-lqui-settings/native_glass_bridge.cpp
+    ../ukui-fences/src/GlassFinish.cpp src/WallpaperBackdrop.cpp)
 set_target_properties(lqui-glass-bridge PROPERTIES SKIP_BUILD_RPATH TRUE INSTALL_RPATH "")
 target_include_directories(lqui-glass-bridge PRIVATE src ../ukui-kaishicaidan-v2/src)
 target_link_libraries(lqui-glass-bridge PRIVATE ukui-liquid-optics Qt5::Widgets)

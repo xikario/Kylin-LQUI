@@ -97,7 +97,9 @@ target_include_directories(ukui-fences PRIVATE
     src/
     ${UKUI_FENCES_X11_INCLUDE_DIR}
     ${UKUI_FENCES_GL_INCLUDE_DIR}
+    ../../shared/crash-guard
 )
+target_link_options(ukui-fences PRIVATE -rdynamic)
 
 target_link_libraries(ukui-fences PRIVATE
     Qt5::Core
@@ -137,6 +139,16 @@ if(BUILD_TESTING)
         target_include_directories(fence-glass-test PRIVATE src ${UKUI_FENCES_X11_INCLUDE_DIR} ${UKUI_FENCES_GL_INCLUDE_DIR})
         target_compile_definitions(fence-glass-test PRIVATE $<TARGET_PROPERTY:ukui-fences,COMPILE_DEFINITIONS>)
         target_link_libraries(fence-glass-test PRIVATE Qt5::Core Qt5::Gui Qt5::Widgets Qt5::DBus Qt5::Network ZLIB::ZLIB ${UKUI_FENCES_X11_LIBRARY})
+        add_test(NAME widget_studio COMMAND ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 1440x900x24"
+            ${DBUS_RUN_SESSION_EXECUTABLE} -- $<TARGET_FILE:fence-glass-test> --widget-studio
+            ${CMAKE_CURRENT_BINARY_DIR}/artifacts/widget-studio ${CMAKE_CURRENT_SOURCE_DIR}/assets/ukui-fences.svg)
+        set_tests_properties(widget_studio PROPERTIES TIMEOUT 40 LABELS "integration;ui;desklets"
+            ENVIRONMENT "UKUI_LIQUID_GLASS_NO_GL=1;QT_SCALE_FACTOR=1")
+        add_test(NAME fence_studio COMMAND ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 1440x900x24"
+            ${DBUS_RUN_SESSION_EXECUTABLE} -- $<TARGET_FILE:fence-glass-test> --studio-preview
+            ${CMAKE_CURRENT_BINARY_DIR}/artifacts/fence-studio ${CMAKE_CURRENT_SOURCE_DIR}/assets/ukui-fences.svg)
+        set_tests_properties(fence_studio PROPERTIES TIMEOUT 40 LABELS "integration;ui;glass"
+            ENVIRONMENT "UKUI_LIQUID_GLASS_NO_GL=1;QT_SCALE_FACTOR=1")
         add_test(NAME desktop-screen-layout COMMAND ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 3200x1200x24"
             ${DBUS_RUN_SESSION_EXECUTABLE} -- $<TARGET_FILE:fence-glass-test> --screen-layout-only)
         set_tests_properties(desktop-screen-layout PROPERTIES TIMEOUT 25 ENVIRONMENT "UKUI_FENCES_GLASS_NO_GL=1;UKUI_LIQUID_GLASS_NO_GL=1;QT_SCALE_FACTOR=1")

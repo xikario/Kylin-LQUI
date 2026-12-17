@@ -34,9 +34,10 @@ static void checkGlassTitleIcon(DesktopCanvas &canvas, const QString &root)
         return;
     }
 
-    const QRectF icon(16 * dpr, 9 * dpr, 16 * dpr, 16 * dpr);
-    const QRectF clearance = icon.adjusted(-2 * dpr, -2 * dpr, 2 * dpr, 2 * dpr);
     for (bool collapsed : {false, true}) {
+        // Expanded titles have five extra DIP of breathing room above the badge.
+        const QRectF icon(18*dpr, (collapsed ? 8 : 13)*dpr, 18*dpr, 18*dpr);
+        const QRectF clearance = icon.adjusted(-2*dpr, -2*dpr, 2*dpr, 2*dpr);
         fence.setCollapsed(collapsed);
         if (auto *animation = fence.findChild<QPropertyAnimation *>())
             animation->setCurrentTime(animation->duration());
@@ -61,7 +62,7 @@ static void checkGlassTitleIcon(DesktopCanvas &canvas, const QString &root)
         }
         qInfo() << "Glass title icon" << (collapsed ? "collapsed" : "expanded")
                 << "DPR" << dpr << "missing icon pixels" << missing << "changed outside" << outside;
-        check(missing == 0, "solid title icon fills the 16x16 rect at (16, 9)");
+        check(missing == 0, "solid title icon fills the 18x18 badge at the correct header baseline");
         check(outside == 0, "title icon leaves surrounding glass pixels unchanged");
         check(insideGlass, "title icon has a two-pixel margin inside the painted glass outline");
     }

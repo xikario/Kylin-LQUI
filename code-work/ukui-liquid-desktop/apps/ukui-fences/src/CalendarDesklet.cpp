@@ -135,6 +135,12 @@ CalendarDesklet::CalendarDesklet(DesktopCanvas *canvas):LiquidDesklet(canvas,"ca
     m_all=button("全部","calendarAll");m_open=button("系统日历","calendarOpen");
     m_yearButton=button("","calendarYear");m_monthButton=button("","calendarMonth");
     m_collapse=button("−","calendarCollapse");
+    for(auto *b:{m_previous,m_next,m_yearButton,m_monthButton})
+        b->setProperty("liquidButtonFlat",true);
+    m_previous->setAccessibleName("上个月");m_next->setAccessibleName("下个月");
+    for(auto *b:{m_previous,m_next}){
+        auto f=b->font();f.setPixelSize(18);b->setFont(f);
+    }
     m_summary=button("今日待办","calendarSummary");
     m_summary->setIconSize(SummaryIconSize);
     QFont summaryFont=m_summary->font();summaryFont.setPixelSize(10);m_summary->setFont(summaryFont);
@@ -329,10 +335,10 @@ QRect CalendarDesklet::dateCell(int day) const{
 }
 void CalendarDesklet::arrangeControls(){
     if(!m_list)return;
-    m_previous->setGeometry(16,16,28,25);m_next->setGeometry(width()-78,16,28,25);
-    m_yearButton->setGeometry(width()/2-92,16,96,25);m_monthButton->setGeometry(width()/2+10,16,66,25);
+    m_previous->setGeometry(15,14,28,26);m_next->setGeometry(191,14,28,26);
+    m_yearButton->setGeometry(43,14,82,26);m_monthButton->setGeometry(125,14,66,26);
     m_collapse->setGeometry(width()-44,16,28,25);
-    m_todayButton->setGeometry(32,196,66,26);
+    m_todayButton->setGeometry(12+qRound(width()*.145)-33,196,66,26);
     const int summaryLeft=gridRect().left()+12;
     m_summary->setGeometry(summaryLeft,SummaryTop,width()-summaryLeft-16,SummaryHeight);
     m_all->setGeometry(width()-160,AgendaTop+6,48,24);m_open->setGeometry(width()-105,AgendaTop+6,89,24);
@@ -681,8 +687,13 @@ void CalendarDesklet::writeTask(const QString &action,const QJsonObject &item,QJ
 }
 void CalendarDesklet::paintContent(QPainter &p){
     if(!m_list)return;const QColor ink=inkColor(),muted=mutedColor(),accent("#9ae8db"),pendingColor("#ffcf78"),reviewColor("#c6b3ff");
-    text(p,QRectF(12,66,width()*.29,55),QString::number(m_selected.day()),42,ink,true);
-    text(p,QRectF(12,120,width()*.29,22),QLocale(QLocale::Chinese).dayName(m_selected.dayOfWeek(),QLocale::LongFormat),12,muted);
+    p.save();
+    p.setPen(QPen(QColor(229,250,255,42),1));
+    const qreal divider=gridRect().left()-4.5;
+    p.drawLine(QPointF(divider,56),QPointF(divider,218));
+    p.restore();
+    text(p,QRectF(12,60,width()*.29,60),QString::number(m_selected.day()),49,ink,true);
+    text(p,QRectF(12,120,width()*.29,22),QLocale(QLocale::Chinese).dayName(m_selected.dayOfWeek(),QLocale::LongFormat),13,ink);
     const auto selected=m_dates.value(m_selected.toString(Qt::ISODate)).toObject();
     text(p,QRectF(12,144,width()*.29,20),selected["lunar"].toString(),12,accent);
     QString detail=selected["festival"].toString();
@@ -693,9 +704,9 @@ void CalendarDesklet::paintContent(QPainter &p){
     for(int col=0;col<7;++col)text(p,QRectF(grid.x()+col*grid.width()/7,42,grid.width()/7,18),labels[col],10,col>=5?accent:muted);
     for(int d=1;d<=m_month.daysInMonth();++d){const QDate date(m_month.year(),m_month.month(),d);const QRect cell=dateCell(d);const QPoint center(cell.center().x(),cell.top()+8);
         const auto info=m_dates.value(date.toString(Qt::ISODate)).toObject();
-        if(date==m_selected){p.setPen(Qt::NoPen);p.setBrush(QColor(154,232,219,55));p.drawRoundedRect(QRectF(cell).adjusted(2,1,-2,-1),7,7);}
+        if(date==m_selected){p.setPen(QPen(QColor(154,232,219,96),1));p.setBrush(QColor(154,232,219,33));p.drawRoundedRect(QRectF(cell).adjusted(2,1,-2,-1),7,7);}
         if(date==m_today){p.setPen(Qt::NoPen);p.setBrush(accent);p.drawEllipse(QPointF(center),8,8);}
-        text(p,QRectF(cell.x(),cell.y(),cell.width(),16),QString::number(d),11,date==m_today?QColor("#203c3a"):ink,date==m_today);
+        text(p,QRectF(cell.x(),cell.y(),cell.width(),16),QString::number(d),12,date==m_today?QColor("#203c3a"):ink,date==m_today);
         text(p,QRectF(cell.x(),cell.y()+16,cell.width(),11),info["label"].toString(),9,info["festival"].toString().isEmpty()?muted:accent);
         if(info.contains("off")){
             const bool off=info["off"].toBool();
@@ -709,7 +720,7 @@ void CalendarDesklet::paintContent(QPainter &p){
             if(marker==3)break;
         }
         if(marker){
-            const qreal radius=marker==3?1.9:marker==2?1.7:1.4;
+            const qreal radius=marker==3?2.1:marker==2?2.0:1.9;
             p.setPen(Qt::NoPen);p.setBrush(marker==3?pendingColor:marker==2?reviewColor:accent);
             p.drawEllipse(QPointF(cell.left()+3,cell.top()+8),radius,radius);
         }

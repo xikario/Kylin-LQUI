@@ -25,7 +25,14 @@
 | AI 空间、本地索引与检索 | `code-work/ai-space` |
 | Peony 管理器与文件扩展 | `peony-manager` |
 
-保留组件之间的相对目录关系，因此构建时请克隆整个仓库。输入法与 AI 空间构建统一引用主框架的玻璃、弹窗和设置桥；历史副本只保留作迁移参考，不再作为默认链接目标。
+保留组件之间的相对目录关系，因此构建时请克隆整个仓库。输入法使用共享玻璃与弹窗组件，AI 空间在本仓库优先使用主框架的设置桥，独立克隆时使用自带副本。
+
+## 当前源码与验收入口
+
+- 使用 `Ctrl+Alt+Shift+P` 打开桌面恢复中心（需安装对应用户服务）。常规任务栏继续使用液态 Panel；独立 Dock 供隔离预览或手动切换，不能同时接管托盘。
+- AI 空间支持文档提取、OCR 页缓存、增量建库、断点续建和只读检索。可选原生引擎的构建参数为 `-DAI_SPACE_RUST=ON`，详见 [AI 空间说明](code-work/ai-space/docs/NATIVE_WORKER.md)。
+- 在完整 Git 克隆中，`python3 framework.py verify` 检查源码和两棵组件树的版本锁；`python3 framework.py export /tmp/lqui-export` 从干净的已提交源码生成归档，目标目录须不存在。单仓库版 `sources.lock.json` 记录 `tree:` 对象，开发用的多仓库布局则记录各自提交号。提交组件更新后运行 `python3 framework.py pin`，再提交新锁。
+- `python3 framework.py health` 是已安装 UKUI 会话的只读检查，不是通用构建测试。源码包不包含运行配置、个人数据库或系统 SDK。
 
 ## 构建与运行
 

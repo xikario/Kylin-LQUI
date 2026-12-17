@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 import json, os, sys, unittest
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from PyQt5 import QtWidgets,QtCore,QtGui,QtTest
@@ -134,6 +135,70 @@ class UiTest(unittest.TestCase):
         current=self.window.fields['6']['control'];current.setPlainText('new editor draft');current.document().setModified(True)
         callbacks[0](self.fixture.page)
         self.assertEqual(current.toPlainText(),'new editor draft');self.assertTrue(current.document().isModified())
+
+    def test_space_tabs_nav_bar_and_header_save_placement(self):
+        tabs=['索引范围','文件格式','更新策略','外观','知识库','云端 OCR','Skill','数据源']
+        fields=[{'id':'save','name':'primarySettingsButton','kind':'action','label':'保存设置'},
+                {'id':'opt','name':'sampleOpt','kind':'text','label':'目录','value':'/home'},
+                {'id':'tabs','name':'tabBar','kind':'tabs','label':'分类','value':1,'options':tabs}]
+        self.fixture.page={'ok':True,'fields':fields}
+        self.window.open_page('space:general');self.window.resize(1040,740);QtTest.QTest.qWait(50)
+        nav=self.window.fields['tabs']['control']
+        save_btn=self.window.fields['save']['control']
+        self.assertTrue(self.window.page_actions.isAncestorOf(nav))
+        self.assertLess(nav.mapTo(self.window,QtCore.QPoint()).y(),self.window.scroll.mapTo(self.window,QtCore.QPoint()).y())
+        self.assertFalse(self.window.page_actions.isAncestorOf(save_btn))
+        self.assertTrue(self.window.open_space.isVisible())
+        self.assertLessEqual(save_btn.mapTo(self.window,QtCore.QPoint(save_btn.width(),0)).x(),self.window.open_space.mapTo(self.window,QtCore.QPoint()).x())
+        self.assertEqual(save_btn.mapTo(self.window,QtCore.QPoint()).y(),self.window.open_space.mapTo(self.window,QtCore.QPoint()).y())
+        nav.buttons[5].click();QtTest.QTest.qWait(20)
+        self.assertIn(('space','Set',['general','tabs',json.dumps({'value':5},ensure_ascii=False)]),self.fixture.calls)
+        self.window.resize(720,480);QtTest.QTest.qWait(40)
+        self.assertTrue(all(b.isVisible() and b.geometry().right()<=nav.width()+1 for b in nav.buttons))
+        self.assertEqual([b.text() for b in nav.buttons],['索引','格式','更新','外观','知识库','云OCR','Skill','数据源'])
+
+    def test_input_header_actions_placement(self):
+        fields=[
+            {'id':'tabs','name':'qt_tabwidget_tabbar','kind':'tabs','label':'分类','value':0,'options':['外观与界面','字体','尺寸与间距','玻璃效果','颜色'],'ui':{'group':'options','order':1,'role':'control'}},
+            {'id':'preview','name':'settingsPreview','kind':'preview','label':'候选窗预览','value':'','ui':{'group':'preview','order':2,'role':'preview'}},
+            {'id':'status','name':'inputPreviewStatus','kind':'note','label':'预览说明','value':'预览使用示例候选和合成背景，不会采集桌面或影响当前输入。','ui':{'group':'preview','order':3,'role':'status'}},
+            {'id':'opt','name':'fontSize','kind':'number','label':'字号','min':10,'max':24,'step':1,'value':14,'ui':{'group':'options','order':2,'role':'control'}},
+            {'id':'reset','name':'resetDefaults','kind':'action','label':'恢复默认','ui':{'group':'actions','order':0,'role':'action'}},
+            {'id':'apply','name':'applySettings','kind':'action','label':'应用','ui':{'group':'actions','order':1,'role':'action'}},
+        ]
+        ui={'version':1,'layout':'grouped','groups':[
+            {'key':'options','title':'候选窗设置','order':10,'columns':1},
+            {'key':'preview','title':'示例预览','order':20,'columns':1},
+            {'key':'actions','title':'','order':30,'columns':1},
+        ]}
+        self.fixture.page={'ok':True,'fields':fields,'ui':ui}
+        self.window.open_page('input:general');self.window.resize(1040,740);QtTest.QTest.qWait(50)
+        tabs=self.window.fields['tabs']['control']
+        reset_btn=self.window.fields['reset']['control']
+        apply_btn=self.window.fields['apply']['control']
+        self.assertTrue(self.window.page_actions.isAncestorOf(tabs))
+        self.assertFalse(self.window.page_actions.isAncestorOf(reset_btn))
+        self.assertFalse(self.window.page_actions.isAncestorOf(apply_btn))
+        self.assertTrue(self.window.peek_button.isVisible())
+        self.assertTrue(reset_btn.isVisible());self.assertTrue(apply_btn.isVisible())
+        peek_pos=self.window.peek_button.mapTo(self.window,QtCore.QPoint())
+        reset_pos=reset_btn.mapTo(self.window,QtCore.QPoint())
+        apply_pos=apply_btn.mapTo(self.window,QtCore.QPoint())
+        self.assertEqual(reset_pos.y(),peek_pos.y())
+        self.assertEqual(apply_pos.y(),peek_pos.y())
+        self.assertLess(peek_pos.x(),reset_pos.x())
+        self.assertLess(reset_pos.x(),apply_pos.x())
+        self.window.search.setText('找不到的选项');QtTest.QTest.qWait(20)
+        self.assertTrue(reset_btn.isVisible());self.assertTrue(apply_btn.isVisible())
+        self.window.search.clear();QtTest.QTest.qWait(20)
+        reset_btn.click();QtTest.QTest.qWait(20)
+        self.assertIn(('input','Activate',['general','reset']),self.fixture.calls)
+        apply_btn.click();QtTest.QTest.qWait(20)
+        self.assertIn(('input','Activate',['general','apply']),self.fixture.calls)
+        self.window.resize(720,480);QtTest.QTest.qWait(40)
+        self.assertTrue(reset_btn.isVisible());self.assertTrue(apply_btn.isVisible())
+        self.assertLessEqual(reset_btn.mapTo(self.window,QtCore.QPoint(reset_btn.width(),0)).x(),self.window.width())
+        self.assertLessEqual(apply_btn.mapTo(self.window,QtCore.QPoint(apply_btn.width(),0)).x(),self.window.width())
 
 class DelayedFixture(Fixture):
     def call(self,module,method,args,callback):

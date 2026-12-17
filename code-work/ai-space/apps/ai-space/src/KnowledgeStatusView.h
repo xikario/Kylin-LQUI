@@ -26,6 +26,7 @@ struct KnowledgeStatusContext {
     int quotaGiB = 0;
     int cpuPercent = 0;
     int memoryMiB = 0;
+    QString cloudOcrSummary;
 };
 
 // Presentation only: the owner schedules statistics, work and destructive actions.

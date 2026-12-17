@@ -835,6 +835,13 @@ void SystemMonitor::drawSparkline(QPainter &p, const QRectF &rect,
         else
             path.lineTo(point);
     }
+    if (m_skin==Skin::Liquid) {
+        auto area=path;
+        area.lineTo(rect.bottomRight());area.lineTo(rect.bottomLeft());area.closeSubpath();
+        QLinearGradient fade(rect.topLeft(),rect.bottomLeft());
+        QColor color=accent;color.setAlpha(68);fade.setColorAt(0,color);
+        color.setAlpha(0);fade.setColorAt(1,color);p.fillPath(area,fade);
+    }
     p.setPen(QPen(accent, 1.3));
     p.setBrush(Qt::NoBrush);
     p.drawPath(path);
@@ -845,7 +852,7 @@ void SystemMonitor::drawMetricCard(QPainter &p, const QRect &rect,
                                    const QString &detail,
                                    double percent,
                                    const QColor &accent,
-                                   const QVector<double> &history)
+                                   const QVector<double> &history, bool hasCoreBars)
 {
     const Palette colors = paletteForSkin();
     if (m_premiumAesthetics) {
@@ -869,16 +876,17 @@ void SystemMonitor::drawMetricCard(QPainter &p, const QRect &rect,
         p.drawRoundedRect(rect, 10, 10);
     }
 
-    QFont titleFont = uiFont(2, true);
+    const bool liquid=m_skin==Skin::Liquid;
+    QFont titleFont = uiFont(liquid ? 4 : 2, true);
     p.setFont(titleFont);
-    p.setPen(colors.muted);
-    p.drawText(rect.adjusted(10, 8, -8, 0),
+    p.setPen(liquid ? colors.text : colors.muted);
+    p.drawText(rect.adjusted(liquid ? 14 : 10, 8, -8, 0),
                Qt::AlignLeft | Qt::AlignTop, title);
 
     const QRect ringRect(rect.left() + 12, rect.top() + 38, 66, 66);
     drawRing(p, ringRect, percent, accent, colors.track);
 
-    QFont valueFont = uiFont(7, true);
+    QFont valueFont = uiFont(liquid ? 9 : 7, true);
     p.setFont(valueFont);
     p.setPen(colors.text);
     p.drawText(ringRect, Qt::AlignCenter,
@@ -892,9 +900,12 @@ void SystemMonitor::drawMetricCard(QPainter &p, const QRect &rect,
     p.drawText(detailRect, Qt::AlignLeft | Qt::AlignVCenter |
                Qt::TextWordWrap, detail);
 
-    drawSparkline(p, QRectF(ringRect.right() + 12, ringRect.bottom() - 9,
-                            rect.right() - ringRect.right() - 22, 13),
-                  history, accent);
+    // Keep the CPU core hit targets clear. The other two cards have room
+    // for a full-width history strip below their readings.
+    const QRectF plot=liquid && !hasCoreBars
+        ? QRectF(rect.left()+14,rect.top()+112,rect.width()-28,rect.height()-125)
+        : QRectF(ringRect.right()+12,ringRect.bottom()-(liquid ? 14 : 9),rect.right()-ringRect.right()-22,13);
+    drawSparkline(p,plot,history,accent);
 }
 
 void SystemMonitor::drawButton(QPainter &p, const QRect &rect,
@@ -906,7 +917,7 @@ void SystemMonitor::drawButton(QPainter &p, const QRect &rect,
     p.setPen(QPen(border, 1));
     p.setBrush(background);
     p.drawRoundedRect(rect, 7, 7);
-    QFont buttonFont = uiFont(0, true);
+    QFont buttonFont = uiFont(m_skin==Skin::Liquid ? 2 : 0, true);
     p.setFont(buttonFont);
     p.setPen(foreground);
     p.drawText(rect, Qt::AlignCenter, text);
@@ -976,10 +987,11 @@ void SystemMonitor::drawHeader(QPainter &p, const Palette &colors)
         p.drawRoundedRect(QRect(1,1,logicalWidth()-2,HEADER_H),15,15);
     }
 
-    p.setBrush(QColor(16, 185, 129));
-    p.drawEllipse(QPoint(MARGIN + 6, HEADER_H / 2), 5, 5);
+    p.setPen(Qt::NoPen);
+    p.setBrush(m_skin==Skin::Liquid ? QColor("#84e8d7") : QColor(16,185,129));
+    p.drawEllipse(QPointF(MARGIN+6,HEADER_H/2),4,4);
 
-    QFont titleFont = uiFont(3, true);
+    QFont titleFont = uiFont(m_skin==Skin::Liquid ? 5 : 3, true);
     p.setFont(titleFont);
     p.setPen(colors.text);
     p.drawText(QRect(MARGIN + 22, 0, m_optimizeRect.left() - MARGIN - 30,
@@ -989,7 +1001,7 @@ void SystemMonitor::drawHeader(QPainter &p, const Palette &colors)
                    m_widgetTitle, Qt::ElideRight,
                    m_optimizeRect.left() - MARGIN - 34));
 
-    drawButton(p, m_optimizeRect, QStringLiteral("⚡ 立即刷新"),
+    drawButton(p, m_optimizeRect, QStringLiteral("立即刷新"),
                colors.cpu, QColor(colors.cpu.red(), colors.cpu.green(),
                                   colors.cpu.blue(), 25),
                QColor(colors.cpu.red(), colors.cpu.green(),
@@ -1161,7 +1173,7 @@ void SystemMonitor::paintEvent(QPaintEvent *event)
             if (auto *canvas = qobject_cast<DesktopCanvas *>(parentWidget())) {
                 const qreal inset=CohesiveGlass::DesktopInset;
                 const auto outline=GlassFinish::squirclePath(QRectF(rect()).adjusted(inset,inset,-inset,-inset),CohesiveGlass::CardRadius);
-                m_liquidGlassImage=GlassFinish::withEdge(GlassFinish::withScrim(canvas->renderLiquidGlass(geometry(),CohesiveGlass::CardRadius,outline),GlassFinish::scrim()),outline);
+                m_liquidGlassImage=GlassFinish::withEdge(GlassFinish::withScrim(canvas->renderLiquidGlass(geometry(),CohesiveGlass::CardRadius,outline),GlassFinish::scrim()),outline,false,CohesiveGlass::CardRadius);
                 QVector<QColor> cells;const auto sample=m_liquidGlassImage.scaled(12,8,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_ARGB32);
                 for(int y=1;y<sample.height()-1;++y)for(int x=1;x<sample.width()-1;++x)if(sample.pixelColor(x,y).alpha()>200)cells.append(sample.pixelColor(x,y));
                 const qreal lift=::Palette::toneLift(cells,::Palette::SecondaryTextContrast+.05,Qt::white);
@@ -1258,7 +1270,7 @@ void SystemMonitor::paintEvent(QPaintEvent *event)
 
     if (painter.clipRegion().intersects(cpuCard)) drawMetricCard(painter, cpuCard,
         QStringLiteral("CPU"), cpuDetail, m_cpuPercent,
-        colors.cpu, m_cpuHistory);
+        colors.cpu, m_cpuHistory, true);
     const int coreAreaX = cpuCard.left() + 92;
     const int coreAreaY = cpuCard.top() + 105;
     const int coreAreaW = cpuCard.right() - coreAreaX - 12;

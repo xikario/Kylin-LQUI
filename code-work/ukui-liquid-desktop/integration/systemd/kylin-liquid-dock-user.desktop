@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=kylin-liquid-dock
+Name[zh_CN]=麒麟液态任务栏
+Comment=Start kylin-liquid-dock via systemd --user
+Comment[zh_CN]=通过 systemd --user 启动独立液态任务栏
+Exec=/bin/sh -c "systemctl --user import-environment DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP QT_QPA_PLATFORMTHEME QT_IM_MODULE GTK_IM_MODULE XMODIFIERS LANG; systemctl --user start kylin-liquid-dock.service"
+Icon=ukui-panel
+Terminal=false
+OnlyShowIn=UKUI;
+NoDisplay=true
+X-UKUI-Autostart-Phase=Panel
+X-GNOME-Autostart-enabled=true
+X-Kylin-Lqui-Systemd=true
+Hidden=true

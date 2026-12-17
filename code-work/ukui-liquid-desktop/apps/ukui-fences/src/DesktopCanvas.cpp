@@ -10,6 +10,7 @@
 #include "VideoWallpaperTrial.h"
 #include "VideoWallpaperPreview.h"
 #include "VideoWallpaperCache.h"
+#include "FencesSafeMode.h"
 #include "FencesSettingsWindow.h"
 #include "WidgetResizeSnap.h"
 #include "../../../shared/async-work/BackgroundTask.h"
@@ -364,6 +365,9 @@ void openWallpaperSettings()
 
 QImage loadSystemWallpaperImage(const QSize &target)
 {
+    // Called only from BackgroundTask workers:
+    // DesktopCanvas::loadWallpaper() and the wallpaper-settings preview loader.
+    // The waitForFinished() below therefore never runs on the GUI thread.
     struct SchemaKey { const char *schema; const char *key; };
     static const SchemaKey candidates[] = {
         { "org.mate.background", "picture-filename" },
@@ -814,6 +818,7 @@ DesktopCanvas::DesktopCanvas(QWidget *parent)
         // Restore video only after the static fallback and desktop layout exist.
         // A failed file/driver is tried once per launch, without a restart loop.
         QTimer::singleShot(0, this, [this] {
+            if (fencesSafeMode()) return;
             if (m_videoTrial) return; // an explicit user action takes precedence
             const QString path = QSettings().value("wallpaper/videoPath").toString();
             if (!path.isEmpty() && !startVideoWallpaperTrial(path))
@@ -853,6 +858,8 @@ DesktopCanvas::~DesktopCanvas()
 
 void DesktopCanvas::showAndActivate()
 {
+    if (m_desktopHandOff) return;
+    const bool reclaim = m_userHidden && qEnvironmentVariableIsSet("UKUI_FENCES_MANAGED");
     m_userHidden = false;
     if (!m_initialWallpaperReady) return;
     show();
@@ -861,6 +868,8 @@ void DesktopCanvas::showAndActivate()
     lockToDesktopGeometry();
     setupAsDesktop();
     updateHotCornerGuards();
+    if (reclaim)
+        QProcess::startDetached("/usr/bin/systemctl", {"--user", "--no-block", "start", "ukui-fences-takeover.service"});
     emit desktopVisibilityChanged();
     QTimer::singleShot(250, this, [this] {
         if (!m_userHidden && isVisible())
@@ -870,10 +879,55 @@ void DesktopCanvas::showAndActivate()
 
 void DesktopCanvas::hideFences()
 {
+    handOffDesktop(false);
+}
+
+void DesktopCanvas::handOffDesktop(bool quit)
+{
+    if (m_desktopHandOff) return;
+    if (!qEnvironmentVariableIsSet("UKUI_FENCES_MANAGED")) {
+        finishDesktopExit(quit);
+        return;
+    }
+    // The login desktop may have been released. Don't hide the only visible
+    // surface until UKUI has actually mapped its replacement.
+    auto *helper = new QProcess(this);
+    m_desktopHandOff = helper;
+    const auto done = [this, helper, quit](bool ready) {
+        if (m_desktopHandOff != helper) return;
+        m_desktopHandOff = nullptr;
+        helper->deleteLater();
+        if (ready && !(quit && FileClipboard::busy())) {
+            finishDesktopExit(quit);
+            return;
+        }
+        auto *notice = LiquidDialog::createMessage(this, "已保留 Fences 桌面",
+            ready ? "文件操作尚未完成，请稍后退出。" : "尚未确认系统桌面可见，请稍后重试。",
+            QMessageBox::Information, QMessageBox::Ok);
+        notice->setAttribute(Qt::WA_DeleteOnClose);
+        notice->show();
+    };
+    connect(helper, QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [done](int status, QProcess::ExitStatus exit) { done(status == 0 && exit == QProcess::NormalExit); });
+    connect(helper, &QProcess::errorOccurred, this, [done](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) done(false);
+    });
+    const auto script = QDir(QCoreApplication::applicationDirPath())
+                            .absoluteFilePath("../libexec/ukui-liquid-desktop/session_bridge.py");
+    helper->start("/usr/bin/python3", {script, "--prepare-native"});
+    QTimer::singleShot(22000, helper, [helper] {
+        if (helper->state() != QProcess::NotRunning) helper->kill();
+    });
+}
+
+void DesktopCanvas::finishDesktopExit(bool quit)
+{
     m_userHidden = true;
     m_cutRefreshTimer->stop();
+    if (quit) saveLayout();
     hide();
     emit desktopVisibilityChanged();
+    if (quit) QApplication::quit();
 }
 
 void DesktopCanvas::toggleEditMode()
@@ -915,12 +969,7 @@ void DesktopCanvas::quitApp()
         notice->setAttribute(Qt::WA_DeleteOnClose); notice->show();
         return;
     }
-    m_userHidden = true;
-    saveLayout();
-    hide();
-    // 给 WM 一点时间处理，然后退出
-    QApplication::processEvents();
-    QApplication::quit();
+    handOffDesktop(true);
 }
 
 void DesktopCanvas::ensureTrashWatches()
@@ -1049,9 +1098,9 @@ void DesktopCanvas::restackDesktopLayer()
 
 void DesktopCanvas::applyX11DesktopHints()
 {
-    // 双桌面层：Peony 始终映射在最底层作保底，Fences 也是桌面类型，
-    // 但创建得更晚并在桌面层内置顶。这样 Win+D 仍显示 Fences，
-    // Fences 隐藏或崩溃时则立即露出 Peony。
+    // Offscreen Qt IDs are not X windows, even if DISPLAY is inherited.
+    // Peony overlaps briefly during a guarded login or native hand-off.
+    if (QGuiApplication::platformName() != "xcb") return;
     Display *display = XOpenDisplay(nullptr);
     if (!display)
         return;
@@ -1150,6 +1199,7 @@ void DesktopCanvas::applyX11DesktopHints()
 
 bool DesktopCanvas::x11ShowingDesktop() const
 {
+    if (QGuiApplication::platformName() != "xcb") return false;
     Display *display = XOpenDisplay(nullptr);
     if (!display)
         return false;
@@ -1185,6 +1235,7 @@ bool DesktopCanvas::x11ShowingDesktop() const
 
 void DesktopCanvas::setX11ShowingDesktop(bool showing) const
 {
+    if (QGuiApplication::platformName() != "xcb") return;
     Display *display = XOpenDisplay(nullptr);
     if (!display)
         return;
@@ -1337,6 +1388,7 @@ void DesktopCanvas::videoWallpaperStateChanged()
 }
 bool DesktopCanvas::startVideoWallpaperTrial(const QString &path)
 {
+    if (fencesSafeMode()) return false;
     m_pendingVideoWallpaper.clear();
     if(!m_videoTrial)m_videoTrial=new VideoWallpaperTrial(this,[this](const QImage &image){
         if(m_wallpaperSourceImage==image)return; // Startup already prepared this cached poster.

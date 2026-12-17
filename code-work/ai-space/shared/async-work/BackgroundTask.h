@@ -108,9 +108,9 @@ template <class Work, class Done> bool run(QObject *recipient, Work work, Done d
     auto *thread = QThread::create([work, result]() mutable { *result = work(); });
     registry->track(thread);
     const QPointer<Detail::Registry> guard(registry);
-    QObject::connect(thread, &QThread::finished, recipient, [result, done, guard] {
+    QObject::connect(thread, &QThread::finished, recipient, [result, done, guard]() mutable {
         if (guard && !guard->stopping())
-            done(*result);
+            done(std::move(*result));
     });
     thread->start();
     return true;

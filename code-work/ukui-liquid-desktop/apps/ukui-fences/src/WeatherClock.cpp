@@ -268,16 +268,18 @@ void WeatherClock::paint(QPainter &p,const QRectF &bounds,const QDateTime &now,c
         p.drawText(QRect(x,y,width,height),align|Qt::AlignVCenter,QFontMetrics(f).elidedText(str,Qt::ElideRight,width));
     };
     const auto dates=o.visibleDates(calendarShown);
+    // With the calendar beside the clock, give the time the full column.
+    const bool solo=!o.weather && dates==ClockStyle::NoDates;
     const int dateHeight=dates==ClockStyle::BothDates?34:dates==ClockStyle::CivilOnly?18:0;
     const int available=qMax(24,height-dateHeight-4);
     const bool twelve=o.digits==ClockStyle::TwelveHour;
     const int periodWidth=twelve?30:0;
     const int timeWidth=left-periodWidth;
-    int timeSize=qBound(24,qMin(left/3,available*3/4),60);
+    int timeSize=qBound(24,qMin(left/3,available*3/4),solo?76:60);
     const auto clock=now.time();
     const QString time=twelve?QString("%1:%2").arg((clock.hour()+11)%12+1).arg(clock.minute(),2,10,QChar('0')):clock.toString("HH:mm");
     QFont digits=p.font();
-    digits.setWeight(twelve?QFont::Light:QFont::Medium);
+    digits.setWeight(twelve || solo ? QFont::Light : QFont::Medium);
     digits.setPixelSize(timeSize);
     const qreal measured=QFontMetricsF(digits).horizontalAdvance(time);
     if(measured>timeWidth)timeSize=qMax(16,int(timeSize*timeWidth/measured));
@@ -290,14 +292,16 @@ void WeatherClock::paint(QPainter &p,const QRectF &bounds,const QDateTime &now,c
         p.setRenderHint(QPainter::Antialiasing);
         const QStringList parts={time.left(2),time.right(2)};
         for(int i=0;i<2;++i){
-            const int x=i*(tileWidth+gap);p.setPen(edge);p.setBrush(tile);
+            const int x=(solo?(left-2*tileWidth-gap)/2:0)+i*(tileWidth+gap);p.setPen(edge);p.setBrush(tile);
             p.drawRoundedRect(QRectF(x+.5,top+.5,tileWidth-1,timeHeight-1),8,8);
             line(x,top,tileWidth,timeHeight,parts[i],qMin(timeSize,tileWidth*2/3),ink,QFont::DemiBold,Qt::AlignCenter);
         }
     }else{
-        line(0,top,timeWidth,timeHeight,time,timeSize,ink,digits.weight(),Qt::AlignLeft);
+        const int advance=qRound(QFontMetricsF(digits).horizontalAdvance(time));
+        const int origin=solo?qMax(0,(timeWidth-advance)/2):0;
+        line(origin,top,timeWidth-origin,timeHeight,time,timeSize,ink,digits.weight(),Qt::AlignLeft);
         if(twelve){
-            const int x=qMin(timeWidth,qRound(QFontMetricsF(digits).horizontalAdvance(time))+4);
+            const int x=qMin(timeWidth,origin+advance+4);
             line(x,top+timeHeight/2-2,periodWidth,18,clock.hour()<12?"上午":"下午",11,muted,QFont::Medium,Qt::AlignLeft);
         }
     }

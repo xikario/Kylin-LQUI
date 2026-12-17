@@ -1,7 +1,7 @@
 """Light native settings vocabulary, inspired by the NextKde reference layout."""
 import re
 from PyQt5 import QtCore,QtGui,QtWidgets
-from ui_tokens import widget_colors
+from ui_tokens import widget_colors, RADII
 
 COLORS={'overview':'#5e70dd','fences':'#aa5ae3','panel':'#328bf0','launcher':'#fa9b37','ai':'#8067dc','input':'#45b8d1','space':'#32ad9a','peony':'#4d9adc','integration':'#42bc78'}
 DESCRIPTIONS={'panel:material':'挑选材质，让任务栏融入桌面。','panel:layout':'调整图标、托盘与任务栏布局。','panel:effects':'设置窗口的运动方式。','fences:appearance':'透明、光感与可读性，找到适合你的平衡。','ai:general':'模型、截图与对话，都在这里。','input:general':'字体、候选词与输入体验。','space:general':'管理本地知识库与检索偏好。','peony:general':'让文件管理更顺手。'}
@@ -11,22 +11,23 @@ QWidget{font-family:"Noto Sans CJK SC","Noto Sans";font-size:13px;}
 QFrame#sidebar{background:#f1f2f5;border:0;border-top-left-radius:12px;border-bottom-left-radius:12px;}
 QLabel{background:transparent;color:#232833;}
 QLabel#integratedBrand{font-size:16px;font-weight:500;}
-QToolButton[windowControl="true"]{background:transparent;border:0;border-radius:5px;padding:0;}
+QToolButton[windowControl="true"]{background:transparent;border:0;border-radius:%(control)spx;padding:0;}
 QToolButton[windowControl="true"]:hover{background:#e1e4e9;}
 QLabel#brand{font-size:27px;font-weight:700;}
 QLabel#title{font-size:27px;font-weight:700;}
 QLabel#subtitle,QLabel[note="true"]{color:#7a808a;}
 QLabel[section="true"]{font-size:12px;font-weight:600;color:#7c818b;padding:4px 0;}
-QListWidget#navigation{background:#fff;border:0;border-radius:18px;outline:0;padding:6px;}
-QListWidget#navigation::item{border:0;}
-QLineEdit#search{background:#e3e5eb;border:0;border-radius:15px;padding:8px 11px;}
-QFrame[card="true"]{background:#fff;border:1px solid #dce0e6;border-radius:19px;}
-QLineEdit,QComboBox,QPlainTextEdit,QListWidget{background:#f5f6f9;color:#262b34;border:1px solid #e1e5ec;border-radius:8px;padding:6px;selection-background-color:#d3e6ff;selection-color:#214e89;}
-QLineEdit:focus,QComboBox:focus,QPlainTextEdit:focus{border-color:#7bb2fa;}
+QListWidget#navigation{background:#fff;border:0;border-radius:%(card)spx;outline:0;padding:6px;}
+QListWidget#navigation::item{border:0;border-radius:%(item)spx;}
+QLineEdit#search{background:#e3e5eb;border:0;border-radius:%(control)spx;padding:8px 11px;}
+QFrame[card="true"]{background:#fff;border:1px solid #dce0e6;border-radius:%(card)spx;}
+QLineEdit,QComboBox,QPlainTextEdit,QListWidget{background:#f5f6f9;color:#262b34;border:1px solid #e1e5ec;border-radius:%(control)spx;padding:6px;selection-background-color:#d3e6ff;selection-color:#214e89;}
+QLineEdit:focus,QComboBox:focus,QPlainTextEdit:focus{border-color:#7bb2fa;border-radius:%(control)spx;}
 QComboBox{min-height:21px;padding-right:25px;}
 QComboBox::drop-down{border:0;width:24px;}
 QComboBox QAbstractItemView{background:#fff;color:#262b34;selection-background-color:#e0ecff;border:0;padding:5px;}
-QPushButton{background:#f2f4f8;color:#416086;border:1px solid #dce3ed;border-radius:10px;padding:7px 12px;}
+QPushButton{background:#f2f4f8;color:#416086;border:1px solid #dce3ed;border-radius:%(control)spx;padding:7px 12px;}
+QPushButton:focus{border-radius:%(control)spx;}
 QPushButton:hover{background:#e7effb;border-color:#b4ccec;}
 QPushButton:pressed,QPushButton:checked{background:#c6dcf8;border-color:#7eaddf;padding:8px 11px 6px 13px;}
 QPushButton:disabled{color:#a1a7b0;border-color:#e5e8ee;background:#f6f7fa;}
@@ -36,14 +37,14 @@ QPushButton[primary="true"]:pressed{background:#1763be;border-color:#125299;padd
 QPushButton[primary="true"]:disabled{background:#b3cbe6;color:#f8fbff;border-color:#b3cbe6;}
 QSlider::groove:horizontal{height:5px;background:#d8dce3;border-radius:2px;}
 QSlider::sub-page:horizontal{background:#63a8ff;border-radius:2px;}
-QSlider::handle:horizontal{width:19px;margin:-5px 0;background:#eaf2fc;border:1px solid #a7bbd3;border-radius:7px;}
+QSlider::handle:horizontal{width:19px;margin:-5px 0;background:#eaf2fc;border:1px solid #a7bbd3;border-radius:%(control)spx;}
 QScrollArea{background:transparent;border:0;}
 QScrollBar:vertical{width:6px;background:transparent;margin:4px 0;}
 QScrollBar::handle:vertical{background:#c2c7d0;min-height:35px;border-radius:3px;}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}
 QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:transparent;}
 QToolTip{color:#35455c;background:#f8faff;border:1px solid #c6d3e3;padding:7px;}
-'''
+''' % RADII
 
 def icon(module,size=24):
     pixmap=QtGui.QPixmap(size*2,size*2);pixmap.fill(QtCore.Qt.transparent)

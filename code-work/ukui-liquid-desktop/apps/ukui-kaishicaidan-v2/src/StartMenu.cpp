@@ -1923,11 +1923,15 @@ bool StartMenu::captureNextKdeBackdrop(std::function<void()> ready)
     if (!screen)
         return false;
 
-    // Capture while the menu is still hidden. Unlike the KWin6 effect, a Qt5
-    // client cannot sample the compositor framebuffer, so this snapshot is the
-    // portable V2 bridge for the backdrop texture used by the shader.
-    const QPixmap snapshot = screen->grabWindow(0, pos().x(), pos().y(),
-                                                 width(), height());
+    // grabWindow(0, ...) takes coordinates relative to screen->geometry().
+    // Subtract topLeft() so a secondary monitor does not double-offset.
+    const QRect screenGeo = screen->geometry();
+    const QPixmap snapshot = screen->grabWindow(
+        0,
+        pos().x() - screenGeo.x(),
+        pos().y() - screenGeo.y(),
+        width(),
+        height());
     if (snapshot.isNull()) {
         qWarning() << "[NextKdeGlass] screen backdrop capture failed";
         return false;
@@ -3583,6 +3587,10 @@ void StartMenu::openSettings()
     if (m_settingsOpen) return;
     m_settingsOpen = true;
     hideMenu();
+    // The settings window must never race a deferred close animation. At
+    // high DPR, constructing it can consume the entire animation interval.
+    m_popupMotion.stop();
+    hide();
     SettingsDialog dlg(this);
     dlg.exec();
     m_settingsOpen = false;

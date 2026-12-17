@@ -116,6 +116,9 @@ def prune_absent(
                         "清理需要临时事务日志，但已达到单库容量或磁盘保留上限；本次未提交的清理会回滚，请检查空间及容量设置后重试"
                     ) from error
 
+            import knowledge_writer
+
+            write = knowledge_writer.load(db)
             deleted = restored = last = 0
             next_progress = 0
             try:
@@ -130,12 +133,18 @@ def prune_absent(
                     for ident, original in rows:
                         last = ident
                         if Path(original).is_file():
-                            mark_availability(db, ident, True)
+                            if write:
+                                write("mark", (ident, True))
+                            else:
+                                mark_availability(db, ident, True)
                             restored += 1
                         else:
-                            delete_fts_document(db, ident)
-                            db.execute("DELETE FROM document_names_fts WHERE rowid=?", (ident,))
-                            db.execute("DELETE FROM documents WHERE id=?", (ident,))
+                            if write:
+                                write("remove", [ident])
+                            else:
+                                delete_fts_document(db, ident)
+                                db.execute("DELETE FROM document_names_fts WHERE rowid=?", (ident,))
+                                db.execute("DELETE FROM documents WHERE id=?", (ident,))
                             deleted += 1
                         if time.monotonic() >= next_progress:
                             emit(
@@ -146,7 +155,9 @@ def prune_absent(
                             )
                             next_progress = time.monotonic() + 2
                 check_storage()
-                db.commit()
+                if deleted:
+                    knowledge_writer.invalidate(db, write)
+                knowledge_writer.commit(db, write)
             except BaseException:
                 db.rollback()
                 raise
@@ -156,5 +167,6 @@ def prune_absent(
                 deleted=deleted,
                 restored=restored,
                 files_deleted=False,
+                writeBackend="rust" if write else "python",
                 message="只清理库内正文，原文件未删除；空闲页可复用，库文件不一定立即缩小",
             )

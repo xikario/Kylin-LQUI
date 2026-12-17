@@ -425,6 +425,9 @@ private:
     bool                m_layoutWriteBlocked = false;
     mutable QImage      m_logicalWallpaper;
     mutable qint64      m_logicalWallpaperKey = 0;
+    void handOffDesktop(bool quit);
+    void finishDesktopExit(bool quit);
+    QPointer<QProcess> m_desktopHandOff;
     bool                m_userHidden = false;
     bool                m_desktopCovered = false;
     QColor              m_defaultFenceColor { 0, 120, 215, 90 };

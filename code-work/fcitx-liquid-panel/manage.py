@@ -273,6 +273,32 @@ def stop():
             raise RuntimeError('Panel did not exit')
     print('Fcitx UI:', ui().stdout.strip())
 
+FCITX_USER_UNIT = CONFIG_HOME / 'systemd/user/fcitx-liquid-panel.service'
+
+
+def session_template(filename):
+    # Installed releases carry an immutable copy of the integration templates.
+    directory = ROOT / 'systemd'
+    if not directory.is_dir():
+        directory = ROOT.parent / 'ukui-liquid-desktop/integration/systemd'
+    return (directory / filename).read_bytes()
+
+
+def ensure_systemd_unit():
+    content = session_template(FCITX_USER_UNIT.name)
+    if FCITX_USER_UNIT.is_symlink():
+        raise RuntimeError('拒绝覆盖链接形式的用户单元')
+    # apply must not downgrade a newer integration unit or erase local edits.
+    # Only the versioned systemd installer upgrades an existing unit.
+    if FCITX_USER_UNIT.exists():
+        if b'Kylin-LQUI Fcitx Liquid Candidate Panel' not in FCITX_USER_UNIT.read_bytes():
+            raise RuntimeError('已有非托管输入法服务，未覆盖')
+    else:
+        _atomic_bytes(FCITX_USER_UNIT, content)
+        subprocess.run(['systemctl', '--user', 'daemon-reload'], check=True)
+    subprocess.run(['systemctl', '--user', 'enable', FCITX_USER_UNIT.name], check=True)
+
+
 def start():
     install_branding()
     ensure_config()
@@ -286,6 +312,17 @@ def start():
                  'org.freedesktop.DBus.NameHasOwner', 'org.kde.impanel')
     if 'true' in owner.stdout:
         raise RuntimeError('Another input panel owns org.kde.impanel; leaving it untouched')
+    installed = Path.home() / '.local/lib/fcitx-liquid-panel/current/build/fcitx-liquid-panel'
+    if installed.is_file() and FCITX_USER_UNIT.exists():
+        subprocess.run(['systemctl', '--user', 'start', 'fcitx-liquid-panel.service'], check=False)
+        for _ in range(50):
+            if status().returncode == 0:
+                sync_rime_pinyin()
+                print('Liquid panel started via systemd --user')
+                print('Fcitx UI:', ui().stdout.strip())
+                return
+            time.sleep(.1)
+        raise RuntimeError('Panel startup timed out')
     env = os.environ.copy()
     env['QT_QPA_PLATFORM'] = 'xcb'
     env['QT_QPA_PLATFORMTHEME'] = ''
@@ -306,6 +343,8 @@ def start():
     raise RuntimeError('Panel startup timed out')
 
 def apply():
+    if AUTOSTART.is_symlink() or (AUTOSTART.exists() and 'X-UKUI-FcitxLiquid=true' not in AUTOSTART.read_text()):
+        raise RuntimeError('已有非托管自启动条目，未覆盖')
     # Preserve a reviewable baseline, but restoration never overwrites user data.
     backup = ROOT / 'backups' / datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
     backup.mkdir(parents=True)
@@ -317,6 +356,7 @@ def apply():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
     (backup / 'before.json').write_text(json.dumps({'ui': ui().stdout.strip()}, ensure_ascii=False, indent=2))
+    ensure_systemd_unit()
     start()
     # Wait for the live protocol handshake before persisting login startup.
     for _ in range(40):
@@ -327,11 +367,7 @@ def apply():
         stop()
         raise RuntimeError('Fcitx did not switch to Kimpanel; startup was not installed')
     AUTOSTART.parent.mkdir(parents=True, exist_ok=True)
-    entry = ('[Desktop Entry]\nType=Application\nName=RIME液态输入法\n'
-             'Comment=Fcitx liquid candidate panel\n'
-             f'Exec=/usr/bin/python3 "{ROOT / "manage.py"}" start\n'
-             'Terminal=false\nX-UKUI-FcitxLiquid=true\nX-GNOME-Autostart-enabled=true\n')
-    AUTOSTART.write_text(entry)
+    _atomic_bytes(AUTOSTART, session_template('fcitx-liquid-panel-user.desktop'))
     install_settings_entry()
     print('Installed:', AUTOSTART)
     print('Baseline:', backup)
@@ -348,9 +384,11 @@ def restart():
     start()
 
 def restore():
+    if AUTOSTART.is_symlink() or (AUTOSTART.exists() and 'X-UKUI-FcitxLiquid=true' not in AUTOSTART.read_text()):
+        raise RuntimeError('Autostart entry is not ours; refusing to remove it')
+    if FCITX_USER_UNIT.is_file() and 'Kylin-LQUI Fcitx Liquid Candidate Panel' in FCITX_USER_UNIT.read_text():
+        subprocess.run(['systemctl', '--user', 'disable', '--now', FCITX_USER_UNIT.name], check=True)
     if AUTOSTART.exists():
-        if 'X-UKUI-FcitxLiquid=true' not in AUTOSTART.read_text():
-            raise RuntimeError('Autostart entry is not ours; refusing to remove it')
         AUTOSTART.unlink()
     stop()
     print('Restored the existing classic skin; Rime data was not changed')
@@ -375,6 +413,6 @@ if __name__ == '__main__':
             globals()[mode]()
         else:
             raise RuntimeError('Use apply, start, stop, restart, restore, settings, branding or status')
-    except (RuntimeError, ValueError, IndexError, subprocess.TimeoutExpired) as error:
+    except (RuntimeError, ValueError, IndexError, OSError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)

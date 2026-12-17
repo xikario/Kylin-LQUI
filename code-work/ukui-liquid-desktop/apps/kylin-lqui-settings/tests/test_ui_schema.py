@@ -18,6 +18,7 @@ class PinnedRows(unittest.TestCase):
     def test_page_commands_are_pinned(self):
         self.assertTrue(pinned_page_row(_actions('保存设置')))
         self.assertTrue(pinned_page_row(_actions('恢复默认', '应用')))
+        self.assertTrue(pinned_page_row({'fields':[{'kind':'tabs','label':'分类','options':['索引范围','云端 OCR']}],'actions':False,'attachments':[],'entity':''}))
 
     def test_mixed_rows_stay_with_their_fields(self):
         # AI 空间: 保存设置 used to drag 添加…/移除 to the page top.

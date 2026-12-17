@@ -13,6 +13,8 @@
 #include <QDebug>
 #include <QSettings>
 #include <QCryptographicHash>
+#include <QCoreApplication>
+#include <QThread>
 
 static QString fencesVideoPoster(const QString &path) {
     const QFileInfo video(path);
@@ -28,6 +30,10 @@ static QString fencesVideoPoster(const QString &path) {
 }
 
 static QString setting(const QString &schema,const QString &key) {
+    // Production callers run reload() on a worker (PanelController::refreshBackdrop
+    // -> BackgroundTask, and native_glass_bridge create). Never block the GUI thread.
+    if (QCoreApplication::instance() && QThread::currentThread() == QCoreApplication::instance()->thread())
+        return {};
     QProcess process;process.start("gsettings",{ "get",schema,key });
     if(!process.waitForFinished(1200)){process.kill();process.waitForFinished(500);return {};}
     if(process.exitCode()!=0)return {};

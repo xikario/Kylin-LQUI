@@ -1,0 +1,15 @@
+[package]
+name = "ai-space-writer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rusqlite = { version = "0.32.1", features = ["loadable_extension", "functions"] }
+serde_json = "1"
+
+[profile.release]
+strip = true

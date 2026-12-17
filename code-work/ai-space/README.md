@@ -1,8 +1,8 @@
-> 当前维护入口为 [Kylin-LQUI 统一仓库](../../README.md)，本目录保留 AI 空间的独立构建与运行能力。
+> 可独立构建，也可以作为 [Kylin-LQUI](https://github.com/xikario/Kylin-LQUI) 的组件使用。
 
 # AI空间
 
-独立的 Qt 5 本地文件检索应用，面向银河麒麟 V10 / UKUI X11。由 [桌面框架模块](../ukui-liquid-desktop) 的智能空间拆出，保留本地索引、OCR、结构化文档提取、知识库与独立界面；无需启动或安装 Fences。
+独立的 Qt 5 本地文件检索应用，面向银河麒麟 V10 / UKUI X11。由 [桌面框架模块](https://github.com/xikario/Kylin-LQUI/tree/main/code-work/ukui-liquid-desktop) 的智能空间拆出，保留本地索引、OCR、结构化文档提取、知识库与独立界面；无需启动或安装 Fences。
 
 当前版本 **0.1.1**。这是独立应用的初始版本，不是远程 AI 聊天客户端。默认检索和建库均在本机进行；用户显式配置的 Command / HTTP / D-Bus Provider 可调用外部程序或服务。
 
@@ -18,7 +18,7 @@ cmake --build build -j2
 
 开发构建会在构建目录生成相对路径的运行时副本；正式安装仅从自身安装前缀定位脚本和 Skill，不回退到开发者源码目录。源码中的 Python 工具修改后需重新执行构建以同步副本。
 
-系统缺少 Qt 开发文件时，可用 `-DAI_SPACE_QT_SDK_ROOT=/path/to/sdk`。无需引用另一个项目的源码。
+系统缺少 Qt 开发文件时，可用 `-DAI_SPACE_QT_SDK_ROOT=/path/to/sdk`。独立仓库默认使用 `vendor/lqui-settings`，统一仓库优先使用相邻的 `ukui-liquid-desktop/shared/settings`。可用 `-DLQUI_SETTINGS_SOURCE=/path/to/settings` 覆盖。启用原生工作进程需在配置时添加 `-DAI_SPACE_RUST=ON`，详见 [原生引擎](docs/NATIVE_WORKER.md)。
 
 安装到用户目录：
 
@@ -89,3 +89,5 @@ Python 测试使用临时文档。安装 `xvfb dbus-x11 x11-utils` 后启用真�
 ```
 
 发布和贡献约定见 [CONTRIBUTING](CONTRIBUTING.md)，变更见 [CHANGELOG](CHANGELOG.md)。
+
+可选的 [Rust 本地工作进程](docs/NATIVE_WORKER.md) 支持目录枚举、文本和 Office 解析、PDF 分页、OCR 工具调度与页缓存、分块、索引词预处理、只读 SQLite 检索、摘要引用、跨库排序、增量写入、全文索引维护、建库调度与断点恢复，沿用原有 AIKB 文件、FTS5 排序和引用。

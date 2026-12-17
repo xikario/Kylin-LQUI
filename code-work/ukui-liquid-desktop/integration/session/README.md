@@ -1,11 +1,22 @@
-# 桌面接管实验与恢复
+# 桌面与恢复
 
 以下相对命令均在桌面组件目录 `code-work/ukui-liquid-desktop/` 执行。若当前位于统一仓库根目录，请先运行 `cd code-work/ukui-liquid-desktop`。
-此工具让 Fences 在当前 X11 会话中短时独立承担桌面，并在到期、Fences 退出、隐藏或无响应后恢复原生 Peony 桌面。它不修改登录 provider、自启动或系统二进制；不是永久接管安装器。
 
-Fences 设置 → **桌面接管（实验）**提供 60 秒试运行与恢复。安装后还提供“恢复原生桌面服务”的应用入口，即使 Fences 不可用也能操作。
+在 UKUI X11 按 **Ctrl + Alt + Shift + P** 打开独立恢复窗口。重复按键会唤回同一窗口。液态桌面设置中的「桌面与恢复」展示当前桌面、任务栏和开始菜单的实时检测结果。恢复窗口的「恢复缺失组件」只处理缺失项，桌面消失时优先恢复原生 Peony。也可手动切换组件或查看本次登录的日志。切换前请完成文件操作并关闭对话框。
 
-从主仓库运行：
+```sh
+/usr/bin/python3 -B integration/session/install_recovery.py  # 单独安装到当前用户
+~/.local/bin/kylin-lqui-recovery                            # 直接打开窗口
+/usr/bin/python3 -B integration/session/recovery.py status   # 只读检查
+```
+
+快捷键监听和窗口分别由独立的用户服务管理。即使 Fences、任务栏或菜单退出，只要 X11、用户 systemd 和会话 D-Bus 正常，仍可调出窗口。
+
+## 开发者选项
+
+在恢复窗口勾选「开发者选项」可见 60 秒试运行。仅在两个桌面同时可见时启用。此工具让 Fences 在当前 X11 会话中短时独立承担桌面，并在到期、Fences 退出、隐藏或无响应后恢复原生 Peony 桌面。60 秒试运行不修改登录 provider。永久接管由 `integration/systemd/` 的 `ukui-fences.service`（XDG autostart 桥接 + `RestartSec=0.5`）承担；`--status` 的 `persistentTakeoverSupported` 为 true。`--restore` 在 `ukui-fences.service` 处于 active 时会停止该服务并启动 fallback 原生桌面，不会结束文件管理器 `peony`。
+
+在桌面组件目录运行以下命令。
 
 ```sh
 /usr/bin/python3 integration/session/session_bridge.py --status

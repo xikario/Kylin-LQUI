@@ -23,6 +23,10 @@ int main(int argc,char **argv)
 
     LquiEffects::setGpuAllowed(true);
     if(LiquidOpticsRenderer::gpuDisabled()!=qEnvironmentVariableIsSet("UKUI_LIQUID_GLASS_NO_GL"))return 4;
+    qputenv("UKUI_FENCES_SAFE_MODE","1");
+    if(!LiquidOpticsRenderer::gpuDisabled())return 6;
+    qunsetenv("UKUI_FENCES_SAFE_MODE");
+    if(LiquidOpticsRenderer::gpuDisabled()!=qEnvironmentVariableIsSet("UKUI_LIQUID_GLASS_NO_GL"))return 7;
     LiquidOpticsRenderer on;on.setWallpaper(wallpaper);
     if(on.renderPanel(QRect(0,0,320,220),16).isNull())return 5;
     if(app.arguments().contains("--gpu")&&!on.usedGpu())return 77; // no GL here: skip GPU half

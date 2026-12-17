@@ -16,6 +16,7 @@
 #include <QDir>
 #include <QDebug>
 #include <QHash>
+#include <QProcess>
 #include <algorithm>
 
 static void initializeTrayIcons() { Q_INIT_RESOURCE(tray_icons); }
@@ -66,6 +67,16 @@ PanelAgent::PanelAgent(CandidateWindow &window,QObject *parent)
     m_menu.setSeparatorsCollapsible(false);
     m_submenu.setSeparatorsCollapsible(false);
     m_menuPopupTimer.setSingleShot(true);
+    m_recoverTimer.setSingleShot(true);
+    m_stableTimer.setSingleShot(true);
+    connect(&m_recoverTimer,&QTimer::timeout,this,[this]{attemptBackendRecover();});
+    connect(&m_stableTimer,&QTimer::timeout,this,[this]{
+        if (!m_backendOwner.isEmpty()) {
+            m_recoverFailures=0;
+            m_recoverWindow.invalidate();
+            m_backendRecovering=false;
+        }
+    });
     connect(&m_menuPopupTimer,&QTimer::timeout,this,[this]{
         if (TrayMenu::pointerButtonDown()) {if(m_submenuWait.elapsed()<5000) m_menuPopupTimer.start(40);return;}
         m_menuPopupQueued=false;
@@ -80,11 +91,85 @@ PanelAgent::PanelAgent(CandidateWindow &window,QObject *parent)
     };
     connect(&m_menu,&QMenu::aboutToHide,this,rebuildAfterMenuHide);
     connect(&m_submenu,&QMenu::aboutToHide,this,rebuildAfterMenuHide);
-    connect(&m_tray,&QSystemTrayIcon::activated,this,[this](QSystemTrayIcon::ActivationReason reason){
-        if (reason==QSystemTrayIcon::Context) {m_window.hide();m_trayMenu.request(QCursor::pos());}
-        if (reason==QSystemTrayIcon::Trigger) send("TriggerProperty",{QString("/Fcitx/im")});
-    });
     rebuildMenu();
+}
+
+void PanelAgent::createTray() {
+    // Qt 5 caches the first tray backend choice. Do not even construct a
+    // QSystemTrayIcon until the SNI watcher reports a live host.
+    m_tray.reset(new QSystemTrayIcon);
+    connect(m_tray.get(),&QSystemTrayIcon::activated,this,[this](QSystemTrayIcon::ActivationReason reason){
+        if (reason==QSystemTrayIcon::Context) {m_window.hide();m_trayMenu.request(QCursor::pos());}
+        if (reason==QSystemTrayIcon::Trigger) {
+            if (m_backendStarted && m_backendOwner.isEmpty()) {
+                m_recoverFailures=0;
+                m_recoverWindow.invalidate();
+                m_backendRecovering=true;
+                refreshTray();
+                attemptBackendRecover();
+                return;
+            }
+            send("TriggerProperty",{QString("/Fcitx/im")});
+        }
+    });
+}
+
+namespace {
+const QString trayWatcher = QStringLiteral("org.kde.StatusNotifierWatcher");
+const QString trayPath = QStringLiteral("/StatusNotifierWatcher");
+}
+
+bool PanelAgent::ourTrayItem(const QString &service) const {
+    return service.startsWith(QStringLiteral("org.kde.StatusNotifierItem-%1-")
+                              .arg(QCoreApplication::applicationPid()));
+}
+
+void PanelAgent::trayHostChanged() {
+    ++m_trayGeneration;
+    m_trayRegistered=false;
+    m_trayAttempts=0;
+    m_trayProbe.start(250); // coalesce host replacement and Qt's own registration
+}
+
+void PanelAgent::trayItemRemoved(const QString &service) {
+    // Removal during our own repair must not reset the bounded retry budget.
+    if (m_trayRegistered && ourTrayItem(service)) trayHostChanged();
+}
+
+void PanelAgent::retryTray() {
+    static const int delays[]={350,750,1500,3000,5000};
+    if (m_trayAttempts<5) m_trayProbe.start(delays[m_trayAttempts++]);
+}
+
+void PanelAgent::checkTrayRegistration() {
+    auto request=QDBusMessage::createMethodCall(trayWatcher,trayPath,
+        QStringLiteral("org.freedesktop.DBus.Properties"),QStringLiteral("GetAll"));
+    request.setAutoStartService(false);
+    request<<trayWatcher;
+    const auto generation=m_trayGeneration;
+    auto *pending=new QDBusPendingCallWatcher(m_bus.asyncCall(request,1200),this);
+    connect(pending,&QDBusPendingCallWatcher::finished,this,[this,generation](QDBusPendingCallWatcher *call){
+        call->deleteLater();
+        if (generation!=m_trayGeneration) return;
+        const QDBusPendingReply<QVariantMap> reply=*call;
+        if (reply.isError() || !reply.value().value("IsStatusNotifierHostRegistered").toBool()) {
+            retryTray();
+            return;
+        }
+        const auto items=reply.value().value("RegisteredStatusNotifierItems").toStringList();
+        for (const auto &item:items) {
+            if (ourTrayItem(item)) { m_trayRegistered=true; return; }
+        }
+        if (m_trayAttempts>=5) {
+            qWarning()<<"[liquid-candidate] no SNI item; awaiting next host change";
+            return;
+        }
+        createTray();
+        m_tray->setIcon(m_trayIcon);
+        m_tray->setToolTip(m_trayTooltip);
+        m_tray->show();
+        retryTray();
+    });
 }
 
 bool PanelAgent::start() {
@@ -109,18 +194,100 @@ bool PanelAgent::start() {
     if (!m_bus.registerObject(path,this,QDBusConnection::ExportScriptableSlots)) return false;
     m_backendOwner=m_bus.interface()->serviceOwner(backend).value();
     if (!m_bus.registerService("org.kde.impanel")) return false;
+    m_backendStarted=true;
     auto *watcher=new QDBusServiceWatcher(backend,m_bus,QDBusServiceWatcher::WatchForOwnerChange,this);
     connect(watcher,&QDBusServiceWatcher::serviceOwnerChanged,this,[this](const QString &,const QString &,const QString &owner){
-        m_backendOwner=owner;
-        ++m_stateRevision; m_enabled=false;
-        m_window.clear(); m_properties.clear(); refreshTray(); rebuildMenu();
-        if (!owner.isEmpty()) QTimer::singleShot(200,this,[this]{announce();requestInitialState();});
+        handleBackendOwnerChanged(owner);
     });
     if(!m_keyboardLocks.start()) qWarning()<<"[liquid-candidate] Caps Lock indicator is unavailable";
     refreshTray();
-    m_tray.show();
+    m_trayProbe.setSingleShot(true);
+    connect(&m_trayProbe,&QTimer::timeout,this,&PanelAgent::checkTrayRegistration);
+    auto *trayOwner=new QDBusServiceWatcher(trayWatcher,m_bus,QDBusServiceWatcher::WatchForOwnerChange,this);
+    connect(trayOwner,&QDBusServiceWatcher::serviceOwnerChanged,this,&PanelAgent::trayHostChanged);
+    for (const auto &signal : {QStringLiteral("StatusNotifierHostRegistered"),
+                               QStringLiteral("StatusNotifierHostUnregistered")})
+        m_bus.connect(trayWatcher,trayPath,trayWatcher,signal,this,SLOT(trayHostChanged()));
+    m_bus.connect(trayWatcher,trayPath,trayWatcher,QStringLiteral("StatusNotifierItemUnregistered"),
+                  this,SLOT(trayItemRemoved(QString)));
+    trayHostChanged();
+    if (m_backendOwner.isEmpty()) scheduleBackendRecover();
     QTimer::singleShot(0,this,[this]{announce();requestInitialState();});
     return true;
+}
+
+void PanelAgent::handleBackendOwnerChanged(const QString &owner) {
+    m_backendOwner=owner;
+    ++m_stateRevision; m_enabled=false;
+    m_window.clear(); m_properties.clear(); rebuildMenu();
+    if (owner.isEmpty()) {
+        m_stableTimer.stop();
+        m_backendRecovering=true;
+        refreshTray();
+        scheduleBackendRecover();
+        return;
+    }
+    m_recoverTimer.stop();
+    m_backendRecovering=false;
+    m_stableTimer.start(30000);
+    refreshTray();
+    QTimer::singleShot(200,this,[this]{announce();requestInitialState();});
+}
+
+void PanelAgent::scheduleBackendRecover() {
+    if (!m_backendStarted || !m_backendOwner.isEmpty() || m_recoverTimer.isActive()) return;
+    if (!m_recoverWindow.isValid() || m_recoverWindow.elapsed()>60000) {
+        m_recoverWindow.restart();
+        m_recoverFailures=0;
+    }
+    if (m_recoverFailures>=3) {
+        m_backendRecovering=false;
+        refreshTray();
+        return;
+    }
+    static const int delays[]={500,1500,3000};
+    m_backendRecovering=true;
+    refreshTray();
+    m_recoverTimer.start(delays[qMin(m_recoverFailures,2)]);
+}
+
+void PanelAgent::attemptBackendRecover() {
+    if (!m_backendStarted || !m_backendOwner.isEmpty()) return;
+    if (!m_recoverWindow.isValid() || m_recoverWindow.elapsed()>60000) {
+        m_recoverWindow.restart();
+        m_recoverFailures=0;
+    }
+    if (m_recoverFailures>=3) {
+        m_backendRecovering=false;
+        refreshTray();
+        return;
+    }
+    ++m_recoverFailures;
+    m_backendRecovering=true;
+    refreshTray();
+    auto call=QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.DBus"),
+        QStringLiteral("/org/freedesktop/DBus"),
+        QStringLiteral("org.freedesktop.DBus"),
+        QStringLiteral("StartServiceByName"));
+    call<<QStringLiteral("org.fcitx.Fcitx")<<uint(0);
+    auto *watcher=new QDBusPendingCallWatcher(m_bus.asyncCall(call),this);
+    connect(watcher,&QDBusPendingCallWatcher::finished,this,[this](QDBusPendingCallWatcher *pending){
+        QDBusPendingReply<uint> reply=*pending;
+        pending->deleteLater();
+        if (!m_backendOwner.isEmpty()) return;
+        if (reply.isError())
+            QProcess::startDetached(QStringLiteral("fcitx"),{QStringLiteral("-r"),QStringLiteral("-d")});
+        scheduleBackendRecover();
+    });
+}
+
+void PanelAgent::restartFcitxEngine() {
+    m_recoverFailures=0;
+    m_recoverWindow.invalidate();
+    m_backendRecovering=true;
+    refreshTray();
+    QProcess::startDetached(QStringLiteral("fcitx"),{QStringLiteral("-r"),QStringLiteral("-d")});
 }
 bool PanelAgent::validCaller() const {
     // Exported methods only accept our Fcitx instance. Local calls are used by
@@ -224,11 +391,16 @@ void PanelAgent::rebuildMenu() {
     for (const auto &property:m_properties) addProperty(&m_menu,property);
     if (!m_properties.isEmpty()) m_menu.addSeparator();
     connect(m_menu.addAction(QStringLiteral("Fcitx 输入法管理")),&QAction::triggered,this,[this]{send("Configure");});
+    connect(m_menu.addAction(QStringLiteral("重启输入法引擎（Fcitx）")),&QAction::triggered,this,[this]{restartFcitxEngine();});
     connect(m_menu.addAction(QStringLiteral("退出液态输入法（恢复系统候选窗）")),&QAction::triggered,this,[]{
-        // Only remove the desktop entry authored by this project.
-        const QString file=QDir::homePath()+"/.config/autostart/fcitx-liquid-panel.desktop";
-        QFile desktop(file);
-        if (desktop.open(QIODevice::ReadOnly) && desktop.readAll().contains("X-UKUI-FcitxLiquid=true")) { desktop.close(); QFile::remove(file); }
+        // The desktop bridge and the systemd enablement are a single choice.
+        const QString settings=qEnvironmentVariable("XDG_CONFIG_HOME", QDir::homePath()+"/.config");
+        QFile desktop(settings+"/autostart/fcitx-liquid-panel.desktop");
+        if (desktop.open(QIODevice::ReadOnly) && desktop.readAll().contains("X-UKUI-FcitxLiquid=true")) {
+            desktop.close();
+            desktop.remove();
+            QProcess::startDetached("/usr/bin/systemctl", {"--user", "disable", "fcitx-liquid-panel.service"});
+        }
         QCoreApplication::quit();
     });
 }
@@ -282,7 +454,14 @@ void PanelAgent::refreshTray() {
     if(!im.isEmpty() && isRime && caps && m_enabled)
         mode+=latin?QStringLiteral(" · Rime 英文模式"):QStringLiteral(" · Rime 中文模式");
     m_trayLabel=label;
-    m_tray.setToolTip(name+QStringLiteral(" · ")+mode+QStringLiteral("\nRIME液态输入法"));
+    m_trayTooltip=name+QStringLiteral(" · ")+mode+QStringLiteral("\nRIME液态输入法");
+    if (m_backendStarted && m_backendOwner.isEmpty()) {
+        const bool autoRetry=m_backendRecovering && m_recoverFailures<3;
+        m_trayTooltip=autoRetry
+            ? QStringLiteral("正在自动重连输入法引擎…\nRIME液态输入法")
+            : QStringLiteral("输入法引擎已停止，点击重试\nRIME液态输入法");
+    }
+    if (m_tray) m_tray->setToolTip(m_trayTooltip);
     const QString resource=asset.isEmpty()?QString():QString(":/fcitx-liquid/tray/%1.png").arg(asset);
     const QString visual=label+":"+color.name()+":"+themeIcon+":"+resource;
     if(visual==m_trayVisual) return;
@@ -302,10 +481,11 @@ void PanelAgent::refreshTray() {
         p.drawText(pixmap.rect(),Qt::AlignCenter,label);
         icon=QIcon(pixmap);
     }
-    m_tray.setIcon(icon);
+    m_trayIcon=icon;
+    if (m_tray) m_tray->setIcon(icon);
 }
 QVariantMap PanelAgent::trayStatus() const {
-    return {{"trayLabel",m_trayLabel},{"trayTooltip",m_tray.toolTip()},{"trayIcon",m_trayIconSource},
+    return {{"trayRegistered",m_trayRegistered},{"trayLabel",m_trayLabel},{"trayTooltip",m_trayTooltip},{"trayIcon",m_trayIconSource},
             {"inputEnabled",m_enabled},{"capsLock",m_keyboardLocks.capsLock()}};
 }
 void PanelAgent::ExecMenu(const QStringList &properties) {

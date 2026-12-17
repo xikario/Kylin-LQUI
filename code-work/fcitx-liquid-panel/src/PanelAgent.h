@@ -7,6 +7,9 @@
 #include "TrayMenu.h"
 #include "CapsLockMonitor.h"
 #include <QPointer>
+#include <memory>
+#include <QTimer>
+#include <QElapsedTimer>
 class SettingsDialog;
 
 class PanelAgent : public QObject, protected QDBusContext {
@@ -35,27 +38,49 @@ public slots:
     void RegisterProperties(const QStringList &properties);
     void UpdateProperty(const QString &property);
     void ExecMenu(const QStringList &properties);
+private slots:
+    void trayHostChanged();
+    void trayItemRemoved(const QString &service);
 private:
+    void createTray();
+    void checkTrayRegistration();
+    void retryTray();
+    bool ourTrayItem(const QString &service) const;
     bool validCaller() const;
     void rebuildMenu();
     void refreshTray();
     void requestInitialState();
     void addProperty(QMenu *menu,const QString &property);
+    void handleBackendOwnerChanged(const QString &owner);
+    void scheduleBackendRecover();
+    void attemptBackendRecover();
+    void restartFcitxEngine();
     CandidateWindow &m_window;
     QDBusConnection m_bus;
-    QSystemTrayIcon m_tray;
+    std::unique_ptr<QSystemTrayIcon> m_tray;
+    QTimer m_trayProbe;
+    quint64 m_trayGeneration=0;
+    int m_trayAttempts=0;
+    bool m_trayRegistered=false;
     CapsLockMonitor m_keyboardLocks;
-    QString m_trayLabel, m_trayVisual, m_trayIconSource;
+    QString m_trayLabel, m_trayVisual, m_trayIconSource, m_trayTooltip;
+    QIcon m_trayIcon;
     bool m_enabled=false;
     quint64 m_stateRevision=0;
     QMenu m_menu, m_submenu;
     QStringList m_properties;
     QString m_backendOwner;
     QTimer m_menuPopupTimer;
+    QTimer m_recoverTimer;
+    QTimer m_stableTimer;
     QElapsedTimer m_submenuWait;
+    QElapsedTimer m_recoverWindow;
     QStringList m_pendingMenuProperties;
     bool m_menuPopupQueued=false;
     bool m_menuRebuildPending=false;
+    bool m_backendStarted=false;
+    bool m_backendRecovering=false;
+    int m_recoverFailures=0;
     TrayMenu m_trayMenu;
 };
 

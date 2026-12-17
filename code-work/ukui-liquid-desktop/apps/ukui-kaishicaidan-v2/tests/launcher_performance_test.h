@@ -1,5 +1,7 @@
 #pragma once
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 // Uses the real opening/refresh paths, isolated files and a gated FIFO. No
 // sleeps in a fake backend and no wall-clock performance pass/fail threshold.
@@ -118,8 +120,17 @@ public:
             newest.desktopPath=data+"/applications/newest-entry.desktop";
             menu.m_allApps.append(newest);
             menu.m_searchEdit->setText("Newest");
-            QFile release(recent); release.open(QIODevice::WriteOnly);
-            release.write(saved); release.close(); QFile::remove(recent); write(recent,saved);
+            // The FIFO only gates open(). A reader may close immediately on
+            // EOF, so writing bytes here can send SIGPIPE to the test itself.
+            int writer = -1;
+            const bool connected = wait([&] {
+                if (writer < 0) writer = ::open(QFile::encodeName(recent).constData(), O_WRONLY | O_NONBLOCK);
+                return writer >= 0;
+            });
+            check(connected, "usage reader reached the FIFO");
+            const bool restored = QFile::remove(recent) && write(recent, saved);
+            if (writer >= 0) ::close(writer);
+            check(restored, "usage fixture restored before the queued refresh");
             check(wait([&]{return !menu.m_usageRefreshBusy;}),"superseded usage snapshot completes using latest catalog");
             bool retained=false; for (const auto &entry:menu.m_allApps) retained=retained || entry.desktopPath==newest.desktopPath;
             check(retained && menu.m_searchEdit->text()=="Newest","stale usage completion cannot replace newer catalog or typed search");

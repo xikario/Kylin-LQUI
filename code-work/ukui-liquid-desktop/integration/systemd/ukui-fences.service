@@ -1,0 +1,21 @@
+[Unit]
+Description=Kylin-LQUI Fences Desktop & Widgets
+PartOf=graphical-session.target
+After=graphical-session.target
+Wants=ukui-fences-takeover.service
+Conflicts=ukui-fences-fallback.service
+OnFailure=ukui-fences-fallback.service
+StartLimitIntervalSec=30
+StartLimitBurst=3
+
+[Service]
+Type=simple
+Environment=UKUI_FENCES_MANAGED=1
+ExecStart=/usr/bin/python3 %h/.local/bin/ukui-fences-watchdog.py
+Restart=on-failure
+RestartSec=0.5
+TimeoutStopSec=5
+KillMode=mixed
+
+[Install]
+WantedBy=graphical-session.target

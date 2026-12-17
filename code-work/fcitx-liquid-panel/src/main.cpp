@@ -1,5 +1,6 @@
 #include "PanelAgent.h"
 #include "LiquidPopup.h"
+#include "CrashTrace.h"
 #include <QDBusInterface>
 #include "SettingsDialog.h"
 #include "SettingsBridge.h"
@@ -17,6 +18,7 @@
 static int signalFds[2];
 static void signalHandler(int) { const char byte=1; const auto ignored=::write(signalFds[0],&byte,1); (void)ignored; }
 int main(int argc,char **argv) {
+    LquiCrashGuard::install("fcitx-liquid-panel");
     // One physical coordinate space for Fcitx/X11, including 150% desktops.
     qputenv("QT_AUTO_SCREEN_SCALE_FACTOR","0"); qputenv("QT_SCALE_FACTOR","1");
     qunsetenv("QT_SCREEN_SCALE_FACTORS");

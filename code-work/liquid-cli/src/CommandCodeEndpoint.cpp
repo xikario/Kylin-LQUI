@@ -1,3 +1,4 @@
+#include "LiquidDialog.h"
 #include "CommandCodeEndpoint.h"
 #include <QApplication>
 #include <QComboBox>
@@ -218,5 +219,7 @@ void showCommandCodeEndpoint(QWidget *owner,const QString &selectedModel,
         if(!onSaved(value)){note->setText("CLI 服务已保存，小站模型选择保存失败，请检查小站配置文件权限。");return;}
         key->clear();url->setText(base);note->setText("已保存 · "+selected);
     });
+    // The settings host owns neither the window nor its form fields.
+    LiquidDialog::install(dialog);
     dialog->show();dialog->raise();dialog->activateWindow();
 }

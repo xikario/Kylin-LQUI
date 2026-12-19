@@ -34,6 +34,11 @@ class GuardTest(unittest.TestCase):
         context=patch.object(guard.subprocess,'Popen',side_effect=spawn);context.start();self.addCleanup(context.stop)
         for sig in (signal.SIGTERM,signal.SIGINT,signal.SIGHUP,signal.SIGQUIT):self.addCleanup(signal.signal,sig,signal.getsignal(sig))
         for context in [patch.object(guard,'x_alive',return_value=True),patch.object(guard,'EXTERNAL_STOP_GRACE',0),patch.object(guard,'NATIVE_RESTART_BACKOFF',0)]:context.start();self.addCleanup(context.stop)
+        # Keep decisions independent of the developer's actual login state.
+        bus = patch.object(guard.SessionLifetime, 'property', return_value=None)
+        bus.start(); self.addCleanup(bus.stop)
+        session = patch.dict(os.environ, XDG_SESSION_ID='')
+        session.start(); self.addCleanup(session.stop)
         self.assertFalse(hasattr(guard,'native_fallback'))
     def plugin_dir(self):
         return self.root/'.local/lib/ukui-panel-liquid/plugins'
@@ -112,6 +117,42 @@ class GuardTest(unittest.TestCase):
             self.assertEqual(guard.main(),0)
         self.assertFalse((self.root/'kylin-lqui-panel-failed.json').exists())
         self.assertIn('session-ended',[e['event'] for e in self.events()])
+    def test_reboot_while_x_is_still_alive_does_not_trip_fuse(self):
+        with patch.object(guard.SessionLifetime, 'property', side_effect=lambda system, *a: system), \
+             patch.object(guard.subprocess, 'Popen', return_value=FakeChild(1, 1)) as spawn:
+            self.assertEqual(guard.main(), 0)
+            self.assertEqual(spawn.call_count, 1)
+        self.assertFalse((self.root/'kylin-lqui-panel-failed.json').exists())
+        self.assertEqual(self.events()[-1]['reason'], 'system-shutdown')
+
+    def test_graphical_target_stops_during_exit_grace(self):
+        with patch.object(guard.SessionLifetime, 'target_state', side_effect=['active', 'active', 'inactive']), \
+             patch.object(guard.subprocess, 'Popen', return_value=FakeChild(1, 1)) as spawn:
+            self.assertEqual(guard.main(), 0)
+            self.assertEqual(spawn.call_count, 1)
+        self.assertEqual(self.events()[-1]['reason'], 'graphical-session-stopped')
+
+    def test_termination_while_waiting_does_not_recover(self):
+        def request_stop(_):
+            signal.raise_signal(signal.SIGTERM)
+        with patch.object(guard.time, 'sleep', side_effect=request_stop), \
+             patch.object(guard.subprocess, 'Popen', return_value=FakeChild(1, 1)) as spawn:
+            self.assertEqual(guard.main(), 0)
+            self.assertEqual(spawn.call_count, 1)
+        self.assertFalse((self.root/'kylin-lqui-panel-failed.json').exists())
+
+    def test_inactive_target_without_transition_is_not_logout(self):
+        with patch.object(guard.SessionLifetime, 'target_state', return_value='inactive'):
+            lifetime = guard.SessionLifetime()
+            self.assertIsNone(lifetime.ending())
+            lifetime.session = self.root/'session'
+            lifetime.session.write_text('STATE=online\nACTIVE=0\n')
+            self.assertIsNone(lifetime.ending())
+            lifetime.session.write_text('STATE=closing\n')
+            self.assertEqual(lifetime.ending(), 'login-closing')
+            lifetime.session.unlink()
+            self.assertEqual(lifetime.ending(), 'login-removed')
+
     def test_crash_records_signal_name(self):
         children=[FakeChild(101,-signal.SIGSEGV),FakeChild(102,0)]
         with patch.object(guard.subprocess,'Popen',side_effect=children), \

@@ -88,6 +88,48 @@ class Review(unittest.TestCase):
                 self.assertEqual(self.writes()[-1][2][1],'choice')
                 self.window.search.setFocus();self.window.receive_page(data)
                 self.assertIn('new',self.window.fields)
+    def test_failed_switch_restores_backend_value_without_replaying(self):
+        self.fields([dict(kind='boolean', id='test', name='switch', label='示例开关', value=False)])
+        calls = []
+        def reject(module, method, args, done):
+            calls.append(method)
+            done(dict(ok=False, error='没有权限'))
+        self.fixture.call = reject
+        button = self.window.fields['test']['control']
+        button.click()
+        self.assertFalse(button.isChecked())
+        self.assertEqual(calls, ['Set'])
+        self.assertEqual(self.window.message.text(), '没有权限')
+
+    def test_settings_sheet_is_local_and_cancel_is_default(self):
+        from prompt_sheet import Sheet, ColorSheet
+        for dark in (False, True):
+            if dark:
+                self.window.toggle_theme()
+            sheet = Sheet(self.window, '恢复设置？')
+            sheet.add_buttons('恢复默认', risky=True)
+            sheet.show()
+            QtTest.QTest.qWait(20)
+            self.assertTrue(sheet.windowFlags() & QtCore.Qt.FramelessWindowHint)
+            self.assertTrue(sheet.cancel.isDefault())
+            self.assertEqual(sheet.grab().toImage().pixelColor(0,0).alpha(), 0)
+            QtTest.QTest.keyClick(sheet, QtCore.Qt.Key_Return)
+            self.assertEqual(sheet.result(), QtWidgets.QDialog.Rejected)
+            color = ColorSheet(self.window, QtGui.QColor('#124578'))
+            color.show()
+            color.channels[1][0].setValue(255)
+            self.assertEqual(color.hex.text(), '#12ff78')
+            color.hex.selectAll()
+            QtTest.QTest.keyClicks(color.hex, '#123')
+            self.assertFalse(color.confirm.isEnabled())
+            QtTest.QTest.keyClicks(color.hex, '456')
+            self.assertTrue(color.confirm.isEnabled())
+            self.assertEqual(color.color.name(), '#123456')
+            color.reject()
+            sheet.deleteLater()
+            color.deleteLater()
+        self.assertFalse(self.writes())
+
     def test_stale_action_reply_still_releases_its_button(self):
         pending=[];original=self.fixture.call
         def call(module,method,args,callback):

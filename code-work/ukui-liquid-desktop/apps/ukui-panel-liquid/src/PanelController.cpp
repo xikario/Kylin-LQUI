@@ -66,6 +66,22 @@ static bool sameMaterialRect(const QRect &a,const QRect &b) {
 #include "../../../shared/effects/CastingWatch.h"
 
 namespace {
+void updateSliderReadout(QSlider *w, int value)
+{
+    if (!w) return;
+    QWidget *parent = w->parentWidget();
+    if (!parent) return;
+    QLabel *number = nullptr;
+    for (auto *label : parent->findChildren<QLabel *>(QString(), Qt::FindDirectChildrenOnly)) {
+        if (label->property("sliderValue").toBool()) {
+            number = label;
+            break;
+        }
+    }
+    if (!number) return;
+    const QString suffix = w->property("settingsSuffix").toString();
+    number->setText(QString::number(value) + suffix);
+}
 void addPanelLayoutSettings(QFormLayout *form, QWidget *dialog, QWidget *panel,
                             const QString &preferences)
 {
@@ -75,9 +91,9 @@ void addPanelLayoutSettings(QFormLayout *form, QWidget *dialog, QWidget *panel,
     auto *row=new QWidget(dialog);
     auto *layout=new QHBoxLayout(row);layout->setContentsMargins(0,0,0,0);
     auto *length=new QSlider(Qt::Horizontal,row);
-    length->setObjectName("liquidPanelCenteredLength");length->setRange(30,95);
+    length->setObjectName("liquidPanelCenteredLength");length->setProperty("settingsSuffix","%");length->setRange(30,95);
     length->setToolTip("默认保持这个居中宽度。应用增多时，只缩小应用图标和间距；不会改变总长度。");
-    auto *number=new QLabel(row);number->setMinimumWidth(42);
+    auto *number=new QLabel(row);number->setProperty("sliderValue",true);number->setMinimumWidth(42);
     layout->addWidget(length);layout->addWidget(number);form->addRow("基础长度（%）",row);
     auto *expand=new QCheckBox("应用增多时自动延长",dialog);expand->setObjectName("liquidDockAutoExpand");form->addRow(expand);
     expand->setToolTip("默认关闭。只有主动开启本项，任务栏才随应用数量增长至指定上限。");
@@ -135,7 +151,7 @@ PanelController::PanelController(QObject *parent):QObject(parent) {
         settingsDialog(owner);if(!m_dialog)return nullptr;
         auto *tabs=m_dialog->findChild<QTabBar*>("liquidPanelSettingsTabs");auto *stack=m_dialog->findChild<QStackedWidget*>("liquidPanelSettingsStack");
         const int index=page=="layout"?1:page=="effects"?2:0;if(tabs)tabs->setCurrentIndex(index);return stack?stack->widget(index):nullptr;
-    },[]{return QJsonArray{QJsonObject{{"id","material"},{"title","任务栏材质"},{"group","任务栏"}},QJsonObject{{"id","layout"},{"title","Dock 与托盘"},{"group","任务栏"}},QJsonObject{{"id","effects"},{"title","窗口与动画"},{"group","窗口"}}};},this);
+    },[]{return QJsonArray{QJsonObject{{"id","material"},{"title","任务栏材质"},{"group","任务栏"}},QJsonObject{{"id","layout"},{"title","任务栏布局与托盘"},{"group","任务栏"}},QJsonObject{{"id","effects"},{"title","窗口与动画"},{"group","窗口"}}};},this);
     settingsBridge->registerOnSession();
     WindowEffectsSettings::recoverPendingTrial();
     QSettings s(configFile(),QSettings::IniFormat);
@@ -323,50 +339,68 @@ void PanelController::applyMaterialPreset(const QString &style) {
         m_surface.highlight=.22;m_chroma=.62;m_transparency=.10;m_pointerHighlight=.06;
     } else {
         m_materialStyle="liquid";m_refraction=CohesiveGlass::Refraction;m_clarity=CohesiveGlass::Clarity;m_liquidStrength=CohesiveGlass::Strength;m_surface.opacity=CohesiveGlass::Tint;
-        m_surface.highlight=CohesiveGlass::Highlight;m_chroma=CohesiveGlass::Chroma;m_transparency=.18;m_pointerHighlight=0.;m_surface.radius=CohesiveGlass::DockRadius;
+        m_surface.highlight=CohesiveGlass::Highlight;m_chroma=CohesiveGlass::Chroma;m_transparency=.18;m_pointerHighlight=0.;
     }
     if(m_dialog)if(auto *radius=m_dialog->findChild<QSlider*>("liquidPanelRadius")){const QSignalBlocker blocker(radius);radius->setValue(qRound(m_surface.radius));}
     apply();
 }
-void PanelController::resetAppearanceAndLayoutDefaults(QWidget *owner) {
-    const bool followChanged=!m_followWallpaper;
-    m_enabled=true;m_followWallpaper=true;m_reducedMotion=false;
-    m_dockAdaptive=true;m_dockClickFeedback=true;m_dockMagnification=false;
-    applyMaterialPreset("liquid");
-    if(followChanged)updateWallpaperWatchers();
-    refreshBackdrop();
-
-    if(auto *compat=owner?owner->findChild<PanelLayoutCompat *>(QString(),Qt::FindDirectChildrenOnly):nullptr) {
-        if(compat->supported()) {
-            compat->setCentered(false,68);
-            compat->setAutoExpand(false,98);
+void PanelController::resetDefaults(QWidget *owner, ResetScope scope) {
+    if (!m_dialog) return;
+    const auto setCheck = [this](const char *name, bool value) {
+        if (auto *w = m_dialog->findChild<QCheckBox *>(name)) {
+            const QSignalBlocker block(w);
+            w->setChecked(value);
         }
-    }
-    QSettings saved(configFile(),QSettings::IniFormat);
-    saved.setValue("tray/maxColumns",3);saved.sync();
-    qApp->setProperty("liquidTrayMaxColumns",3);
-
-    if(!m_dialog)return;
-    auto setCheck=[this](const char *name,bool value){
-        if(auto *control=m_dialog->findChild<QCheckBox *>(name)){const QSignalBlocker blocker(control);control->setChecked(value);}
     };
-    auto setSlider=[this](const char *name,int value){
-        if(auto *control=m_dialog->findChild<QSlider *>(name)){const QSignalBlocker blocker(control);control->setValue(value);}
+    const auto setSlider = [this](const char *name, int value) {
+        if (auto *w = m_dialog->findChild<QSlider *>(name)) {
+            const QSignalBlocker block(w);
+            w->setValue(value);
+            updateSliderReadout(w, value);
+        }
     };
-    setCheck("liquidPanelFollowWallpaper",true);setCheck("liquidPanelReducedMotion",false);
-    setCheck("liquidDockAdaptive",true);setCheck("liquidDockClickFeedback",true);
-    setCheck("liquidDockHoverMagnification",false);setCheck("liquidDockAutoExpand",false);
-    setCheck("liquidPanelCentered",false);
-    setSlider("liquidPanelCenteredLength",68);setSlider("liquidDockMaximumLength",98);
-    setSlider("liquidTrayMaxColumns",3);
-    if(auto *length=m_dialog->findChild<QSlider *>("liquidPanelCenteredLength")) {
-        if(auto *number=length->parentWidget()->findChild<QLabel *>())number->setText("68%");
-        length->parentWidget()->setEnabled(false);
+    if (scope == ResetScope::All) {
+        m_enabled = m_followWallpaper = true;
+        applyMaterialPreset("liquid");
+        updateWallpaperWatchers();
+        refreshBackdrop();
+        setCheck("liquidPanelFollowWallpaper", true);
     }
-    if(auto *expand=m_dialog->findChild<QCheckBox *>("liquidDockAutoExpand"))expand->setEnabled(false);
-    if(auto *maximum=m_dialog->findChild<QSlider *>("liquidDockMaximumLength"))maximum->setEnabled(false);
-    if(auto *dockHover=m_dialog->findChild<QCheckBox *>("liquidDockClickFeedback"))dockHover->setEnabled(true);
-    if(auto *magnify=m_dialog->findChild<QCheckBox *>("liquidDockHoverMagnification"))magnify->setEnabled(true);
+    if (scope != ResetScope::Interaction) {
+        auto *compat = owner ? owner->findChild<PanelLayoutCompat *>(QString(), Qt::FindDirectChildrenOnly) : nullptr;
+        if (compat && compat->supported() && compat->setCentered(false, 68)) {
+            compat->setAutoExpand(false, 98);
+            setCheck("liquidPanelCentered", false);
+            setCheck("liquidDockAutoExpand", false);
+            setSlider("liquidPanelCenteredLength", 68);
+            setSlider("liquidDockMaximumLength", 98);
+            if (auto *length = m_dialog->findChild<QSlider *>("liquidPanelCenteredLength")) {
+                length->parentWidget()->setEnabled(false);
+            }
+            for (auto name : {"liquidDockAutoExpand", "liquidDockMaximumLength"})
+                if (auto *w = m_dialog->findChild<QWidget *>(name)) w->setEnabled(false);
+        }
+        m_surface.radius = CohesiveGlass::DockRadius;
+        setSlider("liquidPanelRadius", qRound(m_surface.radius));
+    }
+    if (scope != ResetScope::Layout) {
+        m_dockAdaptive = m_dockClickFeedback = true;
+        m_reducedMotion = m_dockMagnification = false;
+        setCheck("liquidPanelReducedMotion", false);
+        setCheck("liquidDockAdaptive", true);
+        setCheck("liquidDockClickFeedback", true);
+        setCheck("liquidDockHoverMagnification", false);
+        for (auto name : {"liquidDockClickFeedback", "liquidDockHoverMagnification"})
+            if (auto *w = m_dialog->findChild<QCheckBox *>(name)) w->setEnabled(true);
+        QSettings saved(configFile(), QSettings::IniFormat);
+        saved.setValue("tray/maxColumns", 3);
+        saved.sync();
+        qApp->setProperty("liquidTrayMaxColumns", 3);
+        setSlider("liquidTrayMaxColumns", 3);
+    }
+    apply(scope != ResetScope::Interaction);
+    flushPreview();
+    saveConfiguration();
 }
 void PanelController::settingsDialog(QWidget *owner) {
     if(LquiSettings::open("panel:material"))return;
@@ -460,13 +494,16 @@ void PanelController::settingsDialog(QWidget *owner) {
     connect(follow,&QCheckBox::toggled,dialog,[this](bool on){m_followWallpaper=on;updateWallpaperWatchers();if(on)refreshBackdrop();apply(false);});
     connect(refresh,&QPushButton::clicked,dialog,[this]{refreshBackdrop();});
     auto syncPreset=[=]{
-        {const QSignalBlocker blocker(clarity);clarity->setValue(qRound(m_clarity*100));}
-        {const QSignalBlocker blocker(strength);strength->setValue(qRound(m_liquidStrength*100));}
-        {const QSignalBlocker blocker(highlight);highlight->setValue(qRound(m_surface.highlight*100));}
-        {const QSignalBlocker blocker(shade);shade->setValue(qRound(m_surface.opacity*100));}
-        {const QSignalBlocker blocker(chroma);chroma->setValue(qRound(m_chroma*100));}
-        {const QSignalBlocker blocker(transparency);transparency->setValue(qRound(m_transparency*100));}
-        {const QSignalBlocker blocker(pointer);pointer->setValue(qRound(m_pointerHighlight*100));}
+        auto syncSlider=[](QSlider *bar,int value){
+            const QSignalBlocker blocker(bar);bar->setValue(value);updateSliderReadout(bar,value);
+        };
+        syncSlider(clarity,qRound(m_clarity*100));
+        syncSlider(strength,qRound(m_liquidStrength*100));
+        syncSlider(highlight,qRound(m_surface.highlight*100));
+        syncSlider(shade,qRound(m_surface.opacity*100));
+        syncSlider(chroma,qRound(m_chroma*100));
+        syncSlider(transparency,qRound(m_transparency*100));
+        syncSlider(pointer,qRound(m_pointerHighlight*100));
         {const QSignalBlocker blocker(through);through->setChecked(m_seeThrough);}
         transparency->setEnabled(m_seeThrough);strength->setEnabled(m_materialStyle!="frosted");
         for(auto *button:group->buttons()){const QSignalBlocker blocker(button);button->setChecked(button->property("materialStyle").toString()==m_materialStyle);}
@@ -478,13 +515,21 @@ void PanelController::settingsDialog(QWidget *owner) {
     connect(reset,&QPushButton::clicked,dialog,[this,syncPreset]{applyMaterialPreset(m_materialStyle);syncPreset();});
 
     heading(layoutForm,"任务栏布局");addPanelLayoutSettings(layoutForm,dialog,owner,configFile());
-    auto *resetDefaults=new QPushButton("恢复任务栏外观与布局默认值",layoutForm->parentWidget());resetDefaults->setObjectName("liquidPanelResetDefaults");
-    resetDefaults->setToolTip("恢复材质、任务栏布局、Dock 交互和隐藏托盘列数的推荐值；保留固定应用、系统控制和其他个人设置。");layoutForm->addRow(resetDefaults);
-    connect(resetDefaults,&QPushButton::clicked,dialog,[this,owner,syncPreset]{
-        resetAppearanceAndLayoutDefaults(owner);syncPreset();
-        if(m_previewRefresh.isActive())flushPreview();saveConfiguration();
-    });
+    auto addReset = [=](const char *id, const QString &title, const QString &detail, ResetScope scope) {
+        auto *button = new QPushButton(title, layoutForm->parentWidget());
+        button->setObjectName(id);
+        button->setToolTip(detail);
+        layoutForm->addRow(button);
+        connect(button, &QPushButton::clicked, dialog, [=] {
+            // Hidden bridge forms are confirmed by the settings window itself.
+            if (dialog->isVisible() && LiquidDialog::question(dialog, title, detail,
+                    QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+            resetDefaults(owner, scope);
+            if (scope == ResetScope::All) syncPreset();
+        });
+    };
     slider(layoutForm,"底板圆角","liquidPanelRadius",0,24,qRound(m_surface.radius)," px","调整底板轮廓，不改变图标排列。",[this](int v){m_surface.radius=v;});
+    addReset("liquidPanelResetLayout", "仅恢复布局…", "恢复全宽和默认圆角，关闭自动延长。保留材质、图标交互和托盘设置。", ResetScope::Layout);
     heading(layoutForm,"系统控制区");
     auto *systemControls=new QCheckBox("紧凑系统控制区（网络、声音、电源和日历）",layoutForm->parentWidget());systemControls->setObjectName("liquidSystemControlsEnabled");systemControls->setChecked(qApp->property("liquidSystemControlsEnabled").toBool());layoutForm->addRow(systemControls);
     connect(systemControls,&QCheckBox::toggled,dialog,[this](bool on){qApp->setProperty("liquidSystemControlsEnabled",on);QSettings s(configFile(),QSettings::IniFormat);s.setValue("controls/compact",on);s.sync();});
@@ -497,8 +542,8 @@ void PanelController::settingsDialog(QWidget *owner) {
             settings.setValue(key,show);settings.sync();qApp->setProperty(property,show);
         });
     };
-    metricToggle("Dock 显示温度","liquidDockTemperature","controls/showTemperature");
-    metricToggle("Dock 显示上下行网速","liquidDockBandwidth","controls/showBandwidth");
+    metricToggle("显示温度与近 5 分钟峰值","liquidDockTemperature","controls/showTemperature");
+    metricToggle("显示实时上下行网速","liquidDockBandwidth","controls/showBandwidth");
     auto *history=new QCheckBox("保留最近通知（最多 200 条）",layoutForm->parentWidget());history->setObjectName("liquidNotificationHistory");history->setChecked(qApp->property("liquidNotificationHistory").toBool());history->setToolTip("用于控制中心的通知历史；关闭后不再记录新通知，已有记录可在控制中心清空。");layoutForm->addRow(history);
     connect(history,&QCheckBox::toggled,dialog,[this](bool on){qApp->setProperty("liquidNotificationHistory",on);QSettings s(configFile(),QSettings::IniFormat);s.setValue("controls/notificationHistory",on);s.sync();});
     heading(layoutForm,"应用图标");
@@ -525,9 +570,13 @@ void PanelController::settingsDialog(QWidget *owner) {
     connect(dockAdaptive,&QCheckBox::toggled,dialog,[this,dockHover,magnify](bool on){m_dockAdaptive=on;dockHover->setEnabled(on);magnify->setEnabled(on);apply(false);});
     connect(dockHover,&QCheckBox::toggled,dialog,[this](bool on){m_dockClickFeedback=on;apply(false);});
     QSettings tray(configFile(),QSettings::IniFormat);
-    slider(layoutForm,"隐藏图标每行","liquidTrayMaxColumns",3,8,qBound(3,tray.value("tray/maxColumns",3).toInt(),8)," 个","设置隐藏托盘每行的图标数量。",[this](int v){QSettings s(configFile(),QSettings::IniFormat);s.setValue("tray/maxColumns",v);s.sync();qApp->setProperty("liquidTrayMaxColumns",v);},false);
-    auto *reduced=new QCheckBox("减弱菜单与 Dock 动画",layoutForm->parentWidget());reduced->setObjectName("liquidPanelReducedMotion");reduced->setChecked(m_reducedMotion);layoutForm->addRow(reduced);
+    slider(layoutForm,"隐藏托盘每行图标数","liquidTrayMaxColumns",3,8,qBound(3,tray.value("tray/maxColumns",3).toInt(),8)," 个","设置隐藏托盘每行的图标数量。",[this](int v){QSettings s(configFile(),QSettings::IniFormat);s.setValue("tray/maxColumns",v);s.sync();qApp->setProperty("liquidTrayMaxColumns",v);},false);
+    auto *reduced=new QCheckBox("减弱菜单与任务栏动画",layoutForm->parentWidget());reduced->setObjectName("liquidPanelReducedMotion");reduced->setChecked(m_reducedMotion);layoutForm->addRow(reduced);
     connect(reduced,&QCheckBox::toggled,dialog,[this](bool on){m_reducedMotion=on;apply(false);});
+    addReset("liquidPanelResetInteraction", "仅恢复交互与托盘…", "恢复图标自适应排列、点击反馈和动画偏好，关闭悬停放大，隐藏托盘每行改为 3 个。保留任务栏长度和材质。", ResetScope::Interaction);
+    heading(layoutForm, "重置任务栏");
+    addReset("liquidPanelResetPage", "恢复布局与交互…", "恢复全宽、圆角、图标交互、动画偏好和托盘列数。保留材质、固定应用、系统控制区和图标主题。", ResetScope::Page);
+    addReset("liquidPanelResetDefaults", "恢复任务栏外观与布局…", "恢复全宽、圆角、图标交互、动画偏好和托盘列数，同时启用清透液态与跟随壁纸。保留固定应用、系统控制区和图标主题。", ResetScope::All);
     auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close,dialog);buttons->button(QDialogButtonBox::Close)->setText("关闭");outer->addRow(buttons);
     connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::close);
     connect(dialog,&QDialog::finished,this,[this]{if(m_previewRefresh.isActive())flushPreview();if(m_configSave.isActive())saveConfiguration();});

@@ -13,6 +13,7 @@ MAX_FRAME = 16 * 1024 * 1024
 _lock = threading.Lock()
 _process = None
 _failed = False
+_timeouts = 0
 
 
 def close():
@@ -53,7 +54,7 @@ def exchange(child, data, seconds):
 
 
 def request(op, *args, timeout=4):
-    global _process, _failed
+    global _process, _failed, _timeouts
     if _failed or os.environ.get("AI_SPACE_BACKEND") == "python":
         return None
     try:
@@ -84,7 +85,17 @@ def request(op, *args, timeout=4):
             remaining = deadline - time.monotonic() if op == "search" else timeout
             if remaining <= 0:
                 return None
-            return exchange(_process, data, remaining)
+            result = exchange(_process, data, remaining)
+            _timeouts = 0
+            return result
+        except TimeoutError:
+            _timeouts += 1
+            close()
+            if _timeouts >= 3:
+                _failed = True
+            if op == "cache_write":
+                raise OSError("cache commit unconfirmed; not replayed")
+            return None
         except (OSError, ValueError, subprocess.SubprocessError):
             _failed = True
             close()

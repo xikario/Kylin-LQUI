@@ -3080,6 +3080,9 @@ void StartMenu::verifyClipboardIdentity(std::function<void()> accepted)
     dialog->setWindowTitle(tr("验证系统账户身份"));
     dialog->setLabelText(tr("请输入当前系统账户的密码"));
     dialog->setTextEchoMode(QLineEdit::Password);
+    dialog->setOkButtonText(tr("验证"));
+    dialog->setCancelButtonText(tr("取消"));
+    LiquidDialog::install(dialog);
     dialog->setInputMethodHints(Qt::ImhSensitiveData | Qt::ImhNoPredictiveText);
     dialog->setWindowModality(Qt::ApplicationModal);
     connect(dialog, &QDialog::rejected, this, [this] { m_verifyingClipboard = false; });
@@ -3094,7 +3097,7 @@ void StartMenu::verifyClipboardIdentity(std::function<void()> accepted)
             process->deleteLater();
             m_verifyingClipboard = false;
             if (verified) accepted();
-            else QMessageBox::warning(nullptr, tr("验证系统账户身份"), tr("身份验证未通过。"));
+            else LiquidDialog::warning(nullptr, tr("验证系统账户身份"), tr("身份验证未通过。"));
         };
         connect(process, QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished), this,
                 [finish](int code, QProcess::ExitStatus status) { finish(status == QProcess::NormalExit && code == 0); });

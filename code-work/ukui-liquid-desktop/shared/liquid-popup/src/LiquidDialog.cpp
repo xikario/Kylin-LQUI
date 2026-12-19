@@ -7,6 +7,8 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPainter>
+#include <QLibraryInfo>
+#include <QTranslator>
 #include <QPushButton>
 #include <QScreen>
 #include <QVBoxLayout>
@@ -454,13 +456,33 @@ QMessageBox::StandardButton execute(QWidget *parent,const QString &title,const Q
         :buttons.testFlag(QMessageBox::No)?QMessageBox::No:QMessageBox::NoButton;
     return static_cast<QMessageBox::StandardButton>(result);
 }
+void installQtChineseTranslator() {
+    static QPointer<QTranslator> translations;
+    static QPointer<QCoreApplication> installedFor;
+    if(!qApp || installedFor==qApp)return;
+    installedFor=qApp;
+    translations=new QTranslator(qApp);
+    const auto catalog=QLibraryInfo::location(QLibraryInfo::TranslationsPath);
+    if(translations->load("qtbase_zh_CN",catalog) || translations->load("qt_zh_CN",catalog))
+        qApp->installTranslator(translations);
+    else {
+        delete translations.data();
+        translations=nullptr;
+    }
+}
 QString chooseFile(QWidget *parent,const QString &title,const QString &dir,const QString &filter,
     QString *selectedFilter,QFileDialog::Options options,bool save,bool directory,bool images=false) {
+    installQtChineseTranslator();
     QPointer<FileDialog> picker=new FileDialog(parent,title,dir,filter);
     picker->setOptions(options|QFileDialog::DontUseNativeDialog);
     picker->setAcceptMode(save?QFileDialog::AcceptSave:QFileDialog::AcceptOpen);
     picker->setFileMode(directory?QFileDialog::Directory:save?QFileDialog::AnyFile:QFileDialog::ExistingFile);
     if(selectedFilter && !selectedFilter->isEmpty())picker->selectNameFilter(*selectedFilter);
+    picker->setLabelText(QFileDialog::LookIn,QStringLiteral("位置"));
+    picker->setLabelText(QFileDialog::FileName,directory?QStringLiteral("文件夹"):QStringLiteral("文件名"));
+    picker->setLabelText(QFileDialog::FileType,QStringLiteral("文件类型"));
+    picker->setLabelText(QFileDialog::Accept,save?QStringLiteral("保存"):directory?QStringLiteral("选择文件夹"):QStringLiteral("打开"));
+    picker->setLabelText(QFileDialog::Reject,QStringLiteral("取消"));
     Options surfaceOptions;surfaceOptions.settingsSurface=images;install(picker,surfaceOptions);
     if(images)installImageThumbnails(picker);
     const int result=picker->exec();
@@ -478,6 +500,16 @@ void install(QWidget *window,const Options &options) {
         || qEnvironmentVariable("UKUI_LIQUID_POPUP")=="0")return;
     Options selected=options;
     for(auto *p=window->parentWidget();p;p=p->parentWidget())if(p->property("lquiCompactSettingsScope").toBool()){selected.settingsSurface=true;selected.compactSettings=true;break;}
+    if(auto *picker=qobject_cast<QColorDialog *>(window)) {
+        if(auto *box=picker->findChild<QDialogButtonBox *>()) {
+            for(auto choice:{QDialogButtonBox::Ok,QDialogButtonBox::Cancel}) {
+                if(auto *button=box->button(choice)) {
+                    button->setText(choice==QDialogButtonBox::Ok?QStringLiteral("使用此颜色"):QStringLiteral("取消"));
+                    button->setIcon(QIcon());
+                }
+            }
+        }
+    }
     new Surface(window,selected);
 }
 SettingsScope::SettingsScope(QWidget *widget):owner(widget),previous(widget?widget->property("lquiCompactSettingsScope"):QVariant()){
@@ -521,13 +553,14 @@ Dialog *createMessage(QWidget *parent,const QString &title,const QString &text,Q
     dialog->setObjectName("liquidMessageDialog");
     auto *layout=new QVBoxLayout(dialog);layout->setContentsMargins(22,20,22,18);layout->setSpacing(16);
     auto *row=new QHBoxLayout;row->setSpacing(16);
-    if(icon!=QMessageBox::NoIcon) {
-        auto *symbol=new QLabel(dialog);
-        const auto standard=icon==QMessageBox::Question?QStyle::SP_MessageBoxQuestion
-            :icon==QMessageBox::Warning?QStyle::SP_MessageBoxWarning
-            :icon==QMessageBox::Critical?QStyle::SP_MessageBoxCritical:QStyle::SP_MessageBoxInformation;
-        symbol->setPixmap(dialog->style()->standardIcon(standard).pixmap(32,32));
-        row->addWidget(symbol,0,Qt::AlignTop);
+    // Avoid importing the desktop theme's warning/stop bitmaps. The header
+    // already identifies the action. Keep warnings visually distinct.
+    if(icon==QMessageBox::Warning || icon==QMessageBox::Critical) {
+        auto *marker=new QFrame(dialog);
+        marker->setFixedWidth(3);
+        marker->setStyleSheet(icon==QMessageBox::Critical
+            ? "background:#e37271;border-radius:1px;" : "background:#e5a54e;border-radius:1px;");
+        row->addWidget(marker);
     }
     auto *label=new QLabel(text,dialog);label->setObjectName("liquidMessageText");
     label->setTextFormat(Qt::PlainText);label->setWordWrap(true);

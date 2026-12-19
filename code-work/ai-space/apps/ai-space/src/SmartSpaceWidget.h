@@ -147,7 +147,7 @@ class SmartSpaceWidget : public QWidget
     QWidget *createPanel(const QString &title, QWidget *content, const QString &objectName);
     QListWidget *createEntryList();
     void restoreSettings();
-    void saveSettings() const;
+    bool saveSettings() const;
     QPoint boundedPosition(const QPoint &position) const;
     void updateRoundedMask();
     QString entryToolTip(const SmartSpaceEntry &entry) const;

@@ -183,7 +183,7 @@ QImage withElevation(const QImage &source, const QPainterPath &outline, qreal ta
     QPainter p(&image);
     p.setRenderHint(QPainter::Antialiasing);
     p.setCompositionMode(QPainter::CompositionMode_DestinationOver);
-    if (taper > 0) {
+    if (taper > 0.0 && bounds.width() > 0.0) {
         // Fade towards both corners instead of ending in a horizontal step.
         const qreal reach = qMin(bounds.width()*.49, taper*1.45);
         const qreal step = 1./source.devicePixelRatioF();

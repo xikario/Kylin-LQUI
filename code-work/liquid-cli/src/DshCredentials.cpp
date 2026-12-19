@@ -1,3 +1,4 @@
+#include "LiquidDialog.h"
 #include "DshCredentials.h"
 #include <QApplication>
 #include <QDialog>
@@ -163,6 +164,8 @@ void showDshCredentials(QWidget *owner,DshService service,const std::function<bo
     QObject::connect(fetchModels,&QPushButton::clicked,dialog,[=]{run("models");});
     QObject::connect(save,&QPushButton::clicked,dialog,[=]{run("save");});
     QObject::connect(test,&QPushButton::clicked,dialog,[=]{run("test");});
+    // The settings host owns neither the window nor its form fields.
+    LiquidDialog::install(dialog);
     dialog->show();dialog->raise();dialog->activateWindow();
     if(runtime.isEmpty()||node.isEmpty()||script.isEmpty()){
         enable(false);message->setText("未找到 DeepSeek Harness 的凭据组件。");return;

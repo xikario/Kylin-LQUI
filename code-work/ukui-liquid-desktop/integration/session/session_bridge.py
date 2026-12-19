@@ -19,9 +19,9 @@ NATIVE = "/usr/bin/peony-qt-desktop"
 NATIVE_UNIT = "ukui-fences-native.service"
 DISPLAY = os.environ.get("DISPLAY", "")
 KEY = hashlib.sha256(DISPLAY.encode()).hexdigest()[:12]
-STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", str(Path.home()/".local/state"))) / "ukui-liquid-desktop"
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or str(Path.home()/".local/state")) / "ukui-liquid-desktop"
 STATE = STATE_DIR / ("desktop-trial-"+KEY+".json")
-LOCK = Path(os.environ.get("XDG_RUNTIME_DIR", "/run/user/"+str(os.getuid()))) / ("liquid-desktop-trial-"+KEY+".lock")
+LOCK = Path(os.environ.get("XDG_RUNTIME_DIR") or ("/run/user/"+str(os.getuid()))) / ("liquid-desktop-trial-"+KEY+".lock")
 
 
 def process_identity(pid):
@@ -39,6 +39,37 @@ def process_identity(pid):
         return None
 
 
+def file_manager_only(proc, pid):
+    # D-Bus starts FileManager1 as `peony-qt-desktop -d`. A subsequent -w
+    # can ask that same process to host the desktop without changing argv.
+    # Never ignore a desktop surface (even unmapped) or an unknown invocation.
+    try:
+        args = (proc / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+    except OSError:
+        return False
+    return (args == [os.fsencode(NATIVE), b'-d'] and
+            not any(w['desktop'] for w in client_surfaces({pid})))
+
+
+def fences_executable(identity):
+    if not identity:
+        return False
+    exe = identity['executable']
+    if Path(exe).name == 'ukui-fences':
+        return True
+    # Atomic upgrades leave the old inode running until the next login.
+    # Only accept the exact installed path and the managed, unlinked process.
+    if exe != str(Path.home()/'.local/bin/ukui-fences') + ' (deleted)':
+        return False
+    proc = Path('/proc', str(identity['pid']))
+    try:
+        return ((proc / 'exe').stat().st_nlink == 0 and
+                any(line.endswith('/ukui-fences.service')
+                    for line in (proc / 'cgroup').read_text().splitlines()))
+    except OSError:
+        return False
+
+
 def native_desktops():
     result = []
     for proc in Path("/proc").iterdir():
@@ -50,7 +81,7 @@ def native_desktops():
         except OSError:
             continue
         item = process_identity(proc.name)
-        if item and item["executable"] == NATIVE:
+        if item and item["executable"] == NATIVE and not file_manager_only(proc, item["pid"]):
             result.append(item)
     return result
 
@@ -211,9 +242,9 @@ class Session:
             raise RuntimeError("Fences 尚未运行")
         pid = self.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID", "(s)", (owner,))[0]
         identity = process_identity(pid)
-        if not identity or Path(identity["executable"]).name != "ukui-fences":
+        if not fences_executable(identity):
             raise RuntimeError("Fences 身份与当前用户、显示会话不匹配")
-        if not self.call("org.ukui.fences", "/ukuiFences", "org.ukui.fences", "fencesDesktopVisible")[0]:
+        if not self.call(owner, "/ukuiFences", "org.ukui.fences", "fencesDesktopVisible")[0]:
             raise RuntimeError("请先显示 Fences 桌面")
         return owner, identity
 
@@ -242,7 +273,9 @@ class Session:
         if managed:
             # UKUI startModule is a no-reply request and may silently do
             # nothing after stopModule. A separate cgroup survives Fences exit.
-            if not native_desktops():
+            # Start NATIVE_UNIT whenever no viewable desktop surface is mapped
+            # (including when an unmapped desktop or D-Bus `-d` daemon exists).
+            if not native_surface_ready():
                 subprocess.run(["systemctl", "--user", "--no-block", "start", NATIVE_UNIT],
                                check=True, timeout=4)
         else:
@@ -385,23 +418,42 @@ class Trial:
 
     def run(self):
         write_state(self.state)
+        manual_stop = [False]
+        def on_signal(*_):
+            manual_stop[0] = True
+            GLib.idle_add(self.restore, "manual")
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1):
-            signal.signal(sig, lambda *_: GLib.idle_add(self.restore, "manual"))
+            signal.signal(sig, on_signal)
         try:
+            if manual_stop[0]:
+                self.restore("manual")
+                return
             require_desktop_only()
             managed = self.session.module("stopModule")
             deadline = time.monotonic()+(5 if managed else 0)
-            while time.monotonic() < deadline and native_desktops():
+            while time.monotonic() < deadline and native_desktops() and not manual_stop[0]:
                 time.sleep(.2)
+            if manual_stop[0]:
+                self.restore("manual")
+                if not self.finished:
+                    self.loop.run()
+                return
             # Only the exact same-user, same-display desktop executable and
             # start-time identity captured above may be stopped. Never peony -q.
             for item in self.state["nativeBefore"]:
+                if manual_stop[0]:
+                    break
                 if process_identity(item["pid"]) == item:
                     require_desktop_only()
                     os.kill(item["pid"], signal.SIGTERM)
             deadline = time.monotonic()+5
-            while time.monotonic() < deadline and native_desktops():
+            while time.monotonic() < deadline and native_desktops() and not manual_stop[0]:
                 time.sleep(.2)
+            if manual_stop[0]:
+                self.restore("manual")
+                if not self.finished:
+                    self.loop.run()
+                return
             if native_desktops():
                 raise RuntimeError("原生桌面未退出，取消试运行")
             self.session.fences()

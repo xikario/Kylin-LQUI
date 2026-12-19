@@ -5,8 +5,7 @@
 #include <QTimer>
 #include <QRectF>
 #include <QUrl>
-class QNetworkAccessManager;
-class QNetworkReply;
+class WeatherTransfer;
 class QPainter;
 struct ClockStyle {
     bool digital=false,weather=false;
@@ -50,9 +49,7 @@ signals:
 private:
     void fetch();
     QTimer timer;
-    QNetworkAccessManager *network=nullptr;
-    QPointer<QNetworkReply> pending,forecastLookup;
-    QNetworkAccessManager *manager();
+    QPointer<WeatherTransfer> pending,forecastLookup;
     QString city;
     WeatherReading reading;
     QDateTime next;

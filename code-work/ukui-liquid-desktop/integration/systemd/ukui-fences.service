@@ -15,7 +15,7 @@ ExecStart=/usr/bin/python3 %h/.local/bin/ukui-fences-watchdog.py
 Restart=on-failure
 RestartSec=0.5
 TimeoutStopSec=5
-KillMode=mixed
+KillMode=process
 
 [Install]
 WantedBy=graphical-session.target

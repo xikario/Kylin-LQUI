@@ -2,14 +2,19 @@
 """Isolated correctness checks and same-process incremental resource benchmark."""
 import gc,json,os,sys,time,unittest
 from pathlib import Path
+from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from PyQt5 import QtCore,QtGui,QtWidgets,QtTest
-QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling)
-QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_UseHighDpiPixmaps)
+app = QtWidgets.QApplication.instance()
+if app is None:
+    QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling)
+    QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_UseHighDpiPixmaps)
+    app = QtWidgets.QApplication([])
+    app.setStyle('Fusion')
+    app.setQuitOnLastWindowClosed(False)
 from low_cost_effects import attach_button,attach_scroll,install_effects
 from glass_widgets import GlassCard,GlassStatusLabel
 from fusion_view import FUSION_STYLE
-app=QtWidgets.QApplication([]);app.setStyle('Fusion');app.setQuitOnLastWindowClosed(False)
 
 
 def settle(ms):
@@ -79,7 +84,16 @@ class EffectsTest(unittest.TestCase):
         clicks=[];b.clicked.connect(lambda:clicks.append(1));before=b.geometry();text=b.text()
         QtTest.QTest.mousePress(b,QtCore.Qt.LeftButton);settle(140)
         rim=feedback;self.assertIsNotNone(rim.motion);self.assertEqual(rim.motion.state(),QtCore.QTimeLine.NotRunning)
-        self.assertAlmostEqual(rim.amount,1.);painted=rim.paint_count;settle(450);self.assertEqual(rim.paint_count,painted)
+        self.assertAlmostEqual(rim.amount, 1.)
+        painted = rim.paint_count
+        self.assertGreater(painted, 0)
+        # A shared UKUI application may independently redraw the entire
+        # window. Check that the effect itself requests no idle updates.
+        with patch.object(b, 'update', wraps=b.update) as update:
+            settle(450)
+            update.assert_not_called()
+        if app.style().objectName().lower() == 'fusion':
+            self.assertEqual(rim.paint_count, painted)
         self.assertFalse(rim.damage().contains(b.rect().center()))
         QtTest.QTest.mouseRelease(b,QtCore.Qt.LeftButton);settle(180)
         self.assertEqual(clicks,[1]);self.assertEqual(b.geometry(),before);self.assertEqual(b.text(),text)

@@ -901,6 +901,8 @@ void DesktopCanvas::handOffDesktop(bool quit)
             finishDesktopExit(quit);
             return;
         }
+        if (ready && quit && FileClipboard::busy())
+            QProcess::startDetached("/usr/bin/systemctl", {"--user", "--no-block", "start", "ukui-fences-takeover.service"});
         auto *notice = LiquidDialog::createMessage(this, "已保留 Fences 桌面",
             ready ? "文件操作尚未完成，请稍后退出。" : "尚未确认系统桌面可见，请稍后重试。",
             QMessageBox::Information, QMessageBox::Ok);

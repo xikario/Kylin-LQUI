@@ -64,6 +64,29 @@ class TestPeony(unittest.TestCase):
         self.assertIn('AI 小站',items['model-note']['value'])
         self.assertNotIn('cli:model',items)
         self.assertNotIn('cli:reasoningEffort',items)
+        self.assertIn('open-station', items)
+        for key in ('cli:name', 'cli:menuLabel', 'cli:command'):
+            self.assertNotIn(key, items)
+            with self.assertRaises(ValueError):
+                adapter.set_value('terminal', key, json.dumps({'value': 'stale edit'}))
+        path = adapter.cli_settings.config_path()
+        raw = json.loads(path.read_text())
+        raw.update(modelArgs=['--managed'], futureFlag='preserve', managedCommand='managed')
+        path.write_text(json.dumps(raw))
+        with self.assertRaises(ValueError):
+            adapter.cli_settings.update({'command': 'stale edit'})
+        adapter.set_value('terminal', 'cli:widthPercent', json.dumps({'value': 50}))
+        self.assertEqual(json.loads(path.read_text()), dict(raw, widthPercent=50))
+        adapter.activate('terminal', 'restore-terminal-defaults')
+        self.assertEqual(json.loads(path.read_text()), raw)
+        self.assertFalse(self.profile.exists())
+
+    def test_custom_command_has_no_inactive_model_choices(self):
+        adapter.cli_settings.update({'command': 'my-cli --profile local'})
+        items = {f['id'] for f in adapter.page('terminal')['fields']}
+        self.assertTrue({'cli:name', 'cli:menuLabel', 'cli:command'} <= items)
+        self.assertFalse({'open-station', 'cli:model', 'cli:reasoningEffort'} & items)
+
     def test_model_preferences_roundtrip_and_survive_appearance_reset(self):
         adapter.set_value('terminal','cli:model',json.dumps({'value':1}))
         adapter.set_value('terminal','cli:reasoningEffort',json.dumps({'value':6}))

@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -47,6 +48,23 @@ def display_ready():
     return result.returncode == 0
 
 
+def import_session_display(env):
+    """Refresh DISPLAY/XAUTHORITY from systemd --user if autostart just imported them."""
+    if os.environ.get("DISPLAY"):
+        return
+    try:
+        out = subprocess.check_output(
+            ["systemctl", "--user", "show-environment"],
+            stderr=subprocess.DEVNULL, timeout=1, text=True)
+    except (OSError, subprocess.SubprocessError):
+        return
+    for line in out.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key in ("DISPLAY", "XAUTHORITY") and value:
+            os.environ[key] = value
+            env[key] = value
+
+
 def main():
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     state = load_state()
@@ -61,10 +79,14 @@ def main():
 
     # Allow the login display to become ready. On failure let systemd retry
     # with its refreshed environment, without ever counting a Qt crash.
+    if os.environ.get("UKUI_FENCES_MANAGED") == "1":
+        import_session_display(env)
     ready = display_ready()
     if ready is False:
         for _ in range(8):
             time.sleep(.25)
+            if os.environ.get("UKUI_FENCES_MANAGED") == "1":
+                import_session_display(env)
             ready = display_ready()
             if ready is not False:
                 break
@@ -73,26 +95,45 @@ def main():
             return 1
 
     child = subprocess.Popen([str(BIN), "--autostart"], env=env, start_new_session=True)
+    stopping = [False]
+    killer = [None]
+
+    def escalate():
+        if child.poll() is None:
+            # KillMode=process leaves only Fences' own process group to us;
+            # detached desktop-launched user apps sit in their own sessions.
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
     def forward(signum, _frame):
+        stopping[0] = True
         if child.poll() is None:
             try:
                 os.killpg(child.pid, signum)
             except ProcessLookupError:
                 pass
+            if killer[0] is None:
+                timer = threading.Timer(3.5, escalate)
+                timer.daemon = True
+                timer.start()
+                killer[0] = timer
 
     signal.signal(signal.SIGTERM, forward)
     signal.signal(signal.SIGINT, forward)
 
     started = time.monotonic()
     code = child.wait()
+    if killer[0] is not None:
+        killer[0].cancel()
     try:
         os.killpg(child.pid, signal.SIGTERM)
     except ProcessLookupError:
         pass
     uptime = time.monotonic() - started
 
-    if code == 0 or code in (-signal.SIGTERM, -signal.SIGINT):
+    if stopping[0] or code == 0 or code in (-signal.SIGTERM, -signal.SIGINT):
         save_state({"shortCrashes": 0, "safeMode": False})
         return 0
 

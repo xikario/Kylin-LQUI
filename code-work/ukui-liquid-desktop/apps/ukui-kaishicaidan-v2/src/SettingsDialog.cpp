@@ -1,4 +1,5 @@
 #include "SettingsDialog.h"
+#include "SettingsBridge.h"
 #include "StartMenu.h"
 #include "ClipboardHistory.h"
 #include "../../../shared/desktop-launch/StartIconPreference.h"
@@ -21,6 +22,20 @@ SettingsDialog::SettingsDialog(StartMenu *menu, QWidget *parent)
     resize(460,440);
     buildUi();
     loadCurrent();
+    if (LquiSettings::buildingForm()) {
+        // Clipboard preferences have their own immediate confirmation flow.
+        // Only appearance fields belong to the staged form.
+        setProperty("settingsCommit", "launcherApply");
+        setProperty("lquiDiscardOnLeave", true);
+        const auto edited = [this] {
+            setProperty("settingsDirty", true);
+            setProperty("settingsIssue", QString());
+        };
+        connect(m_iconCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, edited);
+        connect(m_sizeSpin, qOverload<int>(&QSpinBox::valueChanged), this, edited);
+        connect(m_fontCombo, &QFontComboBox::currentFontChanged, this, edited);
+        m_resetBtn->setText(tr("恢复默认图标和字体"));
+    }
 }
 
 void SettingsDialog::buildUi()
@@ -147,7 +162,13 @@ void SettingsDialog::apply()
     StartIconPreference::save(settings, m_iconCombo->currentData().toBool());
     StartMenuConfig &cfg = StartMenuConfig::instance();
     const QString family=m_fontCombo->currentFont().family();
-    if(!cfg.setAppearance(Skin::EcoLiquid,family,m_sizeSpin->value(),cfg.panelOpacity()))return;
+    if (settings.status() != QSettings::NoError ||
+        !cfg.setAppearance(Skin::EcoLiquid,family,m_sizeSpin->value(),cfg.panelOpacity())) {
+        setProperty("settingsIssue", tr("部分外观设置未保存，请检查配置目录权限后重试。"));
+        return;
+    }
+    setProperty("settingsIssue", QString());
+    setProperty("settingsDirty", false);
     m_menu->applyFont(family,m_sizeSpin->value());
 }
 
@@ -156,5 +177,5 @@ void SettingsDialog::reset()
     m_iconCombo->setCurrentIndex(0);
     m_fontCombo->setCurrentFont(QFont("sans-serif"));
     m_sizeSpin->setValue(14);
-    apply();
+    if (!property("settingsCommit").isValid()) apply();
 }

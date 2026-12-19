@@ -55,6 +55,22 @@ class Schema(unittest.TestCase):
         self.assertEqual([r['fields'][0]['id'] for r in page['groups'][0]['rows']], ['3', '1'])
         self.assertEqual(page['groups'][0]['rows'][1]['attachments'][0]['id'], '2')
 
+    def test_legacy_caption_cleanup_preserves_writable_ids_and_independent_save(self):
+        fields = [field('save', name='primarySettingsButton', kind='action', label='保存设置'),
+                  field('manage', kind='action', label='管理知识库与建库…'),
+                  field('path', label='选项', readOnly=True),
+                  field('chunk', kind='number', label='选项', min=600, value=1200),
+                  field('note', kind='note', value='片段长度：'),
+                  field('tabs', kind='tabs', value=0, options=['知识库'])]
+        page = normalize_page({'fields':fields}, 'space', 'general')
+        rows = page['groups'][0]['rows']
+        self.assertEqual([row['fields'][0]['id'] for row in rows], ['save','manage','path','chunk','tabs'])
+        self.assertTrue(pinned_page_row(rows[0]))
+        self.assertFalse(pinned_page_row(rows[1]))
+        self.assertEqual(rows[2]['fields'][0]['label'], '知识库位置')
+        self.assertEqual(rows[3]['fields'][0]['label'], '片段长度')
+        self.assertEqual(fields[3]['label'], '选项')
+
     def test_duplicate_group_disables_whole_metadata(self):
         data = self.page([field('1', ui={'group': 'a'})]);data['ui']['groups'] *= 2
         page = normalize_page(data);self.assertFalse(page['metadata']);self.assertEqual(page['fields'][0]['_ui'], {})

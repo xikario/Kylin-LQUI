@@ -10,8 +10,8 @@ case "${1:---live}" in
 esac
 out=${2:-$(mktemp -d)}
 mkdir -p "$out"
-for test in "$root"/integration/systemd/tests/test_*.py "$root"/integration/session/{test_recovery_errors,test_recovery_center,test_login}.py \
-            "$root"/apps/ukui-panel-liquid/tests/launcher_guard_test.py; do
+for test in "$root"/integration/systemd/tests/test_*.py "$root"/integration/session/{test_recovery_errors,test_recovery_center,test_login,test_im_launch}.py \
+            "$root"/apps/ukui-panel-liquid/tests/{launcher_guard_test,session_start_test}.py; do
     /usr/bin/python3 "$test"
 done
 xvfb-run -a dbus-run-session -- env LQUI_TEST_PRIVATE_BUS=1 /usr/bin/python3 \

@@ -105,6 +105,7 @@ impl Drop for Decoder {
 pub(crate) fn decode(
     mut reader: impl Read,
     encoding: &str,
+    truncated_input: bool,
     mut push: impl FnMut(&str) -> Result<()>,
 ) -> Result<()> {
     // Reuse bounded buffers across all chunks of this stream.
@@ -133,6 +134,7 @@ pub(crate) fn decode(
         if res == usize::MAX {
             match err.raw_os_error() {
                 Some(libc::EINVAL) if n != 0 && left < 16 => {}
+                Some(libc::EINVAL) if truncated_input && n == 0 && left < 16 => break,
                 Some(libc::E2BIG) => {}
                 _ => return Err("invalid encoding".into()),
             }
@@ -237,7 +239,7 @@ pub fn preview(args: &Value) -> Option<Value> {
     let mut text = String::new();
     let mut count = 0;
     let mut cr = false;
-    let status = decode(r.take(8 * limit as u64 + 8), encoding, |s| {
+    let status = decode(r.take(8 * limit as u64 + 8), encoding, false, |s| {
         for c in s.chars() {
             if count >= limit {
                 return Err("preview full".into());
@@ -275,7 +277,7 @@ fn text(mut file: File, enc: &str, summary: bool, out: &mut Output) -> Result<()
     let mut line = String::new();
     let mut cr = false;
     let mut count = 0;
-    decode(r.take(budget - bom as u64), encoding, |s| {
+    decode(r.take(budget - bom as u64), encoding, size > budget, |s| {
         for mut c in s.chars() {
             let prev = cr;
             cr = c == '\r';
@@ -436,7 +438,12 @@ fn rtf(file: File, out: &mut Output) -> Result<()> {
                 units.extend(bytes.drain(..).map(u16::from));
                 return Ok(());
             }
-            decode(&bytes[..], &format!("CP{cp}"), |s| {
+            let name = if cp == 65001 {
+                String::from("UTF-8")
+            } else {
+                format!("CP{cp}")
+            };
+            decode(&bytes[..], &name, false, |s| {
                 units.extend(s.encode_utf16());
                 Ok(())
             })?;

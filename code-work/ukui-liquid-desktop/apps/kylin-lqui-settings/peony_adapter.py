@@ -18,7 +18,7 @@ BOOLEAN_LABELS={
     'show-file-extension':'显示文件扩展名',
     'show-hidden-file':'显示隐藏文件',
 }
-CLI_FIELDS=[('enabled','启用嵌入终端','boolean',None),('name','终端名称','text',80),('menuLabel','右键菜单名称','text',120),('command','启动命令','text',4096),('widthPercent','终端宽度','number',(25,65,' %')),('fontSize','字体大小','number',(8,24,' pt')),('historyLines','滚动历史','number',(100,10000,' 行')),('followSystemFont','跟随系统字体','boolean',None),('fontFamily','终端字体','choice',['Sarasa Fixed SC','Noto Sans Mono CJK SC']),('contentPadding','内容边距','number',(0,24,' px'))]
+CLI_FIELDS=[('enabled','启用嵌入终端','boolean',None),('name','终端名称','text',80),('menuLabel','右键菜单名称','text',120),('command','启动命令','text',4096),('widthPercent','终端宽度','number',(25,65,' %')),('fontSize','字体大小','number',(8,24,' pt')),('historyLines','滚动历史','number',(100,10000,' 行')),('followSystemFont','字号跟随系统','boolean',None),('fontFamily','终端字体','choice',['Sarasa Fixed SC','Noto Sans Mono CJK SC']),('contentPadding','内容边距','number',(0,24,' px'))]
 MODEL_VALUES=['','gpt-6-luna','gpt-6.1-sol','gpt-6.1-terra','gpt-6-astra']
 EFFORT_VALUES=['','none','minimal','low','medium','high','xhigh','max','ultra']
 
@@ -41,26 +41,55 @@ def page(name):
         group('defaults','',30)
         fields.append(annotate(field('restore-file-defaults','恢复菜单与文件显示默认值','action',confirm='恢复菜单与文件显示的系统默认设置？不会改变插件启用状态或删除文件。'),'defaults',0,'action'))
     elif name=='terminal':
-        group('terminal','嵌入终端',10)
-        data=cli_settings.read()
-        for key,label,kind,limits in CLI_FIELDS:
-            extra={};value=data[key]
-            if kind=='number':extra.update(min=limits[0],max=limits[1],suffix=limits[2],step=1)
-            elif kind=='text':extra['maxLength']=limits
-            elif kind=='choice':extra['options']=limits;value=limits.index(value)
-            fields.append(annotate(field('cli:'+key,label,kind,value,**extra),'terminal',len(fields)))
-        fields.append(annotate(field('terminal-note','','note','设置立即保存。终端仍由用户点击时加载，关闭文件管理窗口时一起退出。'),'terminal',99,'help'))
-        fields.append(annotate(field('restore-terminal-defaults','恢复终端外观默认值','action',confirm='恢复终端宽度、字体、留白和滚动历史上限？保留启动命令、名称、模型偏好及启用状态。'),'terminal',100,'action'))
-        group('model','新会话默认模型',5)
-        if data['command'].startswith('LQUI_FOLDER_CLI=1 exec '):
-            fields.append(annotate(field('model-note','','note','新打开的文件夹 CLI 跟随 AI 小站当前的工具和模型。请在 AI 小站调整。'),'model',0,'help'))
-        else:
+        data = cli_settings.read()
+        linked = cli_settings.follows_station(data)
+        group('terminal', '嵌入终端', 10)
+        group('appearance', '终端外观与历史', 20)
+        if not linked:
+            group('launch', '独立启动设置', 30)
+        for key, label, kind, limits in CLI_FIELDS:
+            if key in ('command', 'name', 'menuLabel'):
+                if linked:
+                    continue
+                section = 'launch'
+            else:
+                section = 'terminal' if key == 'enabled' else 'appearance'
+            extra = {}
+            value = data[key]
+            if kind == 'number':
+                extra.update(min=limits[0], max=limits[1], suffix=limits[2], step=1)
+            elif kind == 'text':
+                extra['maxLength'] = limits
+            elif kind == 'choice':
+                extra['options'] = limits
+                value = limits.index(value)
+            item = annotate(field('cli:'+key, label, kind, value, **extra), section, len(fields))
+            if key == 'enabled':
+                item['help'] = '从文件夹右键菜单打开，关闭文件管理器窗口时一起退出。'
+            if key == 'fontSize':
+                item['ui']['visibleWhen'] = {'name': 'cli:followSystemFont', 'equals': False}
+                item['ui']['order'] = 12
+            if key == 'contentPadding':
+                item['ui']['order'] = 13
+            if key == 'historyLines':
+                item['ui']['order'] = 14
+            fields.append(item)
+        fields.append(annotate(field('restore-terminal-defaults', '恢复终端外观默认值', 'action',
+            confirm='恢复终端宽度、字体、留白和滚动历史上限？不会更改启动设置。'), 'appearance', 100, 'action'))
+        if linked:
+            fields.append(annotate(field('model-note', '', 'note',
+                '在 AI 小站切换工具或模型后，新开的终端会同步使用，现有会话不变。'),
+                'terminal', 1, 'help', row='station-link'))
+            fields.append(annotate(field('open-station', '前往 AI 小站设置', 'action'),
+                'terminal', 2, 'action', row='station-link', emphasis='primary'))
+        elif data.get('modelArgsApplicable'):
+            group('model', '新会话默认模型', 40)
             model=data.get('model','');effort=data.get('reasoningEffort','')
             fields.append(annotate(field('cli:model','默认模型','choice',MODEL_VALUES.index(model) if model in MODEL_VALUES else -1,
                 options=['跟随 Codex 设置']+MODEL_VALUES[1:],editable=True,text=model or '跟随 Codex 设置'),'model',0))
             fields.append(annotate(field('cli:reasoningEffort','推理强度','choice',EFFORT_VALUES.index(effort),
                 options=['跟随 Codex 设置','不推理','最低','低','中','高','很高（xhigh）','最大（max）','超高（ultra）']),'model',1))
-            fields.append(annotate(field('model-note','','note','文件夹 CLI 的模型和推理强度会单独记住，不影响 Codex 桌面端。在 CLI 输入 /model，选好后按 Enter 保存；按 s 仅用于本次会话。选择“跟随 Codex 设置”则使用公共默认值。自定义启动命令不受此设置影响，可用模型由当前账号和 CLI 决定。'),'model',2,'help'))
+            fields.append(annotate(field('model-note','','note','文件夹 CLI 的模型和推理强度会单独记住，不影响 Codex 桌面端。在 CLI 输入 /model，选好后按 Enter 保存；按 s 仅用于本次会话。选择“跟随 Codex 设置”则使用公共默认值。可用模型由当前账号和 CLI 决定。'),'model',2,'help'))
     elif name=='plugins':
         group('intro','',0);group('plugins','已发现的扩展',10);group('maintenance','扩展维护',20)
         fields.append(annotate(field('open-manager','打开 Peony 插件管理器','action'),'intro',0,'action'))
@@ -148,7 +177,7 @@ def activate(name,fid):
 def main():
     try:
         method=sys.argv[1];args=sys.argv[2:]
-        functions={'Catalog':lambda:catalog(),'Page':page,'Set':set_value,'Activate':activate}
+        functions={'Catalog':lambda:catalog(),'Page':page,'Set':set_value,'Activate':activate,'Discard':lambda _name='':{'ok':True}}
         result=functions[method](*args)
     except Exception as error:result={'ok':False,'error':str(error)}
     print(json.dumps(result,ensure_ascii=False))

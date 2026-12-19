@@ -182,7 +182,13 @@ impl Cache {
         let m = saved.metadata()?;
         tx.execute(
             "INSERT INTO pages VALUES(?,?,?)",
-            (name, size, m.mtime() * 1000000000 + m.mtime_nsec()),
+            (
+                name,
+                size,
+                m.mtime()
+                    .saturating_mul(1_000_000_000)
+                    .saturating_add(m.mtime_nsec()),
+            ),
         )?;
         tx.execute(
             "UPDATE counters SET total=?,entries=? WHERE id=1",

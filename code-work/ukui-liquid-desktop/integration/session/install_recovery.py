@@ -25,17 +25,21 @@ def install():
     icon=HELPERS/'kylin-lqui-recovery.svg'
     put(icon,(HERE/icon.name).read_bytes(),0o644)
     put(COMMAND,b'#!/bin/sh\nexec /usr/bin/python3 -B "$HOME/.local/libexec/ukui-liquid-desktop/recovery_center.py"\n')
+    escaped=str(COMMAND).replace('%','%%')
+    for char in ('\\','"','`','$'):
+        escaped=escaped.replace(char,'\\'+char)
+    exec_cmd='"'+escaped.replace('\\','\\\\')+'"'
     put(ROOT/'share/applications/kylin-lqui-recovery.desktop',f'''[Desktop Entry]
 Type=Application
 Name=桌面与恢复
 Comment=恢复桌面文件、任务栏和开始菜单 (Ctrl+Alt+Shift+P)
-Exec="{COMMAND}"
+Exec={exec_cmd}
 Icon={icon}
 StartupWMClass=kylin-lqui-recovery
 Terminal=false
 Categories=System;
 '''.encode(),0o644)
-    config=Path(os.environ.get('XDG_CONFIG_HOME',Path.home()/'.config'))
+    config=Path(os.environ.get('XDG_CONFIG_HOME') or (Path.home()/'.config'))
     for unit in ('kylin-lqui-recovery-key.service','kylin-lqui-recovery.service'):
         put(config/'systemd/user'/unit,(HERE.parent/'systemd'/unit).read_bytes(),0o644)
     put(config/'autostart/kylin-lqui-recovery-key.desktop',b"""[Desktop Entry]

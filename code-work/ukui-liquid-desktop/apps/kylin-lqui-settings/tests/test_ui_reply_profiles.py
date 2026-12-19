@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 import copy,json,os,sys,unittest
+from unittest import mock
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from PyQt5 import QtCore,QtWidgets,QtTest
@@ -43,6 +44,29 @@ class ReplyProfiles(unittest.TestCase):
     def tearDown(self):self.window.close();self.window.deleteLater();QtTest.QTest.qWait(20)
     def entry(self,name):return next(e for e in self.window.fields.values() if e['field'].get('name')==name)
     def writes(self):return [c for c in self.fixture.calls if c[1] in ('Set','Activate')]
+    def test_peony_link_opens_visible_model_rows_without_mutating_either_page(self):
+        import peony_adapter
+        data = peony_adapter.cli_settings.defaults()
+        data['command'] = 'LQUI_FOLDER_CLI=1 exec example'
+        with mock.patch.object(peony_adapter.cli_settings, 'read', return_value=data):
+            self.fixture.page = peony_adapter.page('terminal')
+        w = self.window
+        w.search.setText('unrelated search')
+        w.open_page('peony:terminal')
+        QtTest.QTest.qWait(80)
+        self.assertFalse(self.entry('cli:fontSize')['row'].isVisible())
+        self.assertTrue(self.entry('cli:fontFamily')['row'].isVisible())
+        button = self.entry('open-station')['control']
+        self.assertTrue(button.isVisible())
+        self.fixture.page = profile_page()
+        button.click()
+        QtTest.QTest.qWait(100)
+        self.assertEqual(w.current, 'ai:general')
+        self.assertFalse(w.search.text())
+        self.assertEqual(self.writes(), [])
+        row = self.entry('settingModel')['row']
+        self.assertTrue(w.scroll.viewport().rect().contains(row.mapTo(w.scroll.viewport(), row.rect().center())))
+
     def test_radio_columns_align_and_keep_all_native_fields(self):
         self.window.resize(1260,850);QtTest.QTest.qWait(40)
         selector=self.entry('settingDefaultReplyMode')['control'];self.assertIsInstance(selector,RadioChoice)

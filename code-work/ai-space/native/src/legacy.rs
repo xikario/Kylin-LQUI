@@ -44,7 +44,7 @@ fn doc(data: &[u8], table: &[u8], out: &mut Output) -> Result<()> {
     let offset = pairs + 2 + 33 * 8;
     let fc = u32at(data, offset)?;
     let clx = table
-        .get(fc..fc + u32at(data, offset + 4)?)
+        .get(fc..fc.checked_add(u32at(data, offset + 4)?).ok_or("overflow")?)
         .ok_or("bad CLX")?;
     let mut at = 0;
     while clx.get(at) == Some(&1) {
@@ -54,7 +54,10 @@ fn doc(data: &[u8], table: &[u8], out: &mut Output) -> Result<()> {
         return Err("missing CLX".into());
     }
     let size = u32at(clx, at + 1)?;
-    let plc = clx.get(at + 5..at + 5 + size).ok_or("short PLC")?;
+    let plc_at = at.checked_add(5).ok_or("overflow")?;
+    let plc = clx
+        .get(plc_at..plc_at.checked_add(size).ok_or("overflow")?)
+        .ok_or("short PLC")?;
     if size < 16 || (size - 4) % 12 != 0 {
         return Err("PLC size".into());
     }
@@ -86,12 +89,14 @@ fn doc(data: &[u8], table: &[u8], out: &mut Output) -> Result<()> {
         let raw = u32at(plc, 4 * (pieces + 1) + i * 8 + 2)?;
         let compressed = raw & 0x40000000 != 0;
         let pos = (raw & 0x3fffffff) / if compressed { 2 } else { 1 };
+        let width = if compressed { 1 } else { 2 };
+        let span = (end - start).checked_mul(width).ok_or("overflow")?;
         let part = data
-            .get(pos..pos + (end - start) * if compressed { 1 } else { 2 })
+            .get(pos..pos.checked_add(span).ok_or("overflow")?)
             .ok_or("truncated text")?;
         let text = if compressed {
             let mut result = String::new();
-            crate::extract::decode(part, "CP1252", |s| {
+            crate::extract::decode(part, "CP1252", false, |s| {
                 result.push_str(s);
                 Ok(())
             })?;
@@ -132,14 +137,17 @@ impl Slides<'_> {
             return Err("record budget".into());
         }
         self.left -= 1;
-        let end = i + 8 + u32at(self.data, i + 4)?;
+        let begin = i.checked_add(8).ok_or("invalid record")?;
+        let end = begin
+            .checked_add(u32at(self.data, i + 4)?)
+            .ok_or("invalid record")?;
         if end > limit {
             return Err("invalid record".into());
         }
         Ok(Record {
             flags: u16at(self.data, i)?,
             kind: u16at(self.data, i + 2)?,
-            begin: i + 8,
+            begin,
             end,
         })
     }

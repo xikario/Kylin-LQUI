@@ -10,7 +10,36 @@ SERVICE='org.ukui.LquiRecovery'
 HELPER=Path(__file__).resolve().with_name('recovery.py')
 
 
-class Recovery(W.QDialog):
+class RecoverySurface(W.QDialog):
+    """The emergency UI must work even if the settings package is unavailable."""
+    def __init__(self, parent=None):
+        super().__init__(parent, C.Qt.Dialog | C.Qt.FramelessWindowHint)
+        self.setAttribute(C.Qt.WA_TranslucentBackground)
+        self.drag_origin = None
+
+    def paintEvent(self, event):
+        painter = G.QPainter(self)
+        painter.setRenderHint(G.QPainter.Antialiasing)
+        painter.setBrush(G.QColor('#f4f5f8'))
+        painter.setPen(G.QColor('#d1d8e1'))
+        painter.drawRoundedRect(C.QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 18, 18)
+        painter.end()
+
+    def mousePressEvent(self, event):
+        if event.button() == C.Qt.LeftButton and event.y() < 58:
+            self.drag_origin = event.globalPos() - self.pos()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.drag_origin is not None and event.buttons() & C.Qt.LeftButton:
+            self.move(event.globalPos() - self.drag_origin)
+
+    def mouseReleaseEvent(self, event):
+        self.drag_origin = None
+
+
+class Recovery(RecoverySurface):
 
     def __init__(self):
         super().__init__()
@@ -18,20 +47,33 @@ class Recovery(W.QDialog):
         self.setWindowIcon(G.QIcon(str(HELPER.with_name(APP_ID+'.svg'))))
         self.setMinimumWidth(462)
         self.resize(532,395)
-        self.setStyleSheet('''QDialog{background:#f3f5f9} QLabel{color:#233041;font-size:14px}
+        self.setStyleSheet('''QDialog{background:transparent} QLabel{color:#233041;font-size:14px}
             QLabel#title{font-weight:bold;font-size:21px} QLabel#info{font-size:13px;color:#486076}
             QFrame#card{background:#fff;border:1px solid #dfe5ec;border-radius:16px}
             QPushButton{color:#195aa0;background:#eef5ff;border:1px solid transparent;border-radius:10px;padding:7px 12px;font-size:13px}
             QPushButton:hover{background:#deecfe} QPushButton:focus{border-color:#1767b4}
             QPushButton#repair{color:white;font-weight:bold;background:#166acc} QPushButton#repair:hover{background:#1256ae}
+            QPushButton#closeWindow{background:transparent;color:#435266;font-size:19px;padding:0;}
+            QPushButton#closeWindow:hover{background:#e0e6ee;}
+            QPlainTextEdit{background:white;color:#233041;border:1px solid #d6dee8;border-radius:10px;padding:8px;}
+            QCheckBox{color:#42556a;spacing:7px;} QCheckBox::indicator{width:14px;height:14px;border-radius:5px;border:1px solid #96a8ba;background:white;}
+            QCheckBox::indicator:checked{background:#166acc;border:3px solid #cde1fa;}
             QPushButton:disabled,QPushButton#repair:disabled{color:#8293a7;background:#e6eaf0}''')
         self.process=None
+        self.menu_running = False
         self.buttons={}
         self.rows={}
         layout=W.QVBoxLayout(self);layout.setContentsMargins(20,18,20,18);layout.setSpacing(12)
         header=W.QHBoxLayout();layout.addLayout(header)
         title=W.QLabel('桌面与恢复');title.setObjectName('title');header.addWidget(title);header.addStretch()
         keys=W.QLabel('Ctrl + Alt + Shift + P');keys.setObjectName('info');header.addWidget(keys)
+        close = W.QPushButton('×')
+        close.setObjectName('closeWindow')
+        close.setAccessibleName('关闭恢复中心')
+        close.setFixedSize(30, 30)
+        close.setAutoDefault(False)
+        close.clicked.connect(self.reject)
+        header.addWidget(close)
         self.info=W.QLabel('正在检查当前会话…');self.info.setWordWrap(True);self.info.setObjectName('info')
         self.info.setTextFormat(C.Qt.PlainText);layout.addWidget(self.info)
         card=W.QFrame();card.setObjectName('card');grid=W.QGridLayout(card);grid.setContentsMargins(15,13,15,13)
@@ -65,11 +107,60 @@ class Recovery(W.QDialog):
         if self.process and self.action not in ('status','logs'):return
         super().reject()
 
+    def prompt(self, title, message, action='', logs=False):
+        self.timer.stop()
+        view = RecoverySurface(self)
+        view.setWindowTitle(title)
+        layout = W.QVBoxLayout(view)
+        layout.setContentsMargins(22, 18, 22, 20)
+        layout.setSpacing(16)
+        heading = W.QLabel(title)
+        heading.setObjectName('title')
+        layout.addWidget(heading)
+        if logs:
+            view.resize(700, 440)
+            text = W.QPlainTextEdit()
+            text.setReadOnly(True)
+            text.setPlainText(message)
+        else:
+            view.setFixedWidth(410)
+            text = W.QLabel(message)
+            text.setTextFormat(C.Qt.PlainText)
+            text.setWordWrap(True)
+        layout.addWidget(text, 1)
+        buttons = W.QHBoxLayout()
+        buttons.addStretch()
+        cancel = W.QPushButton('取消' if action else '关闭')
+        cancel.clicked.connect(view.reject)
+        cancel.setDefault(True)
+        cancel.setFocus()
+        buttons.addWidget(cancel)
+        if action:
+            apply = W.QPushButton(action)
+            apply.setObjectName('repair')
+            apply.clicked.connect(view.accept)
+            buttons.addWidget(apply)
+        layout.addLayout(buttons)
+        try:
+            return view.exec_() == W.QDialog.Accepted
+        finally:
+            view.deleteLater()
+            self.timer.start()
+
     def request(self,action):
-        if self.process:return
+        if self.process or W.QApplication.activeModalWidget() not in (None, self):return
         if action not in ('status','logs','rescue'):
-            if W.QMessageBox.question(self,'确认操作',self.buttons[action].text()+'？\n请先完成文件操作。只影响当前会话。',
-                                      W.QMessageBox.Yes|W.QMessageBox.Cancel,W.QMessageBox.Cancel)!=W.QMessageBox.Yes:return
+            title, detail, caption = {
+                'menu': ('重新启动开始菜单？', '开始菜单会短暂关闭，已打开的应用不受影响。', '重新启动')
+                        if self.menu_running else ('启动开始菜单？', '启动后可从任务栏打开开始菜单。', '启动'),
+                'native': ('恢复原生桌面？', '请先完成 Fences 中的文件操作，并关闭相关对话框。', '恢复原生桌面'),
+                'fences': ('切换到 Fences？', 'Fences 将接管桌面，原生桌面图标会暂时隐藏。', '切换到 Fences'),
+                'panel': ('切换到液态任务栏？', '任务栏会短暂消失。切换仅对本次登录生效。', '切换任务栏'),
+                'original': ('切换到原生任务栏？', '任务栏会短暂消失。切换仅对本次登录生效。', '切换任务栏'),
+                'trial': ('让 Fences 临时接管桌面？', '仅用于双桌面调试，试运行时间为 60 秒。', '开始试运行'),
+            }[action]
+            if not self.prompt(title, detail, caption):
+                return
         if self.process:return
         self.action=action
         if action!='status':self.timer.stop()
@@ -90,15 +181,17 @@ class Recovery(W.QDialog):
         except ValueError:data={}
         if not data.get('ok'):
             self.info.setText(data.get('error','无法确认组件状态，请重新检测'))
-            if self.action!='status':W.QMessageBox.warning(self,'操作未完成',self.info.text())
+            if self.action!='status':self.prompt('操作未完成',self.info.text())
             return
         if 'logs' in data:
-            view=W.QDialog(self);view.setWindowTitle('当前会话 · 诊断信息');view.resize(700,440)
-            text=W.QPlainTextEdit();text.setReadOnly(True);text.setPlainText(data['logs']);W.QVBoxLayout(view).addWidget(text);view.exec_();return
+            self.prompt('当前会话 · 诊断信息', data['logs'], logs=True)
+            self.request('status')
+            return
         f,n,p,m=bool(data['fences']),data['native'],data['visibleTaskbarHosts']==1,data['menu']
         self.rows[0].setText('双桌面 · 调试中' if f and n else 'Fences 已显示' if f else '原生 Peony 已显示' if n else '未检测到桌面')
         self.rows[1].setText({'liquid-panel':'液态任务栏已显示','native-panel':'原生任务栏已显示','independent':'独立 Dock 已显示'}.get(data['taskbar'],'状态异常') if p else '未检测到唯一任务栏')
         self.rows[2].setText('已连接' if m else '未连接')
+        self.menu_running = bool(m)
         self.buttons['menu'].setText('重新启动' if m else '启动菜单')
         self.buttons['native'].setEnabled(not n or f);self.buttons['fences'].setEnabled(not f or n)
         self.buttons['panel'].setEnabled(not p or data['taskbar']!='liquid-panel')

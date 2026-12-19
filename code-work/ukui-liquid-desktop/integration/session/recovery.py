@@ -46,8 +46,12 @@ def run(*cmd, timeout=45):
 
 def start(*cmd):
     # An independent transient unit survives closing the recovery window.
-    run('systemd-run','--user','--collect','--quiet','--property=PartOf=graphical-session.target',
-        '--setenv=DISPLAY='+os.environ['DISPLAY'], '--', *cmd, timeout=6)
+    argv = ['systemd-run','--user','--collect','--quiet','--property=PartOf=graphical-session.target',
+            '--setenv=DISPLAY='+os.environ['DISPLAY']]
+    if os.environ.get('XAUTHORITY'):
+        argv.append('--setenv=XAUTHORITY='+os.environ['XAUTHORITY'])
+    argv.extend(['--', *cmd])
+    run(*argv, timeout=6)
 
 
 def panel_launchers():
@@ -159,7 +163,8 @@ def main():
         print(json.dumps(dict(ok=True,logs=logs)))
         return
     if action!='status':
-        with (Path(os.environ['XDG_RUNTIME_DIR'])/'lqui-recovery.lock').open('a') as lock:
+        runtime_dir = Path(os.environ.get('XDG_RUNTIME_DIR') or ('/run/user/' + str(os.getuid())))
+        with (runtime_dir/'lqui-recovery.lock').open('a') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             repair(action)
     print(json.dumps(status()))

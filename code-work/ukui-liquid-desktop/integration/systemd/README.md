@@ -9,6 +9,11 @@
 - 输入法在 Kimpanel 启动后异步监听 SNI Watcher、Host 和本实例的注销事件。Qt 5 首次创建图标前必须确认宿主就绪；最多 5 次退避重试，下一次宿主事件再开启一轮，不用重启 fcitx。服务、desktop 启动桥以本目录模板为准。输入法安装器将模板打入 release；`manage.py apply` 只补缺失服务，不覆盖既有服务。
 - 登录检查是一次性任务，不常驻。只记录 PID、状态和会话标识，不读取输入内容。会话启动 150 秒内的首次样本按 boot id、UKUI 会话进程启动时刻和 DISPLAY 去重，之后的手动部署另存 `session-checks`，不计作冷启动。`framework.py logins` 在连续成功覆盖 3 次不同启动且至少一次同一次启动内重新登录后通过；不能用重启服务替代。
 
+## 登录时序与兼容
+
+- 登录桥仍负责同步图形环境，随后非阻塞启动输入法与 Fences。Fences 单元已声明 `Wants=ukui-fences-takeover.service`；无需在 XDG 启动项中再次点名接管。服务安装和启用策略不变。登录检查一次读取三个 unit 状态，复用本轮原生桌面进程快照；异常、缺项和重复面板不会当成验收成功。
+- 完整安装仅在系统 `im-launch.desktop` 与已知单引号版本匹配时，创建同名用户级启动项和独立 `im-launch-compat` 脚本。它保留 Wayland、无 ibus-daemon 和 `IM_CONFIG_CHECK_ENV=1` 三个条件；不修改系统文件或输入法配置，不覆盖用户自定义入口。系统更新修复该问题后，可先删除带 `X-Kylin-Lqui-Managed=true` 的用户 `im-launch.desktop`，再删除对应兼容脚本。`--fences-only` 不安装该适配。
+
 ## 安装和无损检查
 
 先按各应用安装器部署二进制。`./install.sh --fences-only` 更新 Fences 会话文件和独立恢复入口；`./install.sh` 安装整套用户服务并启用 Fences、液态输入法，不切换任务栏。安装不会重启活动进程。只在实际使用 UKUI X11 的用户会话中执行。

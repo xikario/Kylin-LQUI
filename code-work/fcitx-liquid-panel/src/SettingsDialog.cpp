@@ -1,4 +1,5 @@
 #include "SettingsDialog.h"
+#include "LiquidDialog.h"
 #include <QTemporaryDir>
 #include <QFile>
 #include <QPointer>
@@ -12,6 +13,10 @@
 #include <QDoubleSpinBox>
 #include <QCheckBox>
 #include <QColorDialog>
+#include <QSignalBlocker>
+#include <QLibraryInfo>
+#include <QTranslator>
+#include <QApplication>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QDialogButtonBox>
@@ -69,8 +74,17 @@ SettingsDialog::SettingsDialog(CandidateWindow &live,QWidget *parent)
             } else {
                 auto *button=new QPushButton; control=button;
                 connect(button,&QPushButton::clicked,this,[this,button]{
+                    QTranslator translations;
+                    const auto catalog=QLibraryInfo::location(QLibraryInfo::TranslationsPath);
+                    if(translations.load("qtbase_zh_CN",catalog) || translations.load("qt_zh_CN",catalog))
+                        qApp->installTranslator(&translations);
                     QColorDialog dialog(button->property("color").value<QColor>(),this);
+                    dialog.setOption(QColorDialog::DontUseNativeDialog);
                     dialog.setOption(QColorDialog::ShowAlphaChannel); dialog.setWindowTitle(QStringLiteral("选择颜色与透明度"));
+                    LiquidDialog::Options surface;
+                    surface.settingsSurface = true;
+                    surface.compactSettings = true;
+                    LiquidDialog::install(&dialog, surface);
                     const QColor before=button->property("color").value<QColor>();
                     auto update=[this,button](const QColor &color){
                         button->setProperty("color",color); button->setText(color.name(QColor::HexArgb));
@@ -141,6 +155,8 @@ SettingsDialog::SettingsDialog(CandidateWindow &live,QWidget *parent)
     // Export layout semantics for this form only. Background choices precede
     // the preview in the unified client instead of following QObject order.
     setProperty("settingsUiVersion",1);
+    setProperty("settingsCommit", "applySettings");
+    setProperty("lquiDiscardOnLeave", true);
     QVariantList uiGroups;
     for(const auto &group:QList<QPair<QString,QString>>{{"setup","使用前"},{"options","候选窗设置"},{"preview","示例预览"},{"actions",""}})
         uiGroups.append(QVariantMap{{"key",group.first},{"title",group.second},{"order",uiGroups.size()*10},{"columns",1}});
@@ -188,8 +204,20 @@ void SettingsDialog::changed(bool coalescePreview) {
         f.set(m_draft,value);
     }
     m_draft.maxWindowWidth=qMax(m_draft.minWindowWidth,m_draft.maxWindowWidth);
+    // Reflect the clamped value in the bridge snapshot as well as the preview.
+    if (auto *width = qobject_cast<QDoubleSpinBox *>(m_controls.value("Geometry/MaxWindowWidth"))) {
+        const QSignalBlocker block(width);
+        width->setValue(m_draft.maxWindowWidth);
+    }
+    bool dirty = false;
+    for (const auto &field : candidateFields()) {
+        if (field.get(m_draft) != field.get(m_live.config())) { dirty = true; break; }
+    }
+    setProperty("settingsDirty", dirty);
+    setProperty("settingsIssue", QString());
     if(coalescePreview) m_previewTimer.start(); else flushPreview();
-    m_status->setText(QStringLiteral("预览已更新，尚未保存。候选词会随可用宽度自动换行；0 表示自动尺寸或继承字号。"));
+    m_status->setText(dirty ? QStringLiteral("正在预览，点“应用”后才会改变实际输入。")
+                            : QStringLiteral("当前预览与已保存的设置一致。"));
 }
 void SettingsDialog::flushPreview() {
     m_previewTimer.stop();
@@ -211,8 +239,14 @@ bool SettingsDialog::applySettings() {
     if(m_saving)return false;
     QTemporaryDir staging;
     const QString prepared=staging.path()+"/appearance.ini";
-    if(!staging.isValid()||!saveCandidateConfig(m_draft,prepared))return false;
-    QFile file(prepared);if(!file.open(QIODevice::ReadOnly))return false;
+    QFile file(prepared);
+    if(!staging.isValid() || !saveCandidateConfig(m_draft,prepared) || !file.open(QIODevice::ReadOnly)) {
+        m_status->setText(QStringLiteral("未能准备配置，请检查临时目录空间后重试。"));
+        setProperty("settingsIssue",m_status->text());
+        return false;
+    }
+    setProperty("settingsIssue", QString());
+    setProperty("settingsApplyBusy", true);
     const QJsonObject payload{{"appearance",QString::fromUtf8(file.readAll())},{"pageSize",m_draft.pageSize},{"pinyin",m_draft.showCandidatePinyin}};
     const CandidateConfig pending=m_draft;
     m_saving=true;setEnabled(false);m_status->setText(QStringLiteral("正在保存外观与 Rime 配置…"));
@@ -223,6 +257,9 @@ bool SettingsDialog::applySettings() {
         const auto result=QJsonDocument::fromJson(process->readAllStandardOutput()).object();
         if(ok){m_live.setConfiguration(pending);if(result.value("changed").toBool())emit m_live.rimeSettingsChanged();m_status->setText(QStringLiteral("已保存并应用；无需重启输入法。"));}
         else m_status->setText(QStringLiteral("配置未保存，原配置已保留。请重试；若曾中断保存，下次保存会先恢复配置。\n")+QString::fromUtf8(process->readAllStandardError()).left(500));
+        setProperty("settingsApplyBusy", false);
+        setProperty("settingsDirty", !ok);
+        setProperty("settingsIssue", ok ? QString() : QStringLiteral("应用失败。预览已保留，请检查输入法配置后重试。"));
         emit settingsApplied(ok);process->deleteLater();
         const bool close=m_closeAfterSave;m_closeAfterSave=false;if(ok&&close)accept();
     };

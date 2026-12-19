@@ -1,8 +1,7 @@
 #include "WeatherClock.h"
 #include "ForecastCity.h"
 #include "LunarCalendar.h"
-#include <QNetworkAccessManager>
-#include <QNetworkReply>
+#include "WeatherTransfer.h"
 #include <QNetworkRequest>
 #include <QSettings>
 #include <QIcon>
@@ -92,10 +91,6 @@ bool WeatherClock::decode(const QByteArray &data,const QString &city,WeatherRead
           number(tomorrow["mintempC"],-100,80),number(tomorrow["maxtempC"],-100,80)};
     return true;
 }
-QNetworkAccessManager *WeatherClock::manager(){
-    if(!network)network=new QNetworkAccessManager(this);
-    return network;
-}
 void WeatherClock::openForecast(const ClockStyle &o){
     if(!active || !o.weather || !o.digital || o.city!=city || forecastLookup)return;
     auto direct=ForecastCity::forecastUrl(o.station);
@@ -113,13 +108,12 @@ void WeatherClock::openForecast(const ClockStyle &o){
     // station number once, on explicit navigation, using the existing manager.
     const QUrl cityPage("https://www.nmc.cn/publish/forecast/"+entry.path);
     QNetworkRequest request(cityPage);
-    auto *reply=manager()->get(request);forecastLookup=reply;
-    QTimer::singleShot(5000,reply,[reply]{if(reply->isRunning())reply->abort();});
-    connect(reply,&QIODevice::readyRead,reply,[reply]{if(reply->bytesAvailable()>512*1024)reply->abort();});
-    connect(reply,&QNetworkReply::finished,this,[this,reply,key,cityPage]{
-        reply->deleteLater();if(forecastLookup!=reply)return;
+    auto *reply = new WeatherTransfer(this);
+    forecastLookup = reply;
+    reply->start(request, 5, 512 * 1024, [this,reply,key,cityPage](const QByteArray &body) {
+        if(forecastLookup!=reply)return;
         forecastLookup.clear();
-        const auto code=reply->error()==QNetworkReply::NoError?ForecastCity::stationFromPage(reply->readAll()):QString();
+        const auto code=ForecastCity::stationFromPage(body);
         const auto url=ForecastCity::forecastUrl(code);
         if(!url.isEmpty())QSettings().setValue(key,code);
         emit forecastReady(url.isEmpty()?cityPage:url);
@@ -134,11 +128,12 @@ void WeatherClock::fetch(){
     QNetworkRequest req(url);req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setRawHeader("Accept-Language","zh-CN");req.setHeader(QNetworkRequest::UserAgentHeader,"curl/8");
     next=QDateTime::currentDateTimeUtc().addSecs(60); // damp repeated hide/show while the first request is pending
-    auto *reply=manager()->get(req);pending=reply;const QString requested=city;
-    QTimer::singleShot(15000,reply,[reply]{if(reply->isRunning())reply->abort();});
-    connect(reply,&QNetworkReply::finished,this,[this,reply,requested]{
-        reply->deleteLater();if(reply!=pending || !active || city!=requested)return;pending.clear();
-        WeatherReading result;failed=reply->error()!=QNetworkReply::NoError || !decode(reply->readAll(),city,&result);
+    auto *reply = new WeatherTransfer(this);
+    pending = reply;
+    reply->start(req, 15, 1024 * 1024, [this,reply,requested=city](const QByteArray &body) {
+        if(reply!=pending || !active || city!=requested)return;
+        pending.clear();
+        WeatherReading result;failed=!decode(body,city,&result);
         if(!failed){reading=result;QSettings().setValue("desklets/clock/lastWeather",QVariantMap{
             {"city",city},{"condition",reading.condition},{"temp",reading.temp},{"high",reading.high},{"low",reading.low},{"at",reading.at},
             {"feels",reading.feels},{"humidity",reading.humidity},{"wind",reading.wind},{"direction",reading.direction},

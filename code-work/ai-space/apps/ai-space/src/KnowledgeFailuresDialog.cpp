@@ -1,3 +1,4 @@
+#include "UiMessages.h"
 #include "KnowledgeFailuresDialog.h"
 #include "JsonWorkerRequest.h"
 #include <QApplication>
@@ -45,6 +46,7 @@ KnowledgeFailuresDialog::KnowledgeFailuresDialog(const QString &db, const QStrin
             "%4;border-radius:6px;} QPushButton:disabled{color:#64748b;} QComboBox{padding:6px;}")
             .arg(bg, fg, field, border));
     auto *layout = new QVBoxLayout(this);
+    AiSpaceUi::styleSheetDialog(this, light);
     layout->setContentsMargins(16, 16, 16, 16);
     layout->setSpacing(10);
     auto *hint = new QLabel(QStringLiteral(

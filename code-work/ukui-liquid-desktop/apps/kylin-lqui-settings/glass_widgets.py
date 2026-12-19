@@ -16,6 +16,15 @@ def _draw_glyph(p,name,color):
     if name=='wifi':
         for radius in (10,6.8,3.6):p.drawArc(QtCore.QRectF(12-radius,20-radius,radius*2,radius*2),45*16,90*16)
         p.setBrush(QtGui.QColor(color));p.drawEllipse(QtCore.QPointF(12,19),.8,.8)
+    elif name=='lock':
+        p.drawRoundedRect(QtCore.QRectF(5,10,14,11),2.5,2.5)
+        p.drawArc(QtCore.QRectF(8,3,8,9),0,180*16)
+        p.drawLine(8,7,8,10);p.drawLine(16,7,16,10);p.drawLine(12,14,12,17)
+    elif name in ('eye','eye-off'):
+        path=QtGui.QPainterPath(QtCore.QPointF(2,12))
+        path.cubicTo(7,3,17,3,22,12);path.cubicTo(17,21,7,21,2,12)
+        p.drawPath(path);p.drawEllipse(QtCore.QPointF(12,12),3,3)
+        if name=='eye-off':p.drawLine(4,4,20,20)
     elif name=='bluetooth':
         p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(11,2),QtCore.QPointF(18,7),QtCore.QPointF(6,17)]));p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(6,7),QtCore.QPointF(18,17),QtCore.QPointF(11,22),QtCore.QPointF(11,2)]))
     elif name in ('sound','muted'):
@@ -40,6 +49,7 @@ def _draw_glyph(p,name,color):
         p.setBrush(QtGui.QColor(color));p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(6,5),QtCore.QPointF(16,12),QtCore.QPointF(6,19)]));p.drawLine(18,5,18,19)
     elif name=='pause':p.drawLine(9,6,9,18);p.drawLine(15,6,15,18)
     elif name=='play':p.setBrush(QtGui.QColor(color));p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(8,5),QtCore.QPointF(18,12),QtCore.QPointF(8,19)]))
+    elif name=='back':p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(15,6),QtCore.QPointF(9,12),QtCore.QPointF(15,18)]))
     elif name=='chevron':p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(9,6),QtCore.QPointF(15,12),QtCore.QPointF(9,18)]))
     elif name=='close':p.drawLine(6,6,18,18);p.drawLine(18,6,6,18)
 

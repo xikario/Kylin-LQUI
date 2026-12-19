@@ -80,11 +80,29 @@ python3 apps/ukui-panel-liquid/scripts/install.py
 
 安装写入用户级插件、包装器、恢复工具及两个用户自启动入口，**不会立即重启现有面板**。安装前读取全部输入并备份受管目标，备份目录为本模块 `releases/<时间>-<随机后缀>/`。暂存完成后逐文件替换；可捕获的安装异常逆序恢复旧文件、权限和符号链接，若回滚也失败会列出目标及备份位置。多文件替换不是整体原子事务；进程被强制终止时可能需按 `before.json` 手工恢复。
 
+### 登录时先出现原版任务栏，再切换为液态版
+
+部分 OEM 版 `ukui-session` 在 Panel 阶段直接运行 `ukui-panel`，忽略用户自启动文件里的 `Exec`。如果会话日志先出现 `Start ukui module: "ukui-panel"`，稍后登录助手记录 `Stopping native session panel`，这是两阶段切换，不是崩溃。系统项为 `Exec=ukui-panel`、`X-UKUI-Autostart-Phase=Panel`，且会话的 `PATH` 中 `~/.local/bin` 优先于 `/usr/bin` 时，可在上面的安装命令后加 `--direct-login`：
+
+```sh
+python3 apps/ukui-panel-liquid/scripts/install.py --direct-login
+```
+
+该选项在当前用户的 `~/.local/bin/ukui-panel` 创建入口，不改系统文件或 `PATH`，遇到其他同名文件或符号链接会拒绝安装。只有同一账号的 `/usr/bin/ukui-session` 在 X11 下直接、无参数启动，且两个受管自启动项均启用并指向预定程序时，才交给原有液态守护程序。手动启动、带参数、原版模式及不明确的配置都转交 `/usr/bin/ukui-panel`。要只撤销直启而保留登录助手，可移走本项目创建的这个入口；常规重装不会主动创建它。
+
+液态模式仍使用系统 `ukui-panel` 作为宿主。下次登录应只有一个 `-style ukuiliquidpanel` 宿主，`~/.local/state/ukui-panel-liquid/session-start.log` 显示 `Liquid plugin already loaded; no change.`。若 `launcher-events.jsonl` 记录 `native-fallback`，先检查兼容性或崩溃熔断原因，不要强制结束兜底面板。
+
+### 登录检查与手动切换
+
 登录时 `~/.local/bin/ukui-panel-liquid-session` 一次性检查当前面板是否已加载插件，必要时正常停止原面板再用包装器启动；已加载则退出。手动切换也使用这个入口：
 
 ```sh
 ~/.local/bin/ukui-panel-liquid-session
 ```
+
+登录助手使用系统 Python（`/usr/bin/python3` 和 PyGObject）。不再为已经就绪的 Panel 固定等待一秒。OEM 原生入口仍可能先显示：只有单一同屏进程、兼容性校验通过、D-Bus 所有者与 PID 一致且能响应，才请求 UKUI 停止原生面板；完整桌面安装还检查已映射的 X11 Dock 窗口。检查失败时保留原面板，不强杀。已有液态面板、正在加载样式或有其他实例接管时不重复启动。
+
+守护程序在子进程退出时检查登录会话、图形目标和系统关闭状态；异常退出后再等 180 毫秒复查，避免退出信号晚于子进程时误重启。会话存续期间仍保留原来的崩溃熔断、稳定运行后重试和原生回退。`launcher-events.jsonl` 记录退出原因；只有 `liquid-start` 而没有 `liquid-recover` 不能据此判定崩溃。登录日志中的 `elapsed_ms` 是助手检查时间，不是开机总耗时。
 
 登录检查带互斥锁、等待上限与失败回退，不常驻轮询。当前桌面切换成功不等于所有 OEM 会话的下次登录都已验证；日志位于 `~/.local/state/ukui-panel-liquid/session-start.log`。
 
@@ -96,7 +114,7 @@ python3 apps/ukui-panel-liquid/scripts/install.py
 ~/.local/bin/ukui-panel-liquid-restore --restart
 ```
 
-不加 `--restart` 仅撤销受管启动入口。恢复脚本拒绝删除没有本项目标记的自启动文件，不自动还原安装前全部自定义入口；需要原定制文件时从安装备份恢复。插件、包装器和历史备份不会因此全部删除。
+不加 `--restart` 仅撤销受管启动入口。恢复脚本拒绝删除没有本项目标记的自启动文件，只清理内容校验通过的本项目直启入口，保留用户修改过的命令和符号链接。它不自动还原安装前全部自定义入口；需要原定制文件时从安装备份恢复。插件、包装器和历史备份不会因此全部删除。
 
 不要同时运行第二个面板实例；直接调用 `ukui-panel-liquid` 受系统单实例锁限制，日常切换优先使用 session 入口。
 
@@ -114,6 +132,8 @@ python3 apps/ukui-panel-liquid/scripts/install.py
 
 ```sh
 python3 apps/ukui-panel-liquid/tests/install_test.py
+python3 apps/ukui-panel-liquid/tests/panel_login_test.py
+python3 apps/ukui-panel-liquid/tests/restore_test.py
 python3 apps/ukui-panel-liquid/tests/session_start_test.py
 xvfb-run -a -s '-screen 0 2880x1800x24' dbus-run-session -- sh -c 'cd apps/ukui-panel-liquid/build && ctest --output-on-failure'
 ```

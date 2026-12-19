@@ -5,6 +5,7 @@ from pathlib import Path
 from PyQt5 import QtCore,QtGui,QtWidgets,QtDBus
 from system_backend import SystemBackend,calendar_data,service_error
 from audio_events import AudioEvents
+from wifi_dialog import WifiDialog
 from volume_feedback import VolumeFeedback
 from fusion_view import FusionView,FUSION_STYLE
 from low_cost_effects import attach_button
@@ -23,6 +24,26 @@ class Job(QtCore.QRunnable):
 class LunarCalendar(QtWidgets.QCalendarWidget):
     def __init__(self,parent=None):
         super().__init__(parent);self.dates={};self.setLocale(QtCore.QLocale('zh_CN'));self.setFirstDayOfWeek(QtCore.Qt.Monday);self.setVerticalHeaderFormat(self.NoVerticalHeader);self.setGridVisible(False);self.setMinimumDate(QtCore.QDate(1901,1,1));self.setMaximumDate(QtCore.QDate(2099,12,31));self.setFixedHeight(285)
+        # Qt's default month header and weekday strip inherit the desktop
+        # light palette even on the dark quick panel. Paint both explicitly.
+        palette = self.palette()
+        for role in (QtGui.QPalette.Window, QtGui.QPalette.Base, QtGui.QPalette.Button,
+                     QtGui.QPalette.AlternateBase, QtGui.QPalette.Highlight):
+            palette.setColor(role, QtGui.QColor('#293c50'))
+        for role in (QtGui.QPalette.WindowText, QtGui.QPalette.Text, QtGui.QPalette.ButtonText):
+            palette.setColor(role, QtGui.QColor('#edf4fa'))
+        self.setPalette(palette)
+        header = QtGui.QTextCharFormat()
+        header.setForeground(QtGui.QColor('#d4e2ef'))
+        header.setBackground(QtGui.QColor('#293c50'))
+        self.setHeaderTextFormat(header)
+        for name, tip, icon in [('prev', '上个月', 'back'), ('next', '下个月', 'chevron')]:
+            button = self.findChild(QtWidgets.QToolButton, 'qt_calendar_' + name + 'month')
+            if button:
+                button.setAccessibleName(tip)
+                button.setToolTip(tip)
+                button.setIcon(glyph(icon))
+                button.setIconSize(QtCore.QSize(18, 18))
         weekend=QtGui.QTextCharFormat();weekend.setForeground(QtGui.QColor('#aacdea'));self.setWeekdayTextFormat(QtCore.Qt.Saturday,weekend);self.setWeekdayTextFormat(QtCore.Qt.Sunday,weekend)
     def paintCell(self,painter,rect,date):
         painter.save();painter.setRenderHint(QtGui.QPainter.Antialiasing)
@@ -37,7 +58,10 @@ class LunarCalendar(QtWidgets.QCalendarWidget):
 class ControlCenter(FusionView,QtWidgets.QWidget):
     def __init__(self,backend_factory=SystemBackend,resident=False):
         super().__init__(None,QtCore.Qt.Tool|QtCore.Qt.FramelessWindowHint|QtCore.Qt.WindowStaysOnTopHint)
-        self.ui_style=QtWidgets.QStyleFactory.create('Fusion');self.ui_style.setParent(self);self.setStyle(self.ui_style)
+        # Focused descendants still use the style while Qt tears down the window.
+        self.ui_style=QtWidgets.QStyleFactory.create('Fusion')
+        self.destroyed.connect(self.ui_style.deleteLater)
+        self.setStyle(self.ui_style)
         self.material_revision=0
         self.resident=resident;self.controls_reading=False;self.controls_ready=False;self.controls_read_at=0.
         self.microphone_reading=False;self.microphone_refresh_pending=False
@@ -73,9 +97,12 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
         palette.setColor(QtGui.QPalette.Base,QtGui.QColor('#263a50'));self.setPalette(palette)
         self.backend_factory=backend_factory;self.data={};self.jobs=set();self.reading=False;self.changing=False;self.busy_domains=set();self.domain_revisions={};self.pending_actions={};self.dialog_open=False;self.page='home';self.anchor=QtCore.QRect();self.calendar_result={};self.calendar_revision=0;self.state_revision=0;self.pending_network=None
         layout=QtWidgets.QVBoxLayout(self);layout.setContentsMargins(6,6,6,6);layout.setSpacing(6)
-        self.header_frame=GlassCard(self,17);header=QtWidgets.QHBoxLayout(self.header_frame);header.setContentsMargins(8,3,8,3);self.back=QtWidgets.QPushButton('‹');self.back.setFixedWidth(28);self.back.clicked.connect(lambda:self.navigate('home'));header.addWidget(self.back)
+        self.header_frame=GlassCard(self,17);header=QtWidgets.QHBoxLayout(self.header_frame);header.setContentsMargins(8,3,8,3)
+        self.back = self.icon_button('back', '返回控制中心', lambda: self.navigate('home'), 28)
+        header.addWidget(self.back)
         self.title=QtWidgets.QLabel('控制中心');self.title.setObjectName('centerTitle');header.addWidget(self.title,1)
-        close=QtWidgets.QPushButton('×');close.setFixedWidth(28);close.clicked.connect(self.hide);header.addWidget(close);layout.addWidget(self.header_frame)
+        header.addWidget(self.icon_button('close', '关闭', self.hide, 28))
+        layout.addWidget(self.header_frame)
         self.scroll=QtWidgets.QScrollArea();self.scroll.setWidgetResizable(True);self.scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff);self.scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff);layout.addWidget(self.scroll,1)
         self.status=GlassStatusLabel(self);self.status.setWordWrap(True);self.status.hide();self.status.setTextFormat(QtCore.Qt.PlainText);layout.addWidget(self.status)
         self.poll=QtCore.QTimer(self);self.poll.setInterval(2500);self.poll.timeout.connect(self.refresh)
@@ -145,11 +172,13 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
         if self.backend_factory is SystemBackend:self.audio_events.start()
     def finish_slow_open(self):
         if not self.opening_pending or self.preloading or not self.isVisible():return
-        # Keep fully warmed glass. If its worker or card bakes are still
-        # pending, use the flat cards for this opening and discard late glass.
-        if self.material_loading or self.warmup_cards:
+        # An internal page switch can replace the warmup queue while the
+        # opening deadline fires. Do not destroy a ready backdrop that the
+        # destination page still owns. Unbaked cards use their first paint.
+        if self.material_loading and self.native_glass is None:
             self.release_material()
-            self.warmup_cards.clear()
+        self.warmup_timer.stop()
+        self.warmup_cards.clear()
         self.warm_opening_card()
     def event(self,event):
         if event.type()==QtCore.QEvent.WindowDeactivate and self.isVisible() and not self.preloading:
@@ -556,14 +585,14 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
             for ident,(button,title) in self.profile_buttons.items():
                 current=ident==power.get('activeProfile');button.setText(title+('  ✓ 当前' if current else ''))
                 button.setEnabled(ident in profiles and not current and power.get('profileWritable',True) and not self.is_busy('power'))
-                button.setToolTip('当前模式' if current else '切换到此模式' if ident in profiles else '当前系统不支持此模式')
+                button.setToolTip('当前模式' if current else '当前系统不支持此模式' if ident not in profiles else '切换到此模式' if power.get('profileWritable', True) else '当前电源模式只读')
                 if button.property('current')!=current:
                     button.setProperty('current',current);button.style().unpolish(button);button.style().polish(button)
             self.profile_note.setText(power.get('profileNote','') if profiles else '系统暂未提供可切换的电源模式。')
             self.profile_note.setVisible(bool(self.profile_note.text()))
     def choose_power_profile(self,profile):
         power=self.data.get('power',{})
-        if profile in power.get('profiles',[]) and profile!=power.get('activeProfile') and not self.is_busy('power'):
+        if power.get('profileWritable', True) and profile in power.get('profiles',[]) and profile!=power.get('activeProfile') and not self.is_busy('power'):
             self.action('power-profile',{'value':profile})
     @staticmethod
     def power_summary(power):
@@ -574,9 +603,19 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
         if network['security'] in ('enterprise','unsupported') and not network['profile']:self.status.setText('此网络需要在“高级网络设置”中配置。');return
         values={'id':network['id'],'remember':True}
         if network['security']!='open' and not network['profile']:
-            dialog=QtWidgets.QDialog(self);dialog.setWindowTitle('连接 Wi-Fi');dialog.setStyleSheet('QDialog{background:#26384c;}');layout=QtWidgets.QVBoxLayout(dialog);layout.addWidget(self.label(network['ssid']));password=QtWidgets.QLineEdit();password.setEchoMode(QtWidgets.QLineEdit.Password);password.setPlaceholderText('Wi-Fi 密码');layout.addWidget(password);remember=QtWidgets.QCheckBox('记住这个网络');remember.setChecked(True);layout.addWidget(remember);buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok|QtWidgets.QDialogButtonBox.Cancel);buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject);layout.addWidget(buttons)
-            self.dialog_open=True;accepted=dialog.exec_()==QtWidgets.QDialog.Accepted;self.dialog_open=False;values.update(password=password.text(),remember=remember.isChecked());password.clear();dialog.deleteLater();self.raise_();self.activateWindow()
-            if not accepted:values.clear();return
+            dialog = WifiDialog(self, network)
+            self.dialog_open = True
+            try:
+                if dialog.exec_() != QtWidgets.QDialog.Accepted:
+                    return
+                values.update(password=dialog.password.text(), remember=dialog.remember.isChecked())
+            finally:
+                dialog.password.clear()
+                dialog.deleteLater()
+                self.dialog_open = False
+                if self.isVisible() and not self.closing:
+                    self.raise_()
+                    self.activateWindow()
         self.action('connect',values)
     def load_calendar(self,year,month):
         self.calendar_revision+=1;revision=self.calendar_revision

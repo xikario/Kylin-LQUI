@@ -13,14 +13,17 @@ import time
 _CACHES = {}
 MAX_PAGES = 20000
 NAME = re.compile(r"[a-f0-9]{64}\.txt")
-TEMP_NAME = re.compile(r"\.page-[a-z0-9_]{8}")
+TEMP_NAME = re.compile(r"\.page-[A-Za-z0-9_]{8}")
 
 
 class PageCache:
     def __init__(self, folder):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.db = sqlite3.connect(str(self.folder / ".pages.sqlite"), timeout=0.2)
+        ledger = self.folder / ".pages.sqlite"
+        if self.folder.is_symlink() or ledger.is_symlink():
+            raise OSError("unsafe cache")
+        self.db = sqlite3.connect(str(ledger), timeout=0.2)
         self.db.executescript(
             """CREATE TABLE IF NOT EXISTS pages(
             name TEXT PRIMARY KEY,size INTEGER NOT NULL,modified INTEGER NOT NULL);
@@ -30,22 +33,28 @@ class PageCache:
         if "entries" not in {row[1] for row in self.db.execute("PRAGMA table_info(counters)")}:
             self.db.execute("ALTER TABLE counters ADD COLUMN entries INTEGER NOT NULL DEFAULT 0")
         # Reconcile once per worker, including a crash between rename and ledger commit.
-        self.db.execute("DELETE FROM pages")
-        total = count = 0
-        with os.scandir(self.folder) as entries:
-            for entry in entries:
-                if TEMP_NAME.fullmatch(entry.name):
-                    self.remove_abandoned(entry)
-                if NAME.fullmatch(entry.name) and entry.is_file(follow_symlinks=False):
-                    info = entry.stat(follow_symlinks=False)
-                    self.db.execute(
-                        "INSERT INTO pages VALUES(?,?,?)",
-                        (entry.name, info.st_size, info.st_mtime_ns),
-                    )
-                    total += info.st_size
-                    count += 1
-        self.db.execute("INSERT OR REPLACE INTO counters VALUES(1,?,?)", (total, count))
         self.db.commit()
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.db.execute("DELETE FROM pages")
+            total = count = 0
+            with os.scandir(self.folder) as entries:
+                for entry in entries:
+                    if TEMP_NAME.fullmatch(entry.name):
+                        self.remove_abandoned(entry)
+                    if NAME.fullmatch(entry.name) and entry.is_file(follow_symlinks=False):
+                        info = entry.stat(follow_symlinks=False)
+                        self.db.execute(
+                            "INSERT INTO pages VALUES(?,?,?)",
+                            (entry.name, info.st_size, info.st_mtime_ns),
+                        )
+                        total += info.st_size
+                        count += 1
+            self.db.execute("INSERT OR REPLACE INTO counters VALUES(1,?,?)", (total, count))
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
 
     def remove_abandoned(self, entry):
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)

@@ -14,8 +14,8 @@ W.QApplication.setAttribute(C.Qt.AA_EnableHighDpiScaling);W.QApplication.setAttr
 app=W.QApplication.instance() or W.QApplication(sys.argv)
 from glass_widgets import glyph
 
-NAMES=('wifi','bluetooth','sound','muted','microphone','microphone-muted','sun','power','display',
-       'bell','music','battery','calendar','next','previous','pause','play','chevron','close')
+NAMES=('wifi','eye','eye-off','lock','bluetooth','sound','muted','microphone','microphone-muted','sun','power','display',
+       'bell','music','battery','calendar','next','previous','pause','play','back','chevron','close')
 
 
 def alphas(pixmap):

@@ -6,6 +6,12 @@ from appconfig import ROOT,RUNTIME
 from desktop_controls import DesktopControls
 NM='org.freedesktop.NetworkManager';NMP='/org/freedesktop/NetworkManager'
 
+def valid_wifi_password(password):
+    return isinstance(password, str) and (
+        8 <= len(password.encode('utf-8')) <= 63 or re.fullmatch(r'[0-9a-fA-F]{64}', password) is not None
+    )
+
+
 def service_error(error):
     """Expose a useful category, never service payloads or Wi-Fi secrets."""
     if isinstance(error,ValueError):return str(error)
@@ -296,7 +302,7 @@ class SystemBackend(DesktopControls):
             else:
                 if selected['security'] not in ('open','psk','sae'):raise ValueError('此网络需要在“高级网络设置”中配置')
                 password=values.get('password','')
-                if selected['security']!='open' and (not isinstance(password,str) or not (8<=len(password)<=63 or len(password)==64 and all(c in '0123456789abcdefABCDEF' for c in password))):raise ValueError('请输入有效的 Wi-Fi 密码')
+                if selected['security']!='open' and not valid_wifi_password(password):raise ValueError('请输入有效的 Wi-Fi 密码')
                 ap=self.props(NM,selected['id'],NM+'.AccessPoint');ssid=bytes(ap['Ssid'])
                 config={'connection':{'id':GLib.Variant('s',selected['ssid']),'uuid':GLib.Variant('s',str(uuid.uuid4())),'type':GLib.Variant('s','802-11-wireless'),'autoconnect':GLib.Variant('b',bool(values.get('remember')))},'802-11-wireless':{'ssid':GLib.Variant('ay',ssid),'mode':GLib.Variant('s','infrastructure')},'ipv4':{'method':GLib.Variant('s','auto')},'ipv6':{'method':GLib.Variant('s','auto')}}
                 if selected['security']!='open':config['802-11-wireless-security']={'key-mgmt':GLib.Variant('s','sae' if selected['security']=='sae' else 'wpa-psk'),'psk':GLib.Variant('s',password)}

@@ -9,7 +9,7 @@ MODULES = {
     'fences': ('桌面与小组件', 'org.ukui.fences', '◈'),
     'panel': ('任务栏与 Dock', 'org.ukui.AiStationPanel', '▰'),
     'launcher': ('开始菜单', 'org.ukui.kaishicaidan.v2', '▦'),
-    'ai': ('任务栏 AI 助手', 'org.ukui.LiquidCli', '✦'),
+    'ai': ('AI 小站', 'org.ukui.LiquidCli', '✦'),
     'input': ('输入法', 'org.kde.impanel', '文'),
     'space': ('AI 空间', 'io.github.xikario.AiSpace', '◇'),
     'peony': ('文件管理与扩展', '', '▣'),
@@ -64,12 +64,19 @@ class Backend(QtCore.QObject):
             if completed[0]:return
             reply=QtDBus.QDBusPendingReply(watcher).reply()
             if reply.type()==QtDBus.QDBusMessage.ErrorMessage:
-                deliver({'ok':False,'offline':True,'error':'模块暂未就绪，请启动模块或重试。'});return
+                name = reply.errorName().rsplit('.', 1)[-1]
+                offline = name in ('ServiceUnknown','NameHasNoOwner')
+                reason = ('offline' if offline else 'timeout' if name in ('NoReply','Timeout','TimedOut')
+                          else 'permission' if name in ('AccessDenied','AuthFailed') else 'communication')
+                text = {'offline':'模块尚未启动。', 'timeout':'响应超时，请刷新重试。',
+                        'permission':'当前会话没有访问权限，请检查登录状态。',
+                        'communication':'无法连接设置服务，请刷新重试。'}[reason]
+                deliver({'ok':False,'offline':offline,'reason':reason,'error':text});return
             try:result=json.loads(reply.arguments()[0])
             except (IndexError,ValueError,TypeError):result={'ok':False,'error':'设置内容无法读取，请重试。'}
             deliver(result)
         watcher.finished.connect(done)
-        watchdog.timeout.connect(lambda:deliver({'ok':False,'error':'读取超时，请点击刷新重试。'}));watchdog.start(5000)
+        watchdog.timeout.connect(lambda:deliver({'ok':False,'reason':'timeout','error':'读取超时，请点击刷新重试。'}));watchdog.start(5000)
         if watcher.isFinished():QtCore.QTimer.singleShot(0,done)
 
     def process(self, argv, callback):

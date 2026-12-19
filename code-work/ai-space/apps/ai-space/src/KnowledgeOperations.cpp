@@ -240,6 +240,7 @@ void SmartSpaceWidget::showKnowledgeStatus()
     auto *layout = new QVBoxLayout(&dialog);
     layout->setContentsMargins(20, 18, 20, 16);
     layout->setSpacing(12);
+    AiSpaceUi::styleSheetDialog(&dialog, light);
     auto *heading = new QLabel(QStringLiteral("知识库概况"));
     heading->setStyleSheet(QStringLiteral("font-size:21px;font-weight:600;color:%1;")
                                .arg(light ? "#192337" : "#edf1fa"));
@@ -503,9 +504,9 @@ void SmartSpaceWidget::showKnowledgeManager()
                               QStringLiteral("--reserve-gib"), QString::number(m_storageReserveGiB),
                               QStringLiteral("--max-gib"),     QString::number(m_libraryQuotaGiB)};
     if (action == KnowledgeManagerDialog::Import) {
-        const QString file = QFileDialog::getOpenFileName(this, QStringLiteral("导入只读知识库"),
-                                                          m_libraryStorageDirectory,
-                                                          QStringLiteral("AI空间知识库 (*.aikb)"));
+        const QString file =
+            AiSpaceUi::chooseFile(this, QStringLiteral("导入只读知识库"), m_libraryStorageDirectory,
+                                  QStringLiteral("AI空间知识库 (*.aikb)"));
         if (file.isEmpty())
             return;
         arguments << QStringLiteral("import") << QStringLiteral("--source") << file
@@ -513,10 +514,10 @@ void SmartSpaceWidget::showKnowledgeManager()
                   << (dialog.mountOnly() ? QStringLiteral("mount") : QStringLiteral("copy"));
         arguments.append(storage);
     } else if (action == KnowledgeManagerDialog::Export) {
-        QString file = QFileDialog::getSaveFileName(
+        QString file = AiSpaceUi::chooseFile(
             this, QStringLiteral("导出已提取的知识（不含原件）"),
             QDir(m_libraryStorageDirectory).filePath(QStringLiteral("共享知识库.aikb")),
-            QStringLiteral("AI空间知识库 (*.aikb)"));
+            QStringLiteral("AI空间知识库 (*.aikb)"), true);
         if (file.isEmpty())
             return;
         if (!file.endsWith(QLatin1String(".aikb"), Qt::CaseInsensitive))
@@ -742,6 +743,7 @@ void SmartSpaceWidget::showAbsentCleanup(const QString &database, QWidget *paren
     dialog.setObjectName("knowledgePruneDialog");
     dialog.resize(660, 450);
     auto *layout = new QVBoxLayout(&dialog);
+    AiSpaceUi::styleSheetDialog(&dialog, m_themeMode == 2);
     auto *hint = new QLabel(QStringLiteral(
         "仅清理连续不在清单中超过指定天数的库内正文，不删除原文件。资料盘离线或目录被移除也会标为缺"
         "失，请先确认不再需要保留。旧记录从首次升级开始计时。建议先导出备份。"));

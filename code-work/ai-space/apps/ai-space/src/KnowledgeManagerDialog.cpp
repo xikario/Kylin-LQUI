@@ -1,3 +1,4 @@
+#include "UiMessages.h"
 #include "WindowCornerFallback.h"
 #include "KnowledgeManagerDialog.h"
 #include "JsonWorkerRequest.h"
@@ -124,8 +125,8 @@ KnowledgeManagerDialog::KnowledgeManagerDialog(const QString &directory, const Q
     storageRow->addWidget(browse);
     form->addRow(QStringLiteral("知识库存储位置"), storageRow);
     connect(browse, &QPushButton::clicked, this, [this] {
-        const QString path = QFileDialog::getExistingDirectory(
-            this, QStringLiteral("选择知识库存储盘"), m_directory->text());
+        const QString path = AiSpaceUi::chooseDirectory(this, QStringLiteral("选择知识库存储盘"),
+                                                        m_directory->text());
         if (!path.isEmpty())
             m_directory->setText(path);
     });
@@ -153,7 +154,7 @@ KnowledgeManagerDialog::KnowledgeManagerDialog(const QString &directory, const Q
     rootRow->addWidget(addRoot);
     form->addRow(QStringLiteral("资料目录（每行一个）"), rootRow);
     connect(addRoot, &QPushButton::clicked, this, [this] {
-        auto path = QFileDialog::getExistingDirectory(this, QStringLiteral("选择要建库的资料目录"));
+        auto path = AiSpaceUi::chooseDirectory(this, QStringLiteral("选择要建库的资料目录"));
         if (!path.isEmpty()) {
             auto paths = this->roots();
             if (!paths.contains(path))

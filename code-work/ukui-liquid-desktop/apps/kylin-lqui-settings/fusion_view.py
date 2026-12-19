@@ -1,6 +1,8 @@
 import datetime,json,math,html
 from PyQt5 import QtCore,QtGui,QtWidgets
 import popup_style
+import prompt_sheet
+from pathlib import Path
 from ui_tokens import RADII
 from low_cost_effects import attach_button,install_effects
 from glass_widgets import GlassCard,CardChevron,AudioDeviceButton,glyph,blurred_capture
@@ -42,7 +44,19 @@ QTextBrowser{background:transparent;color:#eef3fa;border:0;padding:0;}
 QToolTip{background:#eef4fa;color:#27394d;border:1px solid #a7bdcf;padding:6px;}
 QCalendarWidget QWidget{background:#293c50;}
 QCalendarWidget QAbstractItemView{background:#293c50;color:#eff6ff;}
-''' % RADII
+QCheckBox{spacing:8px;color:#eef4fa;}
+QCheckBox::indicator{width:15px;height:15px;border-radius:5px;border:1px solid #90a0b0;background:rgba(0,0,0,25);}
+QCheckBox::indicator:checked{image:url("%(check)s");background:#257967;border-color:#8bd7c2;}
+QCheckBox::indicator:focus{border-color:white;}
+QCheckBox:disabled{color:#acb6c1;}
+QMenu{background:#222d38;color:#eef3fa;border:1px solid #495969;padding:5px;}
+QMenu::item{padding:6px 16px;border-radius:6px;}
+QMenu::item:selected{background:#38556a;}
+QCalendarWidget QWidget#qt_calendar_navigationbar{background:#293c50;}
+QCalendarWidget QToolButton{background:transparent;color:#edf4fa;padding:4px;}
+QCalendarWidget QToolButton:hover{background:rgba(220,235,255,35);}
+QCalendarWidget QSpinBox{background:#25323e;color:#edf4fa;border:1px solid #62819b;border-radius:6px;}
+''' % dict(RADII, check=Path(__file__).with_name('check.svg').as_posix())
 class FusionView:
     def paintEvent(self,event):
         p=QtGui.QPainter(self);p.setCompositionMode(QtGui.QPainter.CompositionMode_Source);p.fillRect(self.rect(),QtCore.Qt.transparent)
@@ -215,9 +229,11 @@ class FusionView:
         if self.page!='home':self.set_position()
         if self.mute:self.mute.setText('');self.mute.setIcon(glyph('muted' if (self.data.get('audio',{}).get('selected') or {}).get('muted') else 'sound'))
         if self.page=='power':
-            for key,enabled in self.data.get('session',{}).get('actions',{}).items():
-                button=self.findChild(QtWidgets.QPushButton,'session_'+key)
-                if button:button.setEnabled(enabled and not self.is_busy('session'))
+            available = self.data.get('session', {}).get('actions', {})
+            for button in self.scroll.widget().findChildren(QtWidgets.QPushButton):
+                name = button.objectName()
+                if name.startswith('session_'):
+                    button.setEnabled(bool(available.get(name[8:])) and not self.is_busy('session'))
         if self.page=='bluetooth':self.update_bluetooth();return
         if self.page!='home':return
         for kind,(frame,toggle,label) in self.tiles.items():
@@ -275,8 +291,27 @@ class FusionView:
         self.notification_reader.setHtml(''.join(parts) or '<p style="color:#c4cfde">暂无新通知</p>')
         self.notification_reader.verticalScrollBar().setValue(0)
     def confirm_session(self,action,title):
-        self.dialog_open=True;dialog=QtWidgets.QMessageBox(self);dialog.setWindowTitle(title);dialog.setText('确认'+title+'？');dialog.setStandardButtons(QtWidgets.QMessageBox.Yes|QtWidgets.QMessageBox.Cancel);dialog.setDefaultButton(QtWidgets.QMessageBox.Cancel);dialog.button(QtWidgets.QMessageBox.Yes).setText(title);dialog.button(QtWidgets.QMessageBox.Cancel).setText('取消');dialog.setStyleSheet('QMessageBox{background:#27384b;}QLabel{color:#edf4fa;}QPushButton{background:#40546a;color:#edf4fa;padding:7px 18px;border-radius:8px;}');result=dialog.exec_();dialog.deleteLater();self.dialog_open=False
-        if result==QtWidgets.QMessageBox.Yes:self.action('session',{'action':action})
+        detail = {
+            'lock': '解锁后可以继续当前工作。',
+            'suspend': '电脑将进入睡眠，唤醒后可以继续当前工作。',
+            'hibernate': '系统会保存当前会话并进入休眠。',
+            'logout': '所有应用将关闭，请先保存工作。',
+            'reboot': '系统将关闭所有应用并重新启动，请先保存工作。',
+            'poweroff': '电脑将关闭，未保存的内容可能会丢失。',
+        }
+        if action not in detail or self.dialog_open:
+            return
+        self.dialog_open = True
+        try:
+            accepted = prompt_sheet.confirm(self, '确认' + title + '？', detail[action], title,
+                                            risky=action in ('logout', 'reboot', 'poweroff'), glass=True)
+        finally:
+            self.dialog_open = False
+        if accepted and self.isVisible() and not self.closing:
+            if not self.data.get('session', {}).get('actions', {}).get(action):
+                self.status.setText('此操作当前不可用，请刷新后重试。')
+                return
+            self.action('session', {'action': action})
     def open_system_notifications(self):
         from gi.repository import Gio,GLib
         def call():

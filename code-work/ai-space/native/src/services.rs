@@ -59,7 +59,10 @@ pub fn present(v: &Value) -> Option<Value> {
     let segments = v["segments"].as_array()?;
     let terms = if grams.is_empty() { segments } else { grams };
     let limit = v["limit"].as_u64()? as usize;
-    for (filename, key) in [(true, "titles"), (false, "bodies")] {
+    if limit == 0 {
+        return Some(json!(out));
+    }
+    'outer: for (filename, key) in [(true, "titles"), (false, "bodies")] {
         for row in native[key].as_array()? {
             let name = row[2].as_str()?;
             let path = row[1].as_str()?;
@@ -133,7 +136,7 @@ pub fn present(v: &Value) -> Option<Value> {
             hit.as_object_mut()?.extend(fields.as_object()?.clone());
             out.push(hit);
             if out.len() >= limit {
-                break;
+                break 'outer;
             }
         }
     }

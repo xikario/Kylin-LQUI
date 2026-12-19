@@ -647,16 +647,16 @@ fn workbook(a: &mut Archive, names: &Names, out: &mut Output) -> Result<()> {
                     .collect::<String>();
                 let raw = cell.leaf("v");
                 let v = match cell.a("t") {
-                    "s" if !raw.is_empty() => {
-                        let id = raw.parse::<i64>()?;
-                        match get.query_row([id], |r| r.get::<_, String>(0)) {
+                    "s" if !raw.is_empty() => match raw.parse::<i64>() {
+                        Ok(id) => match get.query_row([id], |r| r.get::<_, String>(0)) {
                             Ok(v) => Ok(v),
                             Err(rusqlite::Error::QueryReturnedNoRows) => {
                                 Err(format!("shared string index out of bounds: {raw}"))
                             }
                             Err(e) => return Err(e.into()),
-                        }
-                    }
+                        },
+                        Err(e) => Err(e.to_string()),
+                    },
                     "inlineStr" => Ok(cell.runs()),
                     "b" => Ok(if raw == "1" { "TRUE" } else { "FALSE" }.into()),
                     _ if raw.is_empty() && cell.kids("f").next().is_some() => {

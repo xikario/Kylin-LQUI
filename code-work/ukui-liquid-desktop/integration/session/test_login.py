@@ -5,6 +5,41 @@ import session_bridge as bridge
 import desktop_health as health
 
 
+class DesktopIdentity(unittest.TestCase):
+    def test_file_manager_daemon_can_later_host_a_desktop(self):
+        proc = Mock()
+        proc.__truediv__ = Mock(return_value=proc)
+        proc.read_bytes.return_value = b'/usr/bin/peony-qt-desktop\0-d\0'
+        with patch.object(bridge, 'client_surfaces', return_value=[]) as windows:
+            self.assertTrue(bridge.file_manager_only(proc, 25))
+            windows.return_value = [{'desktop': False, 'viewable': True}]
+            self.assertTrue(bridge.file_manager_only(proc, 25))
+            windows.return_value.append({'desktop': True, 'viewable': False})
+            self.assertFalse(bridge.file_manager_only(proc, 25))
+            windows.return_value = []
+            proc.read_bytes.return_value = b'/usr/bin/peony-qt-desktop\0-w\0-d\0'
+            self.assertFalse(bridge.file_manager_only(proc, 25))
+            proc.read_bytes.side_effect = OSError()
+            self.assertFalse(bridge.file_manager_only(proc, 25))
+
+    def test_atomic_update_requires_managed_unlinked_executable(self):
+        path = str(bridge.Path.home()/'.local/bin/ukui-fences')
+        item = {'pid': 12, 'executable': path + ' (deleted)'}
+        self.assertFalse(bridge.fences_executable(None))
+        self.assertTrue(bridge.fences_executable(dict(item, executable=path)))
+        with patch.object(bridge.Path, 'stat', return_value=Mock(st_nlink=0)) as stat, \
+                patch.object(bridge.Path, 'read_text', return_value='0::/user.slice/ukui-fences.service\n') as group:
+            self.assertTrue(bridge.fences_executable(item))
+            self.assertFalse(bridge.fences_executable(dict(item, executable='/tmp/ukui-fences (deleted)')))
+            stat.return_value.st_nlink = 1
+            self.assertFalse(bridge.fences_executable(item))
+            stat.return_value.st_nlink = 0
+            group.return_value = '0::/other.service'
+            self.assertFalse(bridge.fences_executable(item))
+            stat.side_effect = OSError()
+            self.assertFalse(bridge.fences_executable(item))
+
+
 class Login(unittest.TestCase):
     def setUp(self):
         self.now = 0
@@ -76,11 +111,23 @@ class Login(unittest.TestCase):
         with self.assertRaises(RuntimeError): bridge.reconcile(self.session,timeout=2)
         self.session.module.assert_not_called()
 
+    def test_health_reads_all_units_once_and_rejects_incomplete_output(self):
+        names = ['ukui-fences.service', 'fcitx-liquid-panel.service', 'ukui-fences-fallback.service']
+        text = '\n\n'.join('Id=' + n + '\nActiveState=' + ('inactive' if i == 2 else 'active')
+                           for i, n in enumerate(names))
+        show = self.stub(health.subprocess, 'check_output', return_value=text)
+        self.assertEqual(health.active_units(), set(names[:2]))
+        show.assert_called_once()
+        show.return_value = text.split('\n\n')[0]
+        self.assertFalse(health.active_units())
+        show.side_effect = OSError('unavailable')
+        self.assertFalse(health.active_units())
+
     def test_health_rejects_duplicates_and_missing_item(self):
         self.stub(health,'Session',return_value=self.session)
         self.stub(health,'panel_status',return_value={'taskbar':'liquid-panel','visibleTaskbarHosts':1})
-        self.stub(health,'user_unit_active',side_effect=lambda name:'fallback' not in name)
-        self.stub(health,'native_surface_ready',return_value=False)
+        self.stub(health,'active_units',return_value={'ukui-fences.service','fcitx-liquid-panel.service'})
+        self.stub(health,'client_surfaces',return_value=[])
         native = self.stub(health,'native_desktops',return_value=[])
         self.stub(health.Path,'read_bytes',return_value=b'')
         im = self.stub(health,'input_status',return_value=dict(inputUI='fcitx-kimpanel-ui',

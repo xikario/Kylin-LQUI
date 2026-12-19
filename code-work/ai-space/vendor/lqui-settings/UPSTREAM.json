@@ -3,8 +3,8 @@
   "snapshot": "2026-10-31",
   "files": {
     "CMakeLists.txt": "42d4e3d3c157d2140ca45525d17811bce8516735608d91987a26d18f39e34eee",
-    "SettingsBridge.cpp": "a54da334f4717e8a65df8176e032a9eaa305231120ac580ad91a490be62bb192",
+    "SettingsBridge.cpp": "8dfac34adcea0685bf6d2cc0efd23b59af137648b2d23af738595d0c0b02ab85",
     "SettingsBridge.h": "0f94cd5eed40fd9458e2a468debdf2bc666e5f321caacabead46d84b91e1ed9e"
   },
-  "note": "Standalone snapshot with local nested-form label fix; checksums describe the vendored files."
+  "note": "Standalone snapshot with nested-form labels and commit, error and discard handling backported from the desktop bridge."
 }

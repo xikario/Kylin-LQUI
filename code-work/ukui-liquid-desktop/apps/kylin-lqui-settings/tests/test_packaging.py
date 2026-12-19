@@ -15,8 +15,8 @@ class Packaging(unittest.TestCase):
         tree=ast.parse((SOURCE/'install.py').read_text())
         files=next(ast.literal_eval(node.value) for node in tree.body if isinstance(node,ast.Assign)
                    and any(isinstance(target,ast.Name) and target.id=='FILES' for target in node.targets))
-        self.assertTrue({'ui_tokens.py','ui_components.py','ui_schema.py','audio_events.py',
-                         'volume_feedback.py','control_center.py','system_backend.py'}<=set(files))
+        self.assertTrue({'dashboard.py','settings_guide.py','ui_tokens.py','ui_components.py','ui_schema.py','audio_events.py',
+                         'volume_feedback.py','control_center.py','wifi_dialog.py','system_backend.py'}<=set(files))
         self.assertEqual(len(files),len(set(files)))
         with tempfile.TemporaryDirectory(prefix='settings-stage-') as folder:
             stage=Path(folder)

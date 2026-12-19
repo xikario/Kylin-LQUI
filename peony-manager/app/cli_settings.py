@@ -110,9 +110,17 @@ def _read_unlocked(path):
     return validate(json.loads(path.read_text(encoding="utf-8")))
 
 
+def follows_station(data):
+    # Same ownership marker as liquid-cli/src/FolderCli.cpp. Never interpret
+    # or execute the generated command to discover the current selection.
+    return data["command"].startswith("LQUI_FOLDER_CLI=1 exec ")
+
+
 def read():
     # Atomic replacement means a lock-free read sees either complete version.
     result = _read_unlocked(config_path())
+    if follows_station(result):
+        return result
     profile = codex_profile.profile_path()
     if profile.exists():
         # A present profile is authoritative.  Missing profile keys mean
@@ -188,6 +196,22 @@ def update(changes):
     path = config_path()
     with _config_lock(path):
         current = _read_unlocked(path)
+        if follows_station(current) and changes.keys() & {
+            "command", "name", "menuLabel", "model", "reasoningEffort"
+        }:
+            raise ValueError("启动设置已由 AI 小站管理，请刷新页面")
+        if not changes.keys() & {"command", "model", "reasoningEffort"}:
+            # Appearance changes must not regenerate the station's command,
+            # CLI path, model arguments or settings owned by newer versions.
+            allowed = {"enabled", "name", "menuLabel", "widthPercent", "fontSize",
+                       "historyLines", "followSystemFont", "fontFamily", "contentPadding"}
+            if not changes.keys() <= allowed:
+                raise ValueError("未知终端设置")
+            checked = validate({**current, **changes})
+            raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else current
+            raw.update({key: checked[key] for key in changes})
+            _write_unlocked(path, raw)
+            return read()
         current.update(changes)
         profile_changes = {key: current[key] for key in ("model", "reasoningEffort") if key in changes}
         return _save_locked(current, profile_changes)

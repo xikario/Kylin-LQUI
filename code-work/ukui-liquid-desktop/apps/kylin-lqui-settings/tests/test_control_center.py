@@ -98,6 +98,71 @@ class ControlUi(unittest.TestCase):
         data[1].update(strength=95,frequency=5180);strong['strength']=40;w.apply_snapshot()
         self.assertEqual(order(),['/ap','/other','/strong'])
         clicked=[];w.connect_network=lambda network:clicked.append(network['id']);existing.click();self.assertEqual(clicked,['/other'])
+    def test_wifi_sheet_fits_long_names_and_keeps_form_stable(self):
+        from wifi_dialog import WifiDialog
+        network = dict(SAMPLE['wifi']['networks'][1], ssid='<b>会议室</b>无线网络' * 3+'-5G', band='5 GHz')
+        d = WifiDialog(self.window, network)
+        self.window.dialog_open = True
+        try:
+            d.show()
+            QtTest.QTest.qWait(30)
+            self.assertTrue(d.windowFlags() & QtCore.Qt.FramelessWindowHint)
+            name = d.findChild(QtWidgets.QLabel, 'networkName')
+            self.assertEqual(name.textFormat(), QtCore.Qt.PlainText)
+            self.assertIn('…', name.text())
+            self.assertTrue(name.text().endswith('-5G'))
+            self.assertLessEqual(name.fontMetrics().horizontalAdvance(name.text()), name.width())
+            self.assertIn('5 GHz', d.findChild(QtWidgets.QLabel, 'networkInfo').text())
+            self.assertTrue(d.remember.isChecked())
+            self.assertFalse(d.join.isEnabled())
+            self.assertEqual(d.password.echoMode(), QtWidgets.QLineEdit.Password)
+            self.assertEqual((d.cancel.text(), d.join.text()), ('取消', '连接'))
+            original = d.join.geometry()
+            for invalid in ('abc', 'z'*64, 'x'*65):
+                d.password.setText(invalid)
+                d.join.click()
+                QtTest.QTest.qWait(10)
+                self.assertTrue(d.isVisible() and d.error.isVisible())
+                self.assertFalse(d.error.geometry().intersects(d.remember.geometry()))
+                self.assertEqual(original, d.join.geometry())
+            d.password.setText('F'*64)
+            self.assertTrue(d.error.isHidden())
+            d.join.click()
+            self.assertEqual(d.result(), QtWidgets.QDialog.Accepted)
+        finally:
+            d.close()
+            d.deleteLater()
+            self.window.dialog_open = False
+
+    def test_wifi_sheet_submit_cancel_and_clear(self):
+        w = self.window
+        network = dict(SAMPLE['wifi']['networks'][1], security='psk')
+        calls = []
+        w.action = lambda op, values: calls.append((op, dict(values)))
+        for key in (QtCore.Qt.Key_Escape, QtCore.Qt.Key_Return):
+            dialogs = []
+            def edit():
+                d = app.activeModalWidget()
+                dialogs.append(d)
+                d.password.setText('test-only')
+                d.reveal.trigger()
+                dialogs.append(d.password.echoMode())
+                d.reveal.trigger()
+                dialogs.append(d.password.echoMode())
+                d.remember.click()
+                QtTest.QTest.keyClick(d.password, key)
+            QtCore.QTimer.singleShot(20, edit)
+            w.connect_network(network)
+            self.assertFalse(w.dialog_open)
+            self.assertEqual(dialogs[0].password.text(), '')
+            self.assertEqual(dialogs[1:], [QtWidgets.QLineEdit.Normal, QtWidgets.QLineEdit.Password])
+            if key == QtCore.Qt.Key_Escape:
+                self.assertFalse(calls)
+        self.assertEqual(calls, [('connect', dict(id='/other', password='test-only', remember=False))])
+        w.connect_network(dict(network, security='open'))
+        w.connect_network(dict(network, profile='/saved'))
+        self.assertEqual(calls[1:], [('connect', dict(id='/other', remember=True))]*2)
+
     def test_wifi_rows_show_actual_band_for_connected_and_unconnected_networks(self):
         w=self.window;w.show_page('wifi');w.poll.stop();QtTest.QTest.qWait(50)
         networks=w.data['wifi']['networks'];networks[0].update(ssid='测试热点 5G',frequency=2462,band='2.4 GHz')
@@ -531,8 +596,38 @@ class ControlUi(unittest.TestCase):
         self.assertNotEqual(normal,pressed);QtTest.QTest.mouseRelease(button,QtCore.Qt.LeftButton);button.close();button.deleteLater()
     def test_session_cancel_sends_no_command(self):
         Fixture.calls=[]
-        with patch.object(QtWidgets.QMessageBox,'exec_',return_value=QtWidgets.QMessageBox.Cancel):self.window.confirm_session('poweroff','关机')
+        with patch('prompt_sheet.confirm',return_value=False):self.window.confirm_session('poweroff','关机')
         self.assertFalse(Fixture.calls);self.assertFalse(self.window.dialog_open)
+    def test_power_sheet_defaults_to_cancel_and_rechecks_capabilities(self):
+        w = self.window
+        w.poll.stop()
+        w.data['session'] = {'actions': {'lock': True, 'poweroff': True}}
+        w.show_page('power')
+        button = lambda action: w.scroll.widget().findChild(QtWidgets.QPushButton, 'session_' + action)
+        self.assertFalse(button('reboot').isEnabled())
+        self.assertTrue(button('poweroff').isEnabled())
+        defaults = []
+        def press_enter():
+            sheet = app.activeModalWidget()
+            if sheet is not None:
+                defaults.append(sheet.focusWidget().objectName())
+                QtTest.QTest.keyClick(sheet, QtCore.Qt.Key_Return)
+        with patch.object(w, 'action') as dispatch:
+            QtCore.QTimer.singleShot(40, press_enter)
+            button('poweroff').click()
+            self.assertEqual(defaults, ['cancel'])
+            self.assertFalse(w.dialog_open)
+            def revoke(*args, **kwargs):
+                w.data['session']['actions'].pop('poweroff')
+                return True
+            with patch('prompt_sheet.confirm', side_effect=revoke):
+                button('poweroff').click()
+            dispatch.assert_not_called()
+            self.assertIn('不可用', w.status.text())
+            with patch('prompt_sheet.confirm', return_value=True):
+                button('lock').click()
+            dispatch.assert_called_once_with('session', {'action': 'lock'})
+
     def test_hidden_window_stops_polling(self):
         self.assertTrue(self.window.poll.isActive());self.window.hide();self.assertFalse(self.window.poll.isActive());self.assertTrue(self.window.idle.isActive())
     def test_detail_clicks_and_back_keep_window_visible_and_material(self):

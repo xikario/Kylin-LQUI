@@ -379,6 +379,10 @@ QJsonObject Bridge::snapshot(const QString &page)
             }
             field["value"] = encoded;
             field["previewStatus"] = status;
+            const auto bounds = w->property("settingsPreviewGeometry").toRect();
+            if (bounds.isValid())
+                field["previewRect"] =
+                    QJsonArray{bounds.x(), bounds.y(), bounds.width(), bounds.height()};
         } else if (w->objectName() == "settingsPreview") {
             field["kind"] = "preview";
             field["label"] = "候选窗预览";
@@ -506,28 +510,14 @@ QJsonObject Bridge::snapshot(const QString &page)
                 w->property("sliderValue").toBool())
                 continue;
             // Form labels are already associated with their input, so avoid duplicates.
-            bool formLabel = false;
-            if (auto *pw = w->parentWidget()) {
-                if (auto *form = qobject_cast<QFormLayout *>(pw->layout())) {
-                    int row = -1;
-                    QFormLayout::ItemRole role = QFormLayout::SpanningRole;
-                    form->getWidgetPosition(w, &row, &role);
-                    formLabel = row >= 0 && role == QFormLayout::LabelRole;
-                }
-                if (!formLabel) {
-                    for (auto *form : pw->findChildren<QFormLayout *>()) {
-                        int row = -1;
-                        QFormLayout::ItemRole role = QFormLayout::SpanningRole;
-                        form->getWidgetPosition(w, &row, &role);
-                        if (row >= 0 && role == QFormLayout::LabelRole) {
-                            formLabel = true;
-                            break;
-                        }
-                    }
-                }
+            auto *parent = w->parentWidget();
+            if (auto *form = qobject_cast<QFormLayout *>(parent ? parent->layout() : nullptr)) {
+                int row = -1;
+                QFormLayout::ItemRole role = QFormLayout::SpanningRole;
+                form->getWidgetPosition(w, &row, &role);
+                if (row >= 0 && role == QFormLayout::LabelRole)
+                    continue;
             }
-            if (formLabel)
-                continue;
             field["kind"] = (w->objectName() == "cardHeading" || w->objectName() == "pageHeading" ||
                              w->property("settingsSection").toBool() ||
                              w->property("settingsSectionTitle").toBool())
@@ -546,6 +536,17 @@ QJsonObject Bridge::snapshot(const QString &page)
     QJsonObject result{{"ok", true},     {"module", module},
                        {"page", page},   {"fields", fields},
                        {"dirty", dirty}, {"modalActive", bool(QApplication::activeModalWidget())}};
+    if (root->property("settingsCommit").isValid()) {
+        result["commitControl"] = root->property("settingsCommit").toString();
+        bool applying = false;
+        for (auto *w : widgets) {
+            applying |= w->property("settingsApplyBusy").toBool();
+            const auto issue = w->property("settingsIssue").toString();
+            if (!issue.isEmpty())
+                result["draftIssue"] = issue;
+        }
+        result["applying"] = applying;
+    }
     if (semantic) {
         QJsonArray groups;
         for (const auto &v : root->property("settingsUiGroups").toList()) {
@@ -570,6 +571,15 @@ QString Bridge::Page(const QString &page)
 QString Bridge::Discard(const QString &page)
 {
     auto root = roots.value(page);
+    if (root && root->property("settingsCommit").isValid()) {
+        if (root->property("settingsApplyBusy").toBool())
+            return error("请等待应用操作完成。");
+        for (auto *w : root->findChildren<QWidget *>())
+            if (w->property("settingsApplyBusy").toBool())
+                return error("请等待应用操作完成。");
+        if (root->isVisible() || QApplication::activeModalWidget())
+            return error("请先完成当前操作。");
+    }
     if (root && root->property("lquiDiscardOnLeave").toBool() && !root->isVisible() &&
         !QApplication::activeModalWidget()) {
         roots.remove(page);
@@ -611,9 +621,14 @@ QString Bridge::Set(const QString &page, const QString &id, const QString &encod
         slider->setValue(value.toInt());
         QMetaObject::invokeMethod(slider, "sliderReleased", Qt::DirectConnection);
     } else if (auto *combo = qobject_cast<QComboBox *>(widget.data())) {
-        if (value.isString() && combo->isEditable())
+        if (value.isString() && combo->isEditable()) {
+            if (combo->lineEdit() && value.toString().size() > combo->lineEdit()->maxLength())
+                return error("文本过长");
             combo->setEditText(value.toString());
-        else {
+            if (combo->lineEdit())
+                QMetaObject::invokeMethod(combo->lineEdit(), "editingFinished",
+                                          Qt::DirectConnection);
+        } else {
             const int index = value.toInt(-1);
             if (index < 0 || index >= combo->count() ||
                 !(combo->model()->flags(

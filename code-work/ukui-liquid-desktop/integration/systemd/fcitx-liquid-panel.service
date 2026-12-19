@@ -8,18 +8,23 @@ StartLimitBurst=5
 [Service]
 Type=simple
 WorkingDirectory=%h/.local/lib/fcitx-liquid-panel/current
+IOSchedulingClass=best-effort
+IOSchedulingPriority=0
 Environment=QT_QPA_PLATFORM=xcb
 Environment=QT_QPA_PLATFORMTHEME=
 Environment=QT_STYLE_OVERRIDE=Fusion
+ExecCondition=/bin/sh -c '[ -n "${DISPLAY:-}" ] && { [ ! -x /usr/bin/xdpyinfo ] || /usr/bin/xdpyinfo >/dev/null 2>&1; }'
 ExecStartPre=/bin/mkdir -p %h/.local/state/fcitx-liquid-panel
 # PanelAgent waits for a live SNI host before constructing the tray icon.
 # A missing host must never block candidate input or Kimpanel registration.
 ExecStart=%h/.local/lib/fcitx-liquid-panel/current/build/fcitx-liquid-panel
+ExecStartPost=-/bin/sh -c 'for p in $(pgrep -u "$(id -u)" -x fcitx 2>/dev/null); do /usr/bin/ionice -c 2 -n 0 -p "$p" 2>/dev/null || true; done'
 StandardOutput=append:%h/.local/state/fcitx-liquid-panel/panel.log
 StandardError=append:%h/.local/state/fcitx-liquid-panel/panel.log
 Restart=on-failure
 RestartSec=0.5
 TimeoutStopSec=5
+KillMode=process
 
 [Install]
 WantedBy=graphical-session.target

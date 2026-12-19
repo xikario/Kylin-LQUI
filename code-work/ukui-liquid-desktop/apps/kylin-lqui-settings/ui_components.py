@@ -74,10 +74,15 @@ class DownwardCombo(QtWidgets.QComboBox):
         popup.setWindowFlag(QtCore.Qt.NoDropShadowWindowHint, True)
         # UKUI's style also publishes its own KWindowShadow tiles on this frame.
         # Use Qt's built-in frame style here; the list keeps our delegate and colours.
-        frame_style=QtWidgets.QStyleFactory.create('Fusion')
-        if frame_style is not None:
-            frame_style.setParent(popup)
-            popup.setStyle(frame_style)
+        # QWidget.setStyle does not take ownership. A popup can still receive
+        # focus events after its Python combo wrapper has been released.
+        app = QtWidgets.QApplication.instance()
+        if not hasattr(app, '_settings_popup_style'):
+            app._settings_popup_style = QtWidgets.QStyleFactory.create('Fusion')
+            if app._settings_popup_style is not None:
+                app._settings_popup_style.setParent(app)
+        if app._settings_popup_style is not None:
+            popup.setStyle(app._settings_popup_style)
         self.setItemDelegate(ComboOptionDelegate(self))
         self.setMaxVisibleItems(9)
 
@@ -100,8 +105,8 @@ class DownwardCombo(QtWidgets.QComboBox):
                 bar.setValue(bar.value()+row+4-room)
                 anchor=self.mapToGlobal(QtCore.QPoint(0,self.height()))
                 room=area.bottom()+1-anchor.y()
-        if room<=0:
-            return
+        # A field in the last scroll row may have no further scroll range.
+        # The list still has to be accessible at the bottom of the screen.
         super().showPopup()
         self._position_open_list()
         if self.currentIndex()>=0:
@@ -119,14 +124,19 @@ class DownwardCombo(QtWidgets.QComboBox):
         area=screen.availableGeometry()
         anchor=self.mapToGlobal(QtCore.QPoint(0,self.height()))
         room=area.bottom()+1-anchor.y()
-        if room<=0:
+        above = self.mapToGlobal(QtCore.QPoint(0, 0)).y() - area.top()
+        flip = room < max(24, view.sizeHintForRow(0)) + 4 and above > room
+        if flip:
+            room = above
+        if room <= 0:
             self.hidePopup()
             return
         width=min(self.width(),area.width())
         chrome=max(4,popup.height()-view.viewport().height())
         height=min(room,max(24,view.sizeHintForRow(0))*min(self.count(),self.maxVisibleItems())+chrome)
         popup.setMinimumSize(0,0)
-        popup.setGeometry(max(area.left(),min(anchor.x(),area.right()-width+1)),anchor.y(),width,height)
+        top = area.top() + above - height if flip else anchor.y()
+        popup.setGeometry(max(area.left(),min(anchor.x(),area.right()-width+1)),top,width,height)
 
     def moveEvent(self,event):
         super().moveEvent(event)
@@ -293,6 +303,7 @@ class ActionButton(QtWidgets.QPushButton):
         # Quiet actions have smaller QSS padding than our text painter. Reserve
         # its 10 DIP insets too, so a short caption never orphans one glyph.
         width=max(size.width(),self.fontMetrics().horizontalAdvance(self.text())+24)
+        if self.property('swatch'):width+=24
         size.setWidth(min(280,width));size.setHeight(self.heightForWidth(size.width()));return size
     def minimumSizeHint(self):return QtCore.QSize(min(80,self.sizeHint().width()),max(32,self.fontMetrics().height()+10))
     def keyPressEvent(self,event):
@@ -317,13 +328,21 @@ class ActionButton(QtWidgets.QPushButton):
             role = 'text'
         painter.setPen(QtGui.QColor(colors[role]))
         painter.setFont(self.font())
-        painter.drawText(self.rect().adjusted(10, 4, -10, -4),
+        inset = 10
+        if self.property('swatch'):
+            painter.setRenderHint(QtGui.QPainter.Antialiasing)
+            painter.setPen(QtGui.QColor(colors['comboBorder']))
+            painter.setBrush(QtGui.QColor(self.property('swatch')))
+            painter.drawEllipse(QtCore.QPointF(19, self.height()/2), 7, 7)
+            painter.setPen(QtGui.QColor(colors[role]))
+            inset = 32
+        painter.drawText(self.rect().adjusted(inset, 4, -10, -4),
                          QtCore.Qt.AlignCenter | QtCore.Qt.TextWordWrap | QtCore.Qt.TextWrapAnywhere, text)
 
 
 class HelpBubble(QtWidgets.QLabel):
     def __init__(self, owner=None):
-        super().__init__(owner,QtCore.Qt.ToolTip|QtCore.Qt.FramelessWindowHint|QtCore.Qt.NoDropShadowWindowHint)
+        super().__init__(owner)
         self.setAttribute(QtCore.Qt.WA_TranslucentBackground);self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
         self.setTextFormat(QtCore.Qt.PlainText);self.setWordWrap(True);self.setMargin(8);self.setMaximumWidth(360)
         self.setAttribute(QtCore.Qt.WA_WindowPropagation)

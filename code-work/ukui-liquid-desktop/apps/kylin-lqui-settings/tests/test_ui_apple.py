@@ -91,7 +91,7 @@ class CompactUi(unittest.TestCase):
         self.window.receive_page(copy.deepcopy(self.fixture.pages['peony:plugins']));self.assertTrue(row.content.isVisible());self.assertEqual(self.writes(),[])
     def test_remove_cancel_and_install_failure(self):
         self.open('peony:plugins')
-        with patch.object(QtWidgets.QMessageBox,'question',return_value=QtWidgets.QMessageBox.No):self.entry('remove-copy')['control'].click()
+        with patch('prompt_sheet.confirm',return_value=False):self.entry('remove-copy')['control'].click()
         self.assertEqual(self.writes(),[]);self.fixture.fail_actions=True;self.entry('install-copy')['control'].click();self.wait();self.assertIn('失败',self.window.message.text());self.assertTrue(self.entry('install-copy')['control'].isEnabled())
     def test_default_file_manager_is_single_column(self):
         self.open('peony:general');self.window.resize(1040,740);QtTest.QTest.qWait(20);self.assertTrue(all(g.columns==1 for g in self.window.groups));self.assertEqual(len([e for e in self.window.fields.values() if e['field']['kind']=='boolean']),6)

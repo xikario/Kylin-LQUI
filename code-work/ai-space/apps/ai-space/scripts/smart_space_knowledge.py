@@ -1086,6 +1086,16 @@ def build_locked(args, inventory=None):
                 write, state, signature, alternate, args.force, is_media, args.ocr, ocr_only_mode
             )
             if decision == 2:
+                if compatible:
+                    if write:
+                        write("signature", (compatible, old[0]))
+                    else:
+                        db.execute(
+                            "UPDATE extraction_state SET source_signature=? WHERE document_id=?",
+                            (compatible, old[0]),
+                        )
+                    dirty_writes = True
+                    legacy_reused += 1
                 reused += 1
                 continue
             if (

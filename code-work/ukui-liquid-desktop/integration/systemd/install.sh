@@ -24,6 +24,7 @@ if [ "${1:-}" = --fences-only ]; then
     systemctl --user enable ukui-fences.service >/dev/null
     exit 0
 fi
+/usr/bin/python3 -B "$ROOT/../session/install_im_launch.py"
 install -m 0644 "$ROOT/fcitx-liquid-panel.service" "$USER_SYSTEMD/fcitx-liquid-panel.service"
 install -m 0644 "$ROOT/fcitx-liquid-panel-user.desktop" "$AUTOSTART/fcitx-liquid-panel.desktop"
 install -m 0644 "$ROOT/kylin-liquid-dock.service" "$USER_SYSTEMD/kylin-liquid-dock.service"

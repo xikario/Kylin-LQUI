@@ -27,6 +27,7 @@
 #include <QSpinBox>
 #include <QSaveFile>
 #include <QEventLoop>
+#include <QElapsedTimer>
 #include <QProcess>
 #include <QPainterPath>
 #include <cstdlib>
@@ -100,9 +101,19 @@ int main(int argc,char **argv) {
         check(image.save(&file,"PNG") && file.commit(),"wallpaper atomically replaced");
     };
     replaceWallpaper(QColor("#bd6542"));qputenv("UKUI_LIQUID_WALLPAPER",wallpaper.toUtf8());
-    auto settle=[] {QEventLoop loop;QTimer::singleShot(700,&loop,&QEventLoop::quit);loop.exec();};
+
     QApplication app(argc,argv);UKUIPanel panel;panel.setWindowFlags(Qt::FramelessWindowHint | Qt::Tool | Qt::WindowStaysOnTopHint);panel.setAttribute(Qt::WA_TranslucentBackground);panel.resize(780,60);
     panel.setObjectName("UKUIPanel panel1");
+    auto settle=[&panel] {
+        // Allow the 250 ms file watcher debounce, then wait for the real
+        // asynchronous material worker, not an assumed GPU startup speed.
+        QElapsedTimer elapsed; elapsed.start();
+        do {
+            QEventLoop loop;
+            QTimer::singleShot(elapsed.elapsed() < 500 ? 700 : 40, &loop, &QEventLoop::quit);
+            loop.exec();
+        } while (!panel.property("liquidMaterialReady").toBool() && elapsed.elapsed() < 3500);
+    };
     {
         QSettings native(dir.path()+"/ukui/panel.conf",QSettings::IniFormat);
         native.setValue("panel1/width",68);native.setValue("panel1/width-percent",true);
@@ -530,6 +541,25 @@ int main(int argc,char **argv) {
         check(setValue("layout","liquidDockHoverMagnification",true),"bridge stages Dock magnification");
         check(setValue("layout","liquidPanelReducedMotion",true),"bridge stages reduced motion");
         check(setField("layout","liquidTrayMaxColumns",8),"bridge stages hidden tray columns");
+        auto resetScope = [&](const QString &name) {
+            const auto id = fieldId("layout", name);
+            QString reply;
+            check(!id.isEmpty() && QMetaObject::invokeMethod(bridge,"Activate",Qt::DirectConnection,
+                Q_RETURN_ARG(QString,reply),Q_ARG(QString,QString("layout")),Q_ARG(QString,id))
+                && QJsonDocument::fromJson(reply.toUtf8()).object()["queued"].toBool(),"scoped reset queued");
+            app.processEvents(); settle(); saved.sync();
+        };
+        resetScope("liquidPanelResetInteraction");
+        check(qAbs(saved.value("appearance/clarity").toDouble()-.45)<.001
+              && saved.value("appearance/radius").toInt()==12 && saved.value("tray/maxColumns").toInt()==3,
+              "interaction reset preserves material and geometry");
+        check(setField("layout","liquidTrayMaxColumns",8),"restage tray columns");
+        resetScope("liquidPanelResetLayout");
+        check(saved.value("tray/maxColumns").toInt()==8 && saved.value("appearance/radius").toInt()==24,
+              "layout reset preserves tray settings");
+        resetScope("liquidPanelResetPage");
+        check(qAbs(saved.value("appearance/clarity").toDouble()-.45)<.001
+              && saved.value("tray/maxColumns").toInt()==3,"page reset preserves material");
         const QString resetId=fieldId("layout","liquidPanelResetDefaults");
         check(!resetId.isEmpty(),"unified settings exports the scoped panel defaults action");
         QString resetResult;

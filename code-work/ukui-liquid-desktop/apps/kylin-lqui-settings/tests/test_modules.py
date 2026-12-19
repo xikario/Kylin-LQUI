@@ -78,6 +78,35 @@ with tempfile.TemporaryDirectory(prefix='lqui-module-fixture-') as folder:
                             switched=call(module,'Set',[page['id'],field['id'],json.dumps({'value':index})])
                             assert switched.get('ok'),(module,page,'tab failed',switched)
                             report[module][page['id']].setdefault('tabFields',[]).append(len(switched['fields']))
+            if module == 'launcher':
+                page = call(module,'Page',['general'])
+                assert page.get('commitControl') == 'launcherApply' and not page['dirty']
+                size = next(f for f in page['fields'] if f['name']=='launcherFontSize')
+                changed = call(module,'Set',['general',size['id'],json.dumps({'value':size['min'] if size['value']!=size['min'] else size['max']})])
+                assert changed['dirty'] and call(module,'Discard',['general'])['ok']
+                restored = call(module,'Page',['general'])
+                assert not restored['dirty'] and next(f for f in restored['fields'] if f['name']=='launcherFontSize')['value']==size['value']
+                report[module]['general']['draftDiscardVerified']=True
+            if module in ('input','space'):
+                # Tab changes and inspecting a form do not count as edits. Only
+                # touch drafts on our own service in the temporary HOME.
+                def draft_tab(index):
+                    page=call(module,'Page',['general'])
+                    tab=next(f for f in page['fields'] if f['kind']=='tabs')
+                    return call(module,'Set',['general',tab['id'],json.dumps({'value':index})])
+                tab_index=0 if module=='input' else 2
+                page=draft_tab(tab_index)
+                assert page.get('commitControl')==('applySettings' if module=='input' else 'primarySettingsButton'), (module,list(page),page.get('error'))
+                assert not page['dirty'],module
+                def option(page):
+                    return next(f for f in page['fields'] if f['kind']=='boolean' and f['enabled'])
+                field=option(page)
+                changed=call(module,'Set',['general',field['id'],json.dumps({'value':not field['value']})])
+                assert changed['dirty'] and draft_tab(1)['dirty'], module
+                assert call(module,'Discard',['general'])['ok']
+                restored=draft_tab(tab_index)
+                assert not restored['dirty'] and option(restored)['value']==field['value'], module
+                report[module]['general']['draftDiscardVerified']=True
             if module=='input':
                 current=call(module,'Page',['general']);background=next(f for f in current['fields'] if f.get('name')=='previewBackground')
                 frames=[]
@@ -119,6 +148,11 @@ with tempfile.TemporaryDirectory(prefix='lqui-module-fixture-') as folder:
                         if field['kind']=='number':
                             rejected=call(module,'Set',[page_id,field['id'],json.dumps({'value':field['max']+100000})])
                             assert not rejected.get('ok'),(module,page_id,'accepted an out-of-range value')
+            if module in ('input', 'space', 'launcher'):
+                # Form setters may emit change signals even for an equal value.
+                # Start the navigation phase with a newly read, clean form.
+                assert call(module, 'Discard', ['general'])['ok']
+                assert not call(module, 'Page', ['general'])['dirty']
         # Test real async transport and a real form in the separate settings UI.
         window=SettingsWindow();rendered=0
         faulthandler.dump_traceback_later(45)
@@ -126,7 +160,11 @@ with tempfile.TemporaryDirectory(prefix='lqui-module-fixture-') as folder:
             deadline=time.monotonic()+8
             while window.busy and time.monotonic()<deadline:QtTest.QTest.qWait(25)
             assert not window.busy,window.view_state()
-            assert window.fields,window.view_state()
+            if window.current == 'fences:session':
+                # Recovery is rendered locally, not as a generic field list.
+                assert getattr(window.scroll.widget(), '_recovery', False)
+            else:
+                assert window.fields,window.view_state()
         def check_geometry():
             # Collapsed/conditional children have no layout geometry in Qt.
             # Verify every displayed control in both real accordion states.
@@ -139,8 +177,13 @@ with tempfile.TemporaryDirectory(prefix='lqui-module-fixture-') as folder:
                     for entry in window.fields.values():
                         widget=entry['control']
                         if not widget.isVisible():continue
-                        right=widget.mapTo(window.scroll.widget(),QtCore.QPoint(widget.width(),0)).x()
-                        assert right<=window.scroll.widget().width()+2,(window.current,entry['field'].get('label'),right,window.scroll.widget().width())
+                        # Qt 5 mapTo requires an actual ancestor. The pinned
+                        # tabs and header actions are siblings of the canvas.
+                        canvas = window.scroll.widget()
+                        owner = canvas if canvas.isAncestorOf(widget) else window
+                        left = widget.mapTo(owner, QtCore.QPoint()).x()
+                        assert -2 <= left and left + widget.width() <= owner.width()+2, (
+                            window.current, entry['field'].get('label'), left, widget.width(), owner.width())
         for module,pages in report.items():
             for page_id in pages:
                 print('Rendering',module+':'+page_id,flush=True)
@@ -149,6 +192,8 @@ with tempfile.TemporaryDirectory(prefix='lqui-module-fixture-') as folder:
                 if tab:
                     for index in range(len(tab['options'])):
                         window.setFocus();window.mutate(tab['id'],index);ready();check_geometry();rendered+=1
+                if module in ('input','space'):
+                    assert not window._leaving_draft(), (module,'tab navigation must not create a draft')
                 report[module][page_id]['rendered']=True
         # Peony's three pages use the same form renderer, without WebEngine.
         for page_id in ('general','terminal','plugins'):

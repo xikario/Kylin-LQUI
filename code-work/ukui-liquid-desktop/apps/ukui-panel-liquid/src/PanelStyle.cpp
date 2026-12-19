@@ -42,6 +42,8 @@ public:
         painter->restore();
     }
     PanelStyle():QProxyStyle(QStyleFactory::create("ukui-default")) {
+        // KWindowSystem queues window IDs under the typedef, not its integer type.
+        qRegisterMetaType<WId>("WId");
         LquiCrashGuard::install("ukui-panel-liquid");
         setObjectName("ukuiliquidpanel");
         // Qt requests the style during QApplication construction. Install only

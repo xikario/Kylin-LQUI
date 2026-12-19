@@ -44,13 +44,13 @@ class GlobalEffectsCard(SettingsGroup):
 
         self.gpu = Switch('GPU 渲染液态玻璃')
         self.gpu.clicked.connect(lambda checked: self.save(effects_policy.set_gpu_allowed, checked))
-        self.add_row(SettingRow('GPU 渲染', self.gpu,
-            '关闭后所有液态玻璃改用 CPU 绘制，折射效果减弱但更稳定。显卡较弱、投屏或出现卡顿时建议关闭。', boolean=True))
+        self.gpu_row = SettingRow('GPU 渲染', self.gpu, boolean=True)
+        self.add_row(self.gpu_row)
 
         self.pointer = Switch('鼠标追光')
         self.pointer.clicked.connect(lambda checked: self.save(effects_policy.set_pointer_light, checked))
-        self.add_row(SettingRow('鼠标追光', self.pointer,
-            '总开关。关闭后任务栏、桌面分区和开始菜单的鼠标追光全部停止，各模块自己的开关保留。', boolean=True))
+        self.pointer_row = SettingRow('鼠标追光', self.pointer, boolean=True)
+        self.add_row(self.pointer_row)
 
         self.casting_switch = Switch('投屏时自动轻量')
         self.casting_switch.clicked.connect(lambda checked: self.save(effects_policy.set_casting_lite, checked))
@@ -67,7 +67,7 @@ class GlobalEffectsCard(SettingsGroup):
         line.addWidget(self.restore)
         self.box.addWidget(self.health_row)
 
-        note = label('档位是上限，下面三项可在档位之内单独调整。改动立即作用于正在运行的模块。输入法外观仍在「输入法」页单独设置。', True)
+        note = label('切换档位会保留各模块的偏好。输入法外观在“输入法”中单独设置。', True)
         note.setContentsMargins(12, 0, 12, 0)
         self.box.addWidget(note)
         self.status = StatusLabel(); self.status.setProperty('secondary', True); self.status.setContentsMargins(12, 0, 12, 0)
@@ -86,14 +86,18 @@ class GlobalEffectsCard(SettingsGroup):
         motion = [value for _, value in MOTION_OPTIONS].index(effects_policy.motion())
         if self.motion.currentIndex() != motion:
             self.motion.setCurrentIndex(motion)
-        # Show the user's own switch values; the tier only disables them.
-        for control, value in ((self.gpu, effects_policy.gpu_switch()), (self.pointer, effects_policy.pointer_switch()),
+        # Display effective values, never persist a temporary tier cap.
+        for control, value in ((self.gpu, effects_policy.gpu_allowed()), (self.pointer, effects_policy.pointer_light()),
                                (self.casting_switch, effects_policy.casting_lite())):
             if control.isChecked() != value:
                 blocker = QtCore.QSignalBlocker(control); control.setChecked(value); del blocker
         self.motion.setEnabled(level in ('full', 'balanced'))
         self.gpu.setEnabled(level in ('full', 'balanced'))
+        self.gpu_row.set_help('关闭后使用 CPU 绘制，折射效果减弱。' if self.gpu.isEnabled() else '当前档位不使用 GPU，已保留你的偏好。')
+        self.motion_row.set_help('跟随系统时，UKUI 或模块开启“减少动画”就会停用动画。' if self.motion.isEnabled() else '当前档位暂停动画，已保留你的选择。')
         self.pointer.setEnabled(level == 'full')
+        self.pointer_row.set_help('允许任务栏、桌面分区和开始菜单按各自设置显示追光。' if level == 'full'
+                                  else '当前档位暂停追光，已保留你的偏好。切换到“完整”后可用。')
         tripped = effects_policy.tripped()
         casting = effects_policy.casting() and effects_policy.casting_lite()
         if tripped:

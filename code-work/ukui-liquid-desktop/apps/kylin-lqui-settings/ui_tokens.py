@@ -105,6 +105,9 @@ QPushButton[primary="true"]:focus{border:2px solid %(text)s;border-radius:%(r_co
 QPushButton[primary="true"]:hover{background:%(primaryHover)s;}QPushButton[primary="true"]:pressed{background:%(primaryPressed)s;}
 QPushButton[destructive="true"]{color:%(error)s;}
 QPushButton:disabled,QToolButton:disabled,QLineEdit:disabled,QComboBox:disabled,QPlainTextEdit:disabled{color:%(disabledText)s;background:%(disabledSurface)s;border-color:%(divider)s;}
+QRadioButton::indicator{width:12px;height:12px;border-radius:7px;border:1px solid %(scrollbar)s;background:%(surface)s;}
+QRadioButton::indicator:checked{width:6px;height:6px;border-radius:7px;border:4px solid %(accent)s;background:%(surface)s;}
+QRadioButton::indicator:disabled{border-color:%(disabledText)s;}
 QRadioButton:disabled{color:%(disabledText)s;}
 QToolButton[guideAction="true"]{color:%(guideText)s;background:transparent;border:0;padding:3px 7px;}
 QToolButton[guideAction="true"]:hover{background:%(guideHover)s;}
@@ -128,6 +131,17 @@ QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal{background:trans
 QScrollBar:vertical{width:8px;background:transparent;margin:2px;}
 QScrollBar::handle:vertical{background:%(scrollbar)s;min-height:28px;border-radius:3px;}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:transparent;}
+QListWidget#searchHits{background:%(surface)s;border:1px solid %(border)s;padding:3px;outline:0;}
+QListWidget#searchHits::item{padding:7px 4px;border-radius:6px;}
+QListWidget#searchHits::item:selected{background:%(selected)s;color:%(selectedText)s;}
+QListWidget::indicator{width:15px;height:15px;border:1px solid %(scrollbar)s;background:%(surface)s;border-radius:5px;}
+QListWidget::indicator:checked{background:#1475d8;border-color:#1475d8;}
+QListWidget::indicator:disabled{background:%(disabledSurface)s;border-color:%(border)s;}
+QListWidget::item:!selected:hover{background:%(hover)s;}
+QMenu{padding:5px;}
+QMenu::item{padding:6px 18px;border-radius:6px;}
+QMenu::item:disabled{color:%(disabledText)s;}
+QMenu::separator{height:1px;background:%(divider)s;margin:4px 8px;}
 QToolTip,QMenu,QMessageBox{background:%(surface)s;color:%(text)s;border:1px solid %(border)s;border-radius:%(r_control)spx;font-size:%(body)spx;}
 QToolTip{padding:8px;}QMenu::item:selected{background:%(selected)s;color:%(selectedText)s;}
 ''' % dict(c, body=px(14, scale), title=px(20, scale), small=px(12, scale),

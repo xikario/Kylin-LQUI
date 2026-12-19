@@ -1978,7 +1978,7 @@ void SmartSpaceWidget::restoreSettings()
     refreshFilterCache();
 }
 
-void SmartSpaceWidget::saveSettings() const
+bool SmartSpaceWidget::saveSettings() const
 {
     QSettings settings;
     settings.beginGroup(QStringLiteral("smartSpace"));
@@ -2062,6 +2062,7 @@ void SmartSpaceWidget::saveSettings() const
     }
     settings.endGroup();
     settings.sync();
+    return settings.status() == QSettings::NoError;
 }
 
 bool SmartSpaceWidget::autoStartEnabled()
@@ -2080,8 +2081,12 @@ void SmartSpaceWidget::setAutoStart(bool enabled)
             emit autoStartChanged(enabled);
         return;
     }
+    const bool previous = m_autoStart;
     m_autoStart = enabled;
-    saveSettings();
+    if (!saveSettings()) {
+        m_autoStart = previous;
+        return;
+    }
     emit autoStartChanged(enabled);
 }
 

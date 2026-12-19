@@ -35,6 +35,26 @@ class ComboAnchorTest(unittest.TestCase):
         self.assertGreater(ink(32,160),25,'selected text stays dark on the light fill')
         combo.deleteLater()
 
+    def test_last_row_at_screen_bottom_can_open_upwards(self):
+        area = self.app.primaryScreen().availableGeometry()
+        combo = DownwardCombo()
+        combo.setWindowFlag(QtCore.Qt.FramelessWindowHint, True)
+        combo.addItems(['普通', '增强', '关闭'])
+        combo.setGeometry(area.left()+50, area.bottom()-30, 200, 30)
+        combo.show()
+        QtTest.QTest.qWait(30)
+        combo.showPopup()
+        QtTest.QTest.qWait(30)
+        try:
+            popup = combo.view().window()
+            self.assertTrue(popup.isVisible())
+            self.assertLessEqual(popup.geometry().bottom(), combo.mapToGlobal(QtCore.QPoint()).y())
+            self.assertTrue(area.contains(popup.geometry()))
+        finally:
+            combo.hidePopup()
+            combo.close()
+            combo.deleteLater()
+
     def test_hover_never_moves_popup_or_scrolls_the_list(self):
         for count,selected in ((4,2),(50,30)):
             with self.subTest(count=count):

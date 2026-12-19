@@ -128,6 +128,90 @@ def _field_ui(field, names, groups, index, errors):
     return result
 
 
+def _native_captions(fields, module, page):
+    """Repair legacy form exports, keeping every writable runtime ID intact."""
+    if module == 'input':
+        for f in fields:
+            if f['kind'] == 'action' and f['name'].startswith('Colors/'):
+                caption, separator, value = f.get('label', '').rpartition(' · ')
+                if separator and re.fullmatch(r'#[a-fA-F0-9]{8}', value):
+                    f['label'] = caption.replace('（支持透明度）', '')
+                    f['help'] = '当前颜色 ' + value + '，可调整透明度。'
+                    f['_swatch'] = value
+        return
+    if module not in ('fences', 'space', 'panel'):
+        return
+    tab = next((f for f in fields if f['kind'] == 'tabs'), {})
+    index = tab.get('value')
+    options = tab.get('options', [])
+    section = options[index] if type(index) is int and 0 <= index < len(options) else ''
+    labels = {
+        'fenceTitleEdit': '分区名称', 'fenceOpacity': '分区不透明度',
+        'musicDetectedClients': '正在运行的播放器', 'musicClientName': '显示名称',
+        'musicClientService': 'MPRIS 服务名', 'musicClientProgram': '启动程序',
+        'musicClientArguments': '启动参数', 'liquidPanelCenteredLength': '基础长度',
+        'liquidDockMaximumLength': '延长上限',
+    }
+    duplicates = set()
+    if module == 'fences' and page == 'music':
+        for name, title in [('musicClientName', '显示名称'), ('musicClientService', 'MPRIS 名称'),
+                            ('musicClientProgram', '启动程序'), ('musicClientArguments', '启动参数')]:
+            if any(f['name'] == name for f in fields):
+                duplicates.add(title)
+    if module == 'space':
+        # Older services send a horizontal layout's label after the editor.
+        # Match the tab and type, never a numeric ID or field position.
+        for f in fields:
+            kind = f['kind']
+            if f['name'] == 'settingsPageTitle' and kind == 'note':
+                f['_absorbed'] = 'page-title'
+            if f['name'] == 'primarySettingsButton':
+                f['_ui']['row'] = 'space-save'
+            if section == '更新策略':
+                if kind == 'choice':
+                    f['label'] = '更新方式'
+                    duplicates.add('更新方式：')
+                elif kind == 'number' and '分钟' in f.get('suffix', ''):
+                    f['label'] = '定时更新间隔'
+            elif section == '知识库':
+                if kind == 'text' and f.get('readOnly'):
+                    f['label'] = '知识库位置'
+                    duplicates.add('保存位置：')
+                elif kind == 'number' and f.get('min') in (0, 600):
+                    f['label'] = '片段长度' if f['min'] == 600 else '上下文重叠'
+                    duplicates.add(f['label'] + '：')
+            elif section == '数据源' and kind == 'text':
+                f['label'] = '数据源配置文件'
+                duplicates.add('外部数据源：')
+            elif section == 'Skill' and kind == 'text' and f.get('readOnly'):
+                f['label'] = 'Skill 路径'
+                f['help'] = ''
+            elif section == '文件格式' and kind == 'note' and f.get('value') in ('索引格式白名单', '匹配文件显示格式'):
+                f['kind'] = f['_role'] = 'heading'
+            elif section == '外观' and kind == 'toggle':
+                f['_themeOption'] = True
+            if kind == 'note' and '太阳/月亮按钮' in str(f.get('value','')):
+                f['value']='点击“保存设置”后，AI 空间将沿用所选主题。'
+    for i, f in enumerate(fields):
+        if f['name'] in labels:
+            f['label'] = labels[f['name']]
+        if f['name'] == 'fenceOpacity':
+            f['suffix'] = '%'
+        if (f['name'] == 'desktopFontColor' or (page.startswith('fence:') and f['kind'] == 'action')) and re.fullmatch(r'#[0-9a-fA-F]{6}', f.get('label', '')):
+            f['_swatch'] = f['label']
+            f['label'] = '文字颜色…'
+        if f['kind'] == 'note' and str(f.get('value')) in duplicates:
+            f['_absorbed'] = 'page-title'
+        if f['kind'] == 'boolean' and f.get('label','').startswith('随 Fences 启动：'):
+            f['label'] = '随 Fences 启动'
+        if f['kind'] == 'number' and f['name'] in ('iconGlassStrength', 'liquidPanelCenteredLength', 'liquidDockMaximumLength'):
+            f['suffix'] = '%'
+            if i+1 < len(fields) and fields[i+1]['kind'] == 'note' and fields[i+1].get('value') == str(f.get('value'))+'%':
+                fields[i+1]['_absorbed'] = 'page-title'
+        if f['kind'] in ('number', 'text', 'choice'):
+            f['label'] = f.get('label','').rstrip('：')
+
+
 def normalize_page(data, module='', page='', instance=0):
     valid, definitions, errors = validate_ui_metadata(data)
     fields = deepcopy(data.get('fields', []))
@@ -142,7 +226,7 @@ def normalize_page(data, module='', page='', instance=0):
         lines=field['help'].splitlines()
         if len(lines)>1 and lines[0].strip()==str(field.get('label','')).strip():field['help']='\n'.join(lines[1:])
         if field.get('kind') in ('note','heading'):field['value']=plain_help(field.get('value',''))
-        if not isinstance(field.get('name',''),str):field['name']=''
+        if not isinstance(field.get('name'),str):field['name']=''
         if not isinstance(field.get('kind'),str):field['kind']='unsupported'
         field['_ui'] = _field_ui(field, names, known_groups, index, errors) if valid else {}
         field['_index'] = index
@@ -155,6 +239,19 @@ def normalize_page(data, module='', page='', instance=0):
             field['value'] = ''
             field['_ui'].pop('alt', None)
         field['_unsupported'] = field.get('kind') not in KINDS
+    _native_captions(fields, module, page)
+    # Only add a sheet when the provider does not already prompt natively.
+    confirms = {
+        'monitorVisualResetDefaults': '恢复样式、卡片尺寸、标题、字体、透明度和光感。保留采样、排序、自启动和位置。',
+        'activitySamplingResetDefaults': '将开启应用记录和资源采样，间隔为 10 秒。保留现有历史和日志保留期限。',
+        'fencesAppearanceResetDefaults': '关闭分区玻璃，恢复均衡通透度和标准动画。不会改变壁纸、文件或分区。',
+        'desktopFontResetDefaults': '恢复桌面字体、字号、字重和颜色。保留各分区单独设置的字体。',
+        'desktopGridResetDefaults': '恢复 18 × 11 网格和 100% 图标尺寸，保留文件与分区。',
+        'restoreAppearanceDefaults': '立即恢复 AI 小站窗口、字号、翻译语言、常驻和休眠等日常选项。保留连接设置、模型和聊天记录。',
+    }
+    for field in fields:
+        if field['kind'] == 'action' and field['name'] in confirms:
+            field.setdefault('confirm', confirms[field['name']])
     normalized = {'fields': fields, 'metadata': valid, 'diagnostics': errors,
                   'layout': data.get('ui', {}).get('layout', 'grouped') if valid else 'grouped',
                   'definitions': definitions if valid else []}
@@ -277,7 +374,7 @@ def build_groups(page):
         mapping = row_maps.setdefault(group['key'], {})
         if row_key and row_key in mapping:
             row = mapping[row_key]
-        elif (field.get('kind') == 'action' or field.get('kind') == 'toggle' and str(field.get('name','')).startswith('liquidMaterialPreset_')) and group['rows'] and group['rows'][-1].get('actions') and not row_key:
+        elif (field.get('kind') == 'action' or field.get('kind') == 'toggle' and str(field.get('name','')).startswith('liquidMaterialPreset_')) and group['rows'] and group['rows'][-1].get('actions') and not row_key and group['rows'][-1]['key'] != 'space-save':
             row = group['rows'][-1]
         else:
             row = {'key': row_key or field['_key'], 'fields': [], 'attachments': [],
@@ -302,10 +399,14 @@ def presentation_rows(row):
             return [row]
     if row.get('effectPart'):return [row]
     fields=row['fields'];kinds=[f['kind'] for f in fields]
+    if (row['key'] == 'station-link' and kinds == ['note', 'action']
+            and [f['id'] for f in fields] == ['model-note', 'open-station']):
+        return [dict(row, stationLink=True)]
     if row.get('entity'):
         plugin=kinds.count('heading')==1 and kinds.count('boolean')<=1 and all(f['kind'] in {'heading','boolean'} or f['kind']=='note' and (f['_role']=='detail' or str(f.get('name','')).startswith(('state:','unknown:'))) for f in fields)
         if plugin:return [row]
     else:
+        if len(fields)==1 and fields[0].get('_themeOption'):return [dict(row, actions=True)]
         if len(fields)==1 or all(kind in {'note','heading'} for kind in kinds):return [row]
         if row['actions'] and all(kind in {'action','toggle'} for kind in kinds):return [row]
         if kinds.count('preview')==1 and all(f['kind'] in {'preview','note','action'} or f['kind']=='text' and f['_ui'].get('component')=='file-picker' for f in fields):return [row]

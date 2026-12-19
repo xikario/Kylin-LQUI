@@ -63,6 +63,8 @@ python3 apps/ukui-panel-liquid/scripts/install.py
 
 需先完成默认构建目录 `apps/ukui-panel-liquid/build` 的构建。安装器备份全部受管目标到本模块 `releases/<时间>-<随机后缀>/`，安装用户插件、包装器、恢复工具和两个自启动入口。它不替换 `/usr/bin/ukui-panel`，不立即停止当前面板。
 
+若 UKUI 登录时先显示原版再切换为液态版，可在确认系统项为 `Exec=ukui-panel` 且会话优先搜索 `~/.local/bin` 后，给安装命令加 `--direct-login`。该选项创建当前用户的 `~/.local/bin/ukui-panel`，只在受管 UKUI X11 登录时直启液态守护程序，其他调用仍交给系统原版。详见[登录判断和撤销方式](../apps/ukui-panel-liquid/README.md#登录时先出现原版任务栏再切换为液态版)。
+
 窗口动画的 OpenGL 试用程序 `ukui-liquid-effects-trial` 随插件一并构建、备份和安装；更新时须安装两者。普通构建和安装不会切换合成后端。仅用户点击“试用 OpenGL 动画…”后发起试用；保留之前有 20 秒期限，未确认会发起恢复。详见 [试用与恢复边界](OPENGL_TRIAL_REVIEW_20261020.md)。
 
 session 入口显式切换当前面板，登录时也执行一次检查：已加载则退出，否则通过会话管理器正常停止旧实例再启动包装器。带互斥、等待上限和失败回退；OEM 会话接口不同需另行验证。不要同时启动第二个面板实例。

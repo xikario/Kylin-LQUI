@@ -2,6 +2,8 @@
 #include <QApplication>
 #include <QDialog>
 #include <QDir>
+#include <QFileDialog>
+#include <QTemporaryDir>
 #include <QLabel>
 #include <QPushButton>
 #include <QTimer>
@@ -29,13 +31,18 @@ static void verifyTheme(bool dark, const QString &artifact)
 {
     auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
     require(dialog && dialog->objectName() == "smartSpaceMessage", "use the shared dialog");
+    require(dialog->windowFlags().testFlag(Qt::FramelessWindowHint), "no system dialog chrome");
+    require(dialog->findChild<QLabel *>("sheetTitle"), "the prompt has its own title");
     dialog->ensurePolished();
     auto *text = dialog->findChild<QLabel *>("smartMessageText");
     require(text, "message text is present");
     const auto image = dialog->grab().toImage();
     if (!artifact.isEmpty())
         require(image.save(artifact), "save synthetic dialog preview");
-    const auto background = image.pixelColor(8, 8);
+    // Sample inside the curve in logical coordinates, not a transparent 2x corner.
+    const int inset = qRound(12 * image.devicePixelRatio());
+    const auto background = image.pixelColor(inset, inset);
+    require(background.alpha() == 255, "dialog body must be opaque");
     const auto foreground = text->palette().color(QPalette::WindowText);
     require((background.lightness() < 128) == dark, "painted background matches application theme");
     const double a = luminance(background), b = luminance(foreground);
@@ -116,5 +123,19 @@ int main(int argc, char **argv)
                                          QMessageBox::No) == QMessageBox::No,
                 "cleanup cancellation is preserved");
     }
+    QTemporaryDir tmp;
+    require(tmp.isValid(), "temporary directory");
+    QTimer::singleShot(100, [&] {
+        auto *picker = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        require(picker && picker->testOption(QFileDialog::DontUseNativeDialog), "owned picker");
+        require(picker->fileMode() == QFileDialog::Directory, "directory selection only");
+        require(picker->windowFlags().testFlag(Qt::FramelessWindowHint), "picker has no OS chrome");
+        if (!artifacts.isEmpty())
+            picker->grab().save(artifacts + "/directory.png");
+        picker->reject();
+    });
+    require(
+        AiSpaceUi::chooseDirectory(&parent, QStringLiteral("选择索引目录"), tmp.path()).isEmpty(),
+        "cancelling must not change the selected directory");
     std::cout << "Message themes and safe choices passed" << std::endl;
 }

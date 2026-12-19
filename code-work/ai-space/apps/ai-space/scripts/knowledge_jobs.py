@@ -584,7 +584,8 @@ def main():
                 os.killpg(os.getpid(), signal.SIGCONT)
             else:
                 process.terminate()
-                process.send_signal(signal.SIGCONT)
+                with contextlib.suppress(ProcessLookupError):
+                    process.send_signal(signal.SIGCONT)
             try:
                 process.wait(timeout=3)
             except subprocess.TimeoutExpired:

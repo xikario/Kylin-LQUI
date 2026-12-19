@@ -267,7 +267,8 @@ QString Bridge::Page(const QString &page){return json(snapshot(page));}
 QString Bridge::Discard(const QString &page){
     auto root=roots.value(page);
     if(root && root->property("settingsCommit").isValid()) {
-        for(auto *w:root->findChildren<QWidget*>()) if(w->property("settingsApplyBusy").toBool()) return error("请等待应用操作完成。");
+        QList<QWidget*> widgets{root};widgets.append(root->findChildren<QWidget*>());
+        for(auto *w:widgets) if(w->property("settingsApplyBusy").toBool()) return error("请等待应用操作完成。");
         if(QApplication::activeModalWidget() || root->isVisible()) return error("请先完成当前操作。");
     }
     if(root&&root->property("lquiDiscardOnLeave").toBool()&&!root->isVisible()&&!QApplication::activeModalWidget()) {

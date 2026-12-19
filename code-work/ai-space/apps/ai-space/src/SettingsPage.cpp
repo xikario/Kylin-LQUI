@@ -381,11 +381,13 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
     updateLayout->setSpacing(12);
     auto *modeRow = new QHBoxLayout;
     auto *indexMode = new QComboBox(updateTab);
+    indexMode->setAccessibleName(QStringLiteral("更新方式"));
     indexMode->addItem(QStringLiteral("仅手动（推荐，打开时不扫描）"), 0);
     indexMode->addItem(QStringLiteral("文件变化后增量更新"), 1);
     indexMode->addItem(QStringLiteral("定时增量更新"), 2);
     indexMode->setCurrentIndex(indexMode->findData(m_indexMode));
     auto *interval = new QSpinBox(updateTab);
+    interval->setAccessibleName(QStringLiteral("定时更新间隔"));
     interval->setRange(5, 1440);
     interval->setValue(m_indexIntervalMinutes);
     interval->setSuffix(QStringLiteral(" 分钟"));
@@ -399,7 +401,7 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
                 interval->setEnabled(indexMode->currentData().toInt() == 2);
             });
 
-    auto *autoStart = new QCheckBox(QStringLiteral("登录后启动AI空间"), updateTab);
+    auto *autoStart = new QCheckBox(QStringLiteral("登录后启动 AI 空间"), updateTab);
     autoStart->setChecked(m_autoStart);
     updateLayout->addWidget(autoStart);
     auto *syncKylin =
@@ -446,9 +448,7 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
     appearanceTitle->setProperty("settingsSectionTitle", true);
     appearanceLayout->addWidget(appearanceTitle);
     auto *appearanceHint = new QLabel(
-        QStringLiteral(
-            "选择AI空间的整体视觉风格。两种主题都使用纯色界面，清晰稳定、不额外占用 GPU。"),
-        appearanceTab);
+        QStringLiteral("选择 AI 空间的明暗主题。此设置不影响桌面和其他应用。"), appearanceTab);
     appearanceHint->setProperty("settingsSubtitle", true);
     appearanceHint->setWordWrap(true);
     appearanceLayout->addWidget(appearanceHint);
@@ -525,7 +525,7 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
     appearanceLayout->addLayout(themeCards);
     auto *appearanceDetail = new QLabel(
         QStringLiteral(
-            "提示：标题栏上的太阳/月亮按钮可随时一键切换主题；保存设置后下次启动沿用当前主题。"),
+            "点击“保存设置”后，AI 空间将沿用所选主题。桌面设置窗口的配色不受影响。"),
         appearanceTab);
     appearanceDetail->setProperty("settingsHint", true);
     appearanceDetail->setWordWrap(true);
@@ -536,31 +536,32 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
     auto *knowledgeLayout = new QVBoxLayout(knowledgeTab);
     knowledgeLayout->setContentsMargins(14, 14, 14, 14);
     knowledgeLayout->setSpacing(10);
-    auto *managerButton =
-        new QPushButton(QStringLiteral("存储设置 / 导入导出 / 分阶段建库…"), knowledgeTab);
-    knowledgeLayout->addWidget(managerButton);
-    connect(managerButton, &QPushButton::clicked, this, &SmartSpaceWidget::showKnowledgeManager);
     auto *knowledgePathRow = new QHBoxLayout;
-    auto *knowledgePathEdit = new QLineEdit(m_knowledgeDirectory, knowledgeTab);
-    auto *browseKnowledge = new QPushButton(QStringLiteral("选择位置…"), knowledgeTab);
+    auto *knowledgePathEdit =
+        new QLineEdit(QFileInfo(knowledgeDbPath()).absolutePath(), knowledgeTab);
+    knowledgePathEdit->setAccessibleName(QStringLiteral("知识库位置"));
+    auto *browseKnowledge = new QPushButton(QStringLiteral("管理知识库与建库…"), knowledgeTab);
     knowledgePathRow->addWidget(new QLabel(QStringLiteral("保存位置："), knowledgeTab));
     knowledgePathRow->addWidget(knowledgePathEdit, 1);
     knowledgePathRow->addWidget(browseKnowledge);
     knowledgeLayout->addLayout(knowledgePathRow);
     knowledgePathEdit->setReadOnly(true);
-    browseKnowledge->setText(QStringLiteral("存储向导…"));
+    browseKnowledge->setToolTip(
+        QStringLiteral("设置存储位置、导入导出，或分阶段扫描、提取正文和补全 OCR。"));
     connect(browseKnowledge, &QPushButton::clicked, &dialog, [this, knowledgePathEdit] {
         showKnowledgeManager();
-        knowledgePathEdit->setText(m_knowledgeDirectory);
+        knowledgePathEdit->setText(QFileInfo(knowledgeDbPath()).absolutePath());
     });
     auto *chunkRow = new QHBoxLayout;
     auto *knowledgeChunkSize = new QSpinBox(knowledgeTab);
+    knowledgeChunkSize->setAccessibleName(QStringLiteral("片段长度"));
     knowledgeChunkSize->setRange(600, 3000);
     knowledgeChunkSize->setSingleStep(100);
     knowledgeChunkSize->setValue(m_knowledgeChunkSize);
     knowledgeChunkSize->setSuffix(QStringLiteral(" 字"));
     auto *knowledgeOverlap = new QSpinBox(knowledgeTab);
-    knowledgeOverlap->setRange(0, 600);
+    knowledgeOverlap->setAccessibleName(QStringLiteral("上下文重叠"));
+    knowledgeOverlap->setRange(0, qMin(600, knowledgeChunkSize->value() / 3));
     knowledgeOverlap->setSingleStep(20);
     knowledgeOverlap->setValue(m_knowledgeOverlap);
     knowledgeOverlap->setSuffix(QStringLiteral(" 字"));
@@ -578,10 +579,22 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
     rechunkHint->setProperty("settingsHint", true);
     knowledgeLayout->addWidget(rechunkHint);
     connect(knowledgeChunkSize, QOverload<int>::of(&QSpinBox::valueChanged), knowledgeOverlap,
-            [knowledgeOverlap](int value) { knowledgeOverlap->setMaximum(value / 3); });
-    auto *buildKnowledgeNow =
-        new QCheckBox(QStringLiteral("保存后立即快速建库（仅本地处理，可断点重跑）"), knowledgeTab);
+            [knowledgeOverlap](int value) { knowledgeOverlap->setMaximum(qMin(600, value / 3)); });
+    auto *buildKnowledgeNow = new QCheckBox(QStringLiteral("保存后打开建库向导"), knowledgeTab);
     knowledgeLayout->addWidget(buildKnowledgeNow);
+    // Two queued tasks would compete for the same library immediately after save.
+    connect(buildKnowledgeNow, &QCheckBox::toggled, indexNow, [indexNow](bool on) {
+        if (on)
+            indexNow->setChecked(false);
+    });
+    connect(indexNow, &QCheckBox::toggled, buildKnowledgeNow, [buildKnowledgeNow](bool on) {
+        if (on)
+            buildKnowledgeNow->setChecked(false);
+    });
+    const QString exclusiveHint =
+        QStringLiteral("保存后只能执行一项操作：更新索引或打开建库向导。选择此项将取消另一项。");
+    buildKnowledgeNow->setToolTip(exclusiveHint);
+    indexNow->setToolTip(exclusiveHint);
     QString knowledgeStatus = QStringLiteral("尚未建立知识库");
     const QString existingKnowledgeDb = knowledgeDbPath();
     if (QFileInfo::exists(existingKnowledgeDb)) {
@@ -596,11 +609,10 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
         QFileInfo(configuredKnowledgeDb).absoluteFilePath())
         knowledgeStatus += QStringLiteral("\n当前仍使用旧位置的知识库；选择新存储盘不会自动复制或删"
                                           "除旧库，可在向导显式建库或导出。 ");
-    auto *knowledgeHint =
-        new QLabel(knowledgeStatus +
-                       QStringLiteral("\n快速建库不会调用网络，也不会修改 OCR/全文索引；"
-                                      "仅保存本地正文片段和检索元数据，暂停后会从未完成处继续。"),
-                   knowledgeTab);
+    auto *knowledgeHint = new QLabel(
+        knowledgeStatus + QStringLiteral("\n可在向导中管理存储位置、导入导出或分阶段建库。"
+                                         "打开向导不会自动开始建库。"),
+        knowledgeTab);
     knowledgeHint->setWordWrap(true);
     knowledgeHint->setProperty("settingsHint", true);
     knowledgeLayout->addWidget(knowledgeHint);
@@ -639,7 +651,7 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
     auto *importRow = new QHBoxLayout;
     importRow->addWidget(cloudOcrEnabled, 1);
     auto *cloudOcrImportStation =
-        new QPushButton(QStringLiteral("导入 AI小站模型配置…"), cloudOcrTab);
+        new QPushButton(QStringLiteral("导入 AI 小站模型配置…"), cloudOcrTab);
     cloudOcrImportStation->setObjectName(QStringLiteral("cloudOcrImportStation"));
     cloudOcrImportStation->setToolTip(QStringLiteral(
         "从本机 AI小站（DeepSeek Harness / Claude）与 CC Switch 导入接口、密钥及模型"));
@@ -681,19 +693,18 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
         const QString key = cloudOcrApiKey->text().trimmed();
         if (key.isEmpty()) {
             cloudOcrApiKey->setPlaceholderText(
-                QStringLiteral("可点上方「导入 AI小站模型配置…」自动填入，或手动粘贴 API Key"));
+                QStringLiteral("可点上方「导入 AI 小站模型配置…」自动填入，或手动粘贴 API Key"));
         } else {
-            const QString hint =
-                key.size() > 10
-                    ? QStringLiteral("已自动填入密钥（%1…%2），无需再写；点「保存设置」即可")
-                          .arg(key.left(6), key.right(4))
-                    : QStringLiteral("已填入密钥，无需手动填写；点「保存设置」即可");
-            cloudOcrApiKey->setPlaceholderText(hint);
+            cloudOcrApiKey->setPlaceholderText(QStringLiteral("已配置密钥。输入新密钥可替换。"));
         }
     };
     updateApiKeyPlaceholder();
     connect(cloudOcrApiKey, &QLineEdit::textChanged, cloudOcrTab, updateApiKeyPlaceholder);
     auto *toggleApiKey = new QPushButton(QStringLiteral("显示 API Key"), cloudOcrTab);
+    // The external form must never switch the hidden editor to Normal:
+    // the settings bridge exports normal line edits as ordinary page data.
+    if (LquiSettings::buildingForm())
+        toggleApiKey->hide();
     connect(toggleApiKey, &QPushButton::clicked, cloudOcrTab, [cloudOcrApiKey, toggleApiKey] {
         const bool hidden = cloudOcrApiKey->echoMode() == QLineEdit::Password;
         cloudOcrApiKey->setEchoMode(hidden ? QLineEdit::Normal : QLineEdit::Password);
@@ -753,8 +764,8 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
     auto *browseScope = new QPushButton(QStringLiteral("选择目录…"), cloudOcrTab);
     auto *clearScope = new QPushButton(QStringLiteral("清空目录"), cloudOcrTab);
     connect(browseScope, &QPushButton::clicked, &dialog, [&dialog, cloudOcrScope] {
-        const QString dir = QFileDialog::getExistingDirectory(
-            dialog.window(), QStringLiteral("选择云端 OCR 优先加速目录"));
+        const QString dir = AiSpaceUi::chooseDirectory(dialog.window(),
+                                                       QStringLiteral("选择云端 OCR 优先加速目录"));
         if (!dir.isEmpty())
             cloudOcrScope->setText(dir);
     });
@@ -1002,6 +1013,10 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
                         lay->addWidget(list, 1);
                         auto *btns = new QDialogButtonBox(
                             QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &picker);
+                        btns->button(QDialogButtonBox::Ok)->setText(QStringLiteral("导入"));
+                        btns->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
+                        picker.setObjectName("stationProfilePicker");
+                        AiSpaceUi::styleSheetDialog(&picker, m_themeMode == 2);
                         connect(btns, &QDialogButtonBox::accepted, &picker, &QDialog::accept);
                         connect(btns, &QDialogButtonBox::rejected, &picker, &QDialog::reject);
                         connect(list, &QListWidget::itemDoubleClicked, &picker,
@@ -1182,6 +1197,7 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
     skillHint->setProperty("settingsHint", true);
     skillLayout->addWidget(skillHint);
     auto *skillPath = new QLineEdit(skillDirectoryPath(), skillTab);
+    skillPath->setAccessibleName(QStringLiteral("Skill 路径"));
     skillPath->setReadOnly(true);
     skillPath->setToolTip(skillPath->text());
     auto *copySkillPath = new QPushButton(QStringLiteral("复制 Skill 路径"), skillTab);
@@ -1212,7 +1228,7 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
                     skillStatus->setText(QStringLiteral("Skill 目录不存在，无法导出。"));
                     return;
                 }
-                const QString destination = QFileDialog::getExistingDirectory(
+                const QString destination = AiSpaceUi::chooseDirectory(
                     dialog.window(), QStringLiteral("选择 Skill 导出目录"));
                 if (destination.isEmpty())
                     return;
@@ -1261,6 +1277,7 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
     providerLayout->setSpacing(10);
     auto *providerRow = new QHBoxLayout;
     auto *providerEdit = new QLineEdit(m_providerConfig, providerTab);
+    providerEdit->setAccessibleName(QStringLiteral("数据源配置文件"));
     providerEdit->setPlaceholderText(QStringLiteral("可选：Command / HTTP / D-Bus Provider JSON"));
     auto *browseProvider = new QPushButton(QStringLiteral("选择…"), providerTab);
     auto *editProvider = new QPushButton(QStringLiteral("编辑 JSON…"), providerTab);
@@ -1281,7 +1298,7 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
 
     connect(addRoot, &QPushButton::clicked, &dialog, [&dialog, rootList] {
         const QString path =
-            QFileDialog::getExistingDirectory(dialog.window(), QStringLiteral("选择索引目录"));
+            AiSpaceUi::chooseDirectory(dialog.window(), QStringLiteral("选择索引目录"));
         if (!path.isEmpty()) {
             const QList<QListWidgetItem *> found = rootList->findItems(path, Qt::MatchExactly);
             if (found.isEmpty())
@@ -1291,8 +1308,8 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
     connect(removeRoot, &QPushButton::clicked, &dialog,
             [rootList] { qDeleteAll(rootList->selectedItems()); });
     connect(addExclude, &QPushButton::clicked, &dialog, [&dialog, rootList, excludeList] {
-        const QString path = QFileDialog::getExistingDirectory(
-            dialog.window(), QStringLiteral("选择要排除的文件夹"));
+        const QString path =
+            AiSpaceUi::chooseDirectory(dialog.window(), QStringLiteral("选择要排除的文件夹"));
         if (path.isEmpty())
             return;
         const QString clean = normalizedPath(path);
@@ -1353,7 +1370,7 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
                         indexFormatList->item(row)->checkState());
             });
     connect(browseProvider, &QPushButton::clicked, &dialog, [&dialog, providerEdit] {
-        const QString path = QFileDialog::getOpenFileName(
+        const QString path = AiSpaceUi::chooseFile(
             dialog.window(), QStringLiteral("选择 Provider 配置"),
             QFileInfo(providerEdit->text()).absolutePath(), QStringLiteral("JSON (*.json)"));
         if (!path.isEmpty())
@@ -1407,6 +1424,10 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
         auto *editorButtons =
             new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &editor);
         editorLayout->addWidget(editorButtons);
+        editorButtons->button(QDialogButtonBox::Save)->setText(QStringLiteral("保存"));
+        editorButtons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
+        editor.setObjectName("providerConfigEditor");
+        AiSpaceUi::styleSheetDialog(&editor, m_themeMode == 2);
         connect(editorButtons, &QDialogButtonBox::rejected, &editor, &QDialog::reject);
         connect(editorButtons, &QDialogButtonBox::accepted, &editor,
                 [&editor, textEdit, path, providerEdit] {
@@ -1521,16 +1542,46 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
         nextCloudCfg.insert(QStringLiteral("cache_only_local"), cloudOcrCacheOnly->isChecked());
         nextCloudCfg.insert(QStringLiteral("disable_thinking"),
                             cloudOcrDisableThinking->isChecked());
-        if (cloudOcrEnabled->isChecked() || !cloudOcrApiKey->text().trimmed().isEmpty() ||
-            QFileInfo::exists(cloudOcrConfigPath())) {
-            saveCloudOcrConfig(nextCloudCfg);
-        }
+        const bool writeCloudOcr = cloudOcrEnabled->isChecked() ||
+                                   !cloudOcrApiKey->text().trimmed().isEmpty() ||
+                                   QFileInfo::exists(cloudOcrConfigPath());
         const bool excludeChanged = excludedFolders != m_excludedFolders;
         const bool hiddenChanged = hiddenFolders != m_hiddenFolders;
         const bool visibleFormatsChanged = visibleExtensions != m_visibleExtensions;
         const bool indexInputsChanged = roots != m_roots || excludeChanged ||
                                         indexedExtensions != m_indexedExtensions ||
                                         providerEdit->text().trimmed() != m_providerConfig;
+        const QStringList previousRoots = m_roots;
+        const QStringList previousExcluded = m_excludedFolders;
+        const QStringList previousHidden = m_hiddenFolders;
+        const QStringList previousIndexed = m_indexedExtensions;
+        const QStringList previousVisible = m_visibleExtensions;
+        const int previousIndexMode = m_indexMode;
+        const int previousInterval = m_indexIntervalMinutes;
+        const int previousTheme = m_themeMode;
+        const int previousOpacity = m_customOpacity;
+        const bool previousCustomColors = m_customColorsEnabled;
+        const bool previousAutoStart = m_autoStart;
+        const int previousChunk = m_knowledgeChunkSize;
+        const int previousOverlap = m_knowledgeOverlap;
+        const QString previousProvider = m_providerConfig;
+        const QString previousProviderDigest = m_providerApprovedDigest;
+        auto restoreMembers = [&] {
+            m_roots = previousRoots;
+            m_excludedFolders = previousExcluded;
+            m_hiddenFolders = previousHidden;
+            m_indexedExtensions = previousIndexed;
+            m_visibleExtensions = previousVisible;
+            m_indexMode = previousIndexMode;
+            m_indexIntervalMinutes = previousInterval;
+            m_themeMode = previousTheme;
+            m_customOpacity = previousOpacity;
+            m_customColorsEnabled = previousCustomColors;
+            m_knowledgeChunkSize = previousChunk;
+            m_knowledgeOverlap = previousOverlap;
+            m_providerConfig = previousProvider;
+            m_providerApprovedDigest = previousProviderDigest;
+        };
         m_roots = roots;
         m_excludedFolders = excludedFolders;
         m_hiddenFolders = hiddenFolders;
@@ -1539,15 +1590,50 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
         m_indexMode = indexMode->currentData().toInt();
         m_indexIntervalMinutes = interval->value();
         m_themeMode = themeMode->currentData().toInt();
-
         m_customOpacity = 100;
         m_customColorsEnabled = false;
-        setAutoStart(autoStart->isChecked());
         m_knowledgeChunkSize = knowledgeChunkSize->value();
         m_knowledgeOverlap = qMin(knowledgeOverlap->value(), m_knowledgeChunkSize / 3);
         if (m_providerConfig != providerEdit->text().trimmed())
             m_providerApprovedDigest.clear();
         m_providerConfig = providerEdit->text().trimmed();
+        if (!saveSettings()) {
+            restoreMembers();
+            const auto issue = QStringLiteral("部分设置未能写入磁盘，请检查权限或可用空间后重试。未启动索引或建库。");
+            dialog.setProperty("settingsIssue", issue);
+            smartWarning(&dialog, QStringLiteral("保存失败"), issue);
+            return;
+        }
+        if (m_autoStart != autoStart->isChecked()) {
+            setAutoStart(autoStart->isChecked());
+            if (m_autoStart != autoStart->isChecked()) {
+                restoreMembers();
+                const bool rolledBack = saveSettings();
+                const auto issue = rolledBack
+                                       ? QStringLiteral("登录启动设置未保存，请检查配置目录权限。")
+                                       : QStringLiteral("登录启动设置未保存，且回滚已写入的配置失败，请检查配置目录权限或可用空间。");
+                dialog.setProperty("settingsIssue", issue);
+                if (!rolledBack)
+                    smartWarning(&dialog, QStringLiteral("保存失败"), issue);
+                return;
+            }
+        }
+        if (writeCloudOcr && !saveCloudOcrConfig(nextCloudCfg)) {
+            restoreMembers();
+            bool rolledBack = true;
+            if (m_autoStart != previousAutoStart) {
+                setAutoStart(previousAutoStart);
+                rolledBack = (m_autoStart == previousAutoStart);
+            } else {
+                rolledBack = saveSettings();
+            }
+            const auto issue = rolledBack
+                                   ? QStringLiteral("云端 OCR 配置未保存。请检查配置目录权限和可用空间后重试。")
+                                   : QStringLiteral("云端 OCR 配置未保存，且回滚先前的常规配置失败。请检查配置目录权限和可用空间后重试。");
+            dialog.setProperty("settingsIssue", issue);
+            smartWarning(&dialog, QStringLiteral("保存失败"), issue);
+            return;
+        }
         refreshFilterCache();
         if (m_libraryJobBusy)
             stopIdleFullIndex();
@@ -1558,7 +1644,6 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
                         m_entries.end());
         configureIndexScheduling();
         applyTheme();
-        saveSettings();
         if (syncKylin->isChecked()) {
             QDBusInterface indexService(QStringLiteral("com.ukui.search.fileindex.service"),
                                         QStringLiteral("/org/ukui/search/fileindex"),
@@ -1588,9 +1673,37 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
             });
         indexNow->setChecked(false);
         buildKnowledgeNow->setChecked(false);
+        dialog.setProperty("settingsIssue", QString());
         dialog.setProperty("settingsDirty", false);
         QTimer::singleShot(0, this, [this] { setSettingsViewVisible(false); });
     });
     styleModernCombos(form);
+    if (LquiSettings::buildingForm()) {
+        // The bridge owns a hidden form, independent of the main window. Track
+        // actual inputs only: tab selection and status/preview updates are not edits.
+        form->setProperty("settingsCommit", "primarySettingsButton");
+        form->setProperty("lquiDiscardOnLeave", true);
+        const auto edited = [form] {
+            form->setProperty("settingsDirty", true);
+            form->setProperty("settingsIssue", QString());
+        };
+        for (auto *w : form->findChildren<QCheckBox *>())
+            connect(w, &QCheckBox::toggled, form, edited);
+        for (auto *w : form->findChildren<QSpinBox *>())
+            connect(w, qOverload<int>(&QSpinBox::valueChanged), form, edited);
+        for (auto *w : form->findChildren<QComboBox *>())
+            connect(w, &QComboBox::currentTextChanged, form, edited);
+        for (auto *w : form->findChildren<QLineEdit *>()) {
+            if (!w->isReadOnly() && !qobject_cast<QAbstractSpinBox *>(w->parentWidget()) &&
+                !qobject_cast<QComboBox *>(w->parentWidget()))
+                connect(w, &QLineEdit::textChanged, form, edited);
+        }
+        for (auto *list : {rootList, excludeList, hiddenList, indexFormatList, visibleFormatList}) {
+            connect(list->model(), &QAbstractItemModel::rowsInserted, form, edited);
+            connect(list->model(), &QAbstractItemModel::rowsRemoved, form, edited);
+            connect(list->model(), &QAbstractItemModel::modelReset, form, edited);
+            connect(list, &QListWidget::itemChanged, form, edited);
+        }
+    }
     return form;
 }

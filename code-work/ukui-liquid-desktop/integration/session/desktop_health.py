@@ -4,11 +4,12 @@ import argparse
 import datetime
 import json
 import os
+import subprocess
 from pathlib import Path
 import time
 
 from session_bridge import (DISPLAY, KEY, STATE_DIR, GLib, Session, native_desktops,
-                            native_surface_ready, process_identity, user_unit_active, client_surfaces)
+                            process_identity, client_surfaces)
 
 WATCHER = 'org.kde.StatusNotifierWatcher'
 
@@ -53,11 +54,36 @@ def input_status(session):
             'trayItems':len(items), 'trayItemLive':bool(item_owner), 'trayReady':status.get('trayLabel') not in (None,'','?')}
 
 
+def active_units():
+    # The login probe samples several times. Query one systemd snapshot, not
+    # three is-active processes per sample, and fail closed on missing data.
+    names = ('ukui-fences.service', 'fcitx-liquid-panel.service', 'ukui-fences-fallback.service')
+    try:
+        output = subprocess.check_output(['systemctl', '--user', 'show', '-p', 'Id',
+                                          '-p', 'ActiveState', *names], text=True,
+                                         stderr=subprocess.DEVNULL, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    active = set()
+    seen = set()
+    for block in output.strip().split('\n\n'):
+        fields = dict(line.split('=', 1) for line in block.splitlines() if '=' in line)
+        if fields.get('ActiveState'):
+            seen.add(fields.get('Id'))
+            if fields['ActiveState'] == 'active':
+                active.add(fields.get('Id'))
+    return active if seen == set(names) else set()
+
+
 def inspect():
-    state = {'display':DISPLAY, 'fencesActive':user_unit_active('ukui-fences.service'),
-             'inputActive':user_unit_active('fcitx-liquid-panel.service'),
-             'fallbackActive':user_unit_active('ukui-fences-fallback.service'),
-             'nativeRunning':bool(native_desktops()), 'nativeVisible':native_surface_ready()}
+    units = active_units()
+    native = native_desktops()
+    windows = client_surfaces({p['pid'] for p in native}) if native else []
+    state = {'display': DISPLAY, 'fencesActive': 'ukui-fences.service' in units,
+             'inputActive': 'fcitx-liquid-panel.service' in units,
+             'fallbackActive': 'ukui-fences-fallback.service' in units,
+             'nativeRunning': bool(native),
+             'nativeVisible': any(w['desktop'] and w['viewable'] for w in windows)}
     errors = []
     state.update(panel_status())
     try:

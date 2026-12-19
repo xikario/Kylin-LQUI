@@ -70,6 +70,53 @@ def x_alive():
     return False
 
 
+class SessionLifetime:
+    """Check the login, not just the X socket (which outlives logout)."""
+    def __init__(self):
+        sid = os.environ.get('XDG_SESSION_ID', '')
+        path = Path('/run/systemd/sessions') / sid if sid.isalnum() else None
+        self.session = path if path and path.is_file() else None
+        self.was_active = self.target_state() == 'active'
+
+    @staticmethod
+    def property(system, service, path, interface, key):
+        try:
+            from gi.repository import Gio, GLib
+        except ImportError:
+            return None
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SYSTEM if system else Gio.BusType.SESSION, None)
+            return bus.call_sync(service, path, 'org.freedesktop.DBus.Properties', 'Get',
+                                 GLib.Variant('(ss)', (interface, key)), None,
+                                 Gio.DBusCallFlags.NO_AUTO_START, 300, None).unpack()[0]
+        except GLib.Error:
+            # Unavailable logind/systemd is not by itself evidence of logout.
+            return None
+
+    def target_state(self):
+        if not os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
+            return None
+        return self.property(False, 'org.freedesktop.systemd1',
+                             '/org/freedesktop/systemd1/unit/graphical_2dsession_2etarget',
+                             'org.freedesktop.systemd1.Unit', 'ActiveState')
+
+    def ending(self):
+        if self.session:
+            try:
+                if 'STATE=closing' in self.session.read_text().splitlines():
+                    return 'login-closing'
+            except FileNotFoundError:
+                return 'login-removed'
+            except OSError:
+                pass
+        if self.was_active and self.target_state() in ('deactivating', 'inactive', 'failed'):
+            return 'graphical-session-stopped'
+        if self.property(True, 'org.freedesktop.login1', '/org/freedesktop/login1',
+                         'org.freedesktop.login1.Manager', 'PreparingForShutdown'):
+            return 'system-shutdown'
+        return None
+
+
 def panel_running(exclude_pid=None):
     display = ('DISPLAY=' + os.environ.get('DISPLAY', '')).encode()
     for proc in Path('/proc').iterdir():
@@ -204,8 +251,20 @@ def main():
                      dbus_guard=bool(not explicit_original and guard_usable))
 
     last_recovery = None
+    lifetime = None
+
+    def finished():
+        if stopping[0]:
+            return True
+        reason = lifetime.ending() or (None if x_alive() else 'display-closed')
+        if reason:
+            record_event('session-ended', child_pid=child.pid, exit_code=code, reason=reason)
+        return bool(reason) or stopping[0]
 
     while True:
+        # A stop may arrive during compatibility checks or fallback backoff.
+        if stopping[0] or (lifetime and finished()):
+            return 0
         use_guard = guard_usable and not explicit_original
         env = build_env(mode, plugin_dir, calendar_bridge, dbus_guard, use_guard)
         cmd = ([str(PANEL), '-style', 'ukuiliquidpanel'] if mode == 'liquid' else [str(PANEL)]) + args
@@ -218,6 +277,9 @@ def main():
         if stopping[0] and child.poll() is None:
             child.send_signal(signal.SIGTERM)
 
+        if lifetime is None:
+            # Do not delay first paint or poll the session while the panel runs.
+            lifetime = SessionLifetime()
         code = child.wait()
         now = time.monotonic()
         uptime = max(0.0, now - started)
@@ -230,20 +292,25 @@ def main():
                 pass
         record_event(f'{mode}-exit', **details)
 
-        if stopping[0]:
+        if finished():
             return 0
-        if not x_alive():
-            record_event('session-ended', child_pid=child.pid, exit_code=code)
-            return 0
+        # On logout the panel can exit before the supervisor receives TERM.
+        # Do not trip the crash fuse or re-launch during this short race.
+        if code not in (0, -signal.SIGTERM, -signal.SIGINT):
+            time.sleep(.18)
+            if finished():
+                return 0
 
         if code in (0, -signal.SIGTERM, -signal.SIGINT):
             deadline = time.monotonic() + EXTERNAL_STOP_GRACE
             while True:
-                if panel_running(child.pid):
+                if stopping[0] or panel_running(child.pid):
                     return 0
                 if time.monotonic() >= deadline:
                     break
                 time.sleep(0.25)
+            if finished():
+                return 0
             mode = 'native'
             record_event('native-fallback', reason='external-stop-no-panel', dbus_guard=bool(use_guard))
             continue

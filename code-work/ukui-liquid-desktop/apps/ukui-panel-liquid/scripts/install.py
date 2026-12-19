@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import fcntl
 import base64
+import configparser
 
 CALENDAR_FILES = ('calendar_popup.py', 'calendar_data.py', 'drop_todo.py', 'calendar_snapshot.py',
                   'chinese_calendar.py', 'holiday_sync.py', 'lunar_hko_reference.json', 'china_holidays_2026.json',
@@ -45,13 +46,37 @@ def desktop_exec(path):
     return '"' + value + '"'
 
 
-def prepare(root, home, system_desktop, system_binary):
+def login_files(root, home, system_desktop, direct_login):
+    """Render the uninstaller and optionally add a new, never-replaced PATH entry."""
+    restore = (root / 'scripts/restore.py').read_bytes()
+    entry = home / '.local/bin/ukui-panel'
+    source = (root / 'scripts/panel-login.py').read_bytes()
+    restore = restore.replace(b'@LQUI_LOGIN_SHA256@', hashlib.sha256(source).hexdigest().encode())
+    extra = []
+    if direct_login:
+        data = configparser.ConfigParser(interpolation=None, delimiters=('=',))
+        data.optionxform = str
+        data.read(system_desktop, encoding='utf-8')
+        panel = data['Desktop Entry']
+        if panel.get('Exec') != 'ukui-panel' or panel.get('X-UKUI-Autostart-Phase') != 'Panel':
+            raise ValueError('Direct login requires an OEM Panel entry with Exec=ukui-panel')
+        if os.path.lexists(entry):
+            if (entry.is_symlink() or not entry.is_file() or entry.stat().st_uid != os.getuid()
+                    or not os.access(entry, os.X_OK) or entry.stat().st_size != len(source)
+                    or entry.read_bytes() != source):
+                raise FileExistsError('Refusing to replace existing panel command: ' + str(entry))
+        else:
+            extra.append((entry, source, 0o755))
+    return restore, extra
+
+
+def prepare(root, home, system_desktop, system_binary, direct_login=False):
     """Read every required input before creating a backup or touching user files."""
     paths = destinations(home)
     plugin = (root / 'build/plugins/styles/libukuiliquidpanel.so').read_bytes()
     wrapper = (root / 'scripts/ukui-panel-liquid').read_bytes()
     session = (root / 'scripts/session-start.py').read_bytes()
-    restore = (root / 'scripts/restore.py').read_bytes()
+    restore, extra = login_files(root, home, system_desktop, direct_login)
     effects_trial = (root / 'build/ukui-liquid-effects-trial').read_bytes()
     calendar_bridge = (root / 'build/liblqui-calendar-geometry-bridge.so').read_bytes()
     dbus_guard = (root / 'build/liblqui-panel-dbus-guard.so').read_bytes()
@@ -90,7 +115,7 @@ def prepare(root, home, system_desktop, system_binary):
         'X-UKUI-Autostart-Phase=Application\nX-UKUI-AutoRestart=false\nX-LiquidPanel-Managed=true\n'
     ).encode()
     return list(zip(paths, [panel_entry, wrapper, plugin, session_entry, session, restore, effects_trial,calendar_bridge,calendar_launcher]+calendar_files+[dbus_guard,material_worker],
-                    [0o644, 0o755, 0o755, 0o644, 0o755, 0o755, 0o755,0o755,0o755]+[0o644]*len(calendar_files)+[0o755,0o755])), binary_hash
+                    [0o644, 0o755, 0o755, 0o644, 0o755, 0o755, 0o755,0o755,0o755]+[0o644]*len(calendar_files)+[0o755,0o755])) + extra, binary_hash
 
 
 def mkdir_tracked(directory, created):
@@ -141,9 +166,13 @@ def remove_if_exists(path):
 
 
 def install(root, home, system_desktop=Path('/etc/xdg/autostart/ukui-panel.desktop'),
-            system_binary=Path('/usr/bin/ukui-panel')):
+            system_binary=Path('/usr/bin/ukui-panel'), direct_login=False):
     root, home = Path(root), Path(home)
-    plan, binary_hash = prepare(root, home, Path(system_desktop), Path(system_binary))
+    plan, binary_hash = prepare(root, home, Path(system_desktop), Path(system_binary), direct_login)
+    return publish(root, home, plan, binary_hash)
+
+
+def publish(root, home, plan, binary_hash):
     releases = root / 'releases'
     releases.mkdir(parents=True, exist_ok=True)
     with (releases / '.install.lock').open('a') as lock:
@@ -176,7 +205,12 @@ def install(root, home, system_desktop=Path('/etc/xdg/autostart/ukui-panel.deskt
                 mkdir_tracked(destination.parent, created)
                 staged[destination] = stage_bytes(destination, data, mode)
             for destination, _, _ in plan:
-                os.replace(str(staged[destination]), str(destination))
+                if destination == home / '.local/bin/ukui-panel':
+                    # Atomic create-only publication even if another installer
+                    # or the user created an alias after preflight.
+                    os.link(staged[destination], destination)
+                else:
+                    os.replace(str(staged[destination]), str(destination))
                 committed.append(destination)
             (release / 'installed.json').write_text(json.dumps(manifest, indent=2))
         except BaseException as error:
@@ -212,9 +246,13 @@ def main():
     import argparse
     import pwd
     # Validate argv before any installation side effects.
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--direct-login', action='store_true',
+                        help='opt in to ~/.local/bin/ukui-panel for UKUI X11 Panel-phase startup')
+    args = parser.parse_args()
     if Path.home().resolve()!=Path(pwd.getpwuid(os.getuid()).pw_dir).resolve():raise SystemExit('HOME 与当前用户主目录不一致，未安装。')
-    print(json.dumps(install(Path(__file__).resolve().parents[1], Path.home()), indent=2))
+    print(json.dumps(install(Path(__file__).resolve().parents[1], Path.home(),
+                             direct_login=args.direct_login), indent=2))
 
 
 if __name__ == '__main__':

@@ -25,7 +25,8 @@ private:
     void addMenu(QMenu *);
     void settingsDialog(QWidget *);
     void applyMaterialPreset(const QString &);
-    void resetAppearanceAndLayoutDefaults(QWidget *);
+    enum class ResetScope { Layout, Interaction, Page, All };
+    void resetDefaults(QWidget *, ResetScope);
     void apply(bool materialChanged = true);
     void flushPreview();
     void saveConfiguration();

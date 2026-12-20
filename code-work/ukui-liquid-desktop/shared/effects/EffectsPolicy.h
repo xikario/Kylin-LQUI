@@ -52,9 +52,19 @@ namespace LquiEffects {
 
 enum class Motion { System, On, Off };
 enum class Level { Full, Balanced, Lite, Off };
+enum class Tone { Auto, Light, Dark };
 
 namespace detail {
 constexpr int RecheckMs=500;
+
+inline QString toneKey(Tone value){
+    return value==Tone::Light?QStringLiteral("light"):value==Tone::Dark?QStringLiteral("dark"):QStringLiteral("auto");
+}
+inline Tone parseTone(const QString &value){
+    if(value==QLatin1String("light"))return Tone::Light;
+    if(value==QLatin1String("dark"))return Tone::Dark;
+    return Tone::Auto;
+}
 
 inline QString motionKey(Motion value){
     return value==Motion::On?QStringLiteral("on"):value==Motion::Off?QStringLiteral("off"):QStringLiteral("system");
@@ -89,12 +99,16 @@ struct Snapshot {
     bool castingLite=true;
     QStringList castingProcesses;
     Motion motion=Motion::System;
+    Tone tone=Tone::Auto;
+    bool wallpaperLight=false;
+    bool wallpaperLightKnown=false;
     bool systemReduce=false;
     bool gpu=true;
     bool pointerLight=true;
     bool operator==(const Snapshot &o) const {
         return level==o.level&&userLevel==o.userLevel&&tripped==o.tripped&&tripReason==o.tripReason
-            &&casting==o.casting&&castingApp==o.castingApp&&castingLite==o.castingLite&&castingProcesses==o.castingProcesses&&motion==o.motion&&systemReduce==o.systemReduce&&gpu==o.gpu&&pointerLight==o.pointerLight;
+            &&casting==o.casting&&castingApp==o.castingApp&&castingLite==o.castingLite&&castingProcesses==o.castingProcesses
+            &&motion==o.motion&&tone==o.tone&&wallpaperLight==o.wallpaperLight&&systemReduce==o.systemReduce&&gpu==o.gpu&&pointerLight==o.pointerLight;
     }
 };
 
@@ -163,9 +177,12 @@ inline Snapshot load(){
     result.tripReason=health.value(QStringLiteral("reason")).toString();
     result.casting=health.value(QStringLiteral("casting")).toBool();
     result.castingApp=health.value(QStringLiteral("castingApp")).toString();
+    result.wallpaperLightKnown=health.contains(QStringLiteral("wallpaperLight"));
+    result.wallpaperLight=health.value(QStringLiteral("wallpaperLight")).toBool();
     result.level=result.userLevel;
     if(result.tripped||(result.casting&&result.castingLite))result.level=stricter(result.level,Level::Lite);
     result.motion=parseMotion(global.value(QStringLiteral("effects/motion"),QStringLiteral("system")).toString());
+    result.tone=parseTone(global.value(QStringLiteral("effects/tone"),QStringLiteral("auto")).toString());
     result.gpu=global.value(QStringLiteral("effects/gpu"),QStringLiteral("auto")).toString()!=QLatin1String("off");
     result.pointerLight=global.value(QStringLiteral("effects/pointerLight"),true).toBool();
     result.systemReduce=QSettings(QStringLiteral("org.ukui"),QStringLiteral("style"))
@@ -301,6 +318,33 @@ inline bool setCasting(bool active,const QString &app){
     invalidate();return ok;
 }
 inline Motion motion(){return detail::current().motion;}
+inline Tone tone(){return detail::current().tone;}
+inline bool wallpaperLight(){return detail::current().wallpaperLight;}
+inline bool wallpaperLightKnown(){return detail::current().wallpaperLightKnown;}
+inline bool globalToneKnown(){const auto s=detail::current();return s.tone!=Tone::Auto||s.wallpaperLightKnown;}
+inline bool lightGlass(){
+    const auto s=detail::current();
+    if(s.tone==Tone::Light)return true;
+    if(s.tone==Tone::Dark)return false;
+    return s.wallpaperLight;
+}
+inline bool resolveWallpaperLight(double luma,int previousLight=-1){
+    const double threshold=previousLight>0?0.48:(previousLight==0?0.54:0.52);
+    return luma>=threshold;
+}
+inline bool resolvePopupLight(double backdropLuma,int previousLight=-1){
+    const auto s=detail::current();
+    if(s.tone==Tone::Light)return true;
+    if(s.tone==Tone::Dark)return false;
+    const double threshold=previousLight>0?0.54:(previousLight==0?0.62:0.58);
+    return backdropLuma>=threshold;
+}
+inline bool setWallpaperLight(bool light){
+    const bool ok=detail::editHealth([&](QJsonObject &health){
+        health.insert(QStringLiteral("wallpaperLight"),light);
+    });
+    invalidate();return ok;
+}
 
 // moduleOwn: the module's existing "reduce motion" toggle, honoured while the
 // global choice is "system". Lite/Off tiers always reduce.
@@ -329,6 +373,7 @@ inline bool pointerLight(bool moduleOwn=true){return moduleOwn&&detail::current(
 
 inline bool setLevel(Level value){return detail::write(QStringLiteral("effects/level"),detail::levelKey(value));}
 inline bool setMotion(Motion value){return detail::write(QStringLiteral("effects/motion"),detail::motionKey(value));}
+inline bool setTone(Tone value){return detail::write(QStringLiteral("effects/tone"),detail::toneKey(value));}
 inline bool setGpuAllowed(bool value){return detail::write(QStringLiteral("effects/gpu"),value?QStringLiteral("auto"):QStringLiteral("off"));}
 inline bool setPointerLight(bool value){return detail::write(QStringLiteral("effects/pointerLight"),value);}
 inline bool setCastingLite(bool value){return detail::write(QStringLiteral("effects/castingLite"),value);}

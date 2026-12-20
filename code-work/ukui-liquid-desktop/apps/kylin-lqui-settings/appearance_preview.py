@@ -1,10 +1,11 @@
 """Read-only appearance samples displayed by the unified settings window."""
 from PyQt5 import QtCore as C, QtGui as G, QtWidgets as W, QtDBus as D
+import effects_policy
 
 # Only these controls can open a sample from an edit. All data is local.
 SAMPLES = {
     'ai:general': ('AI 小站外观', ('settingWidth','settingHeight','settingFont','settingDelay')),
-    'fences:monitor': ('系统监视外观', ('monitorSkin','monitorTitle','monitorFont','monitorFontSize',
+    'fences:monitor': ('系统监视外观', ('monitorTitle','monitorFont','monitorFontSize',
                                      'monitorOpacity','monitorCompact','monitorCardGlow')),
     'fences:icons': ('桌面图标文字', ('desktopFontFamily','desktopFontSize','desktopFontBold','desktopFontItalic','desktopFontColor')),
     'launcher:general': ('开始菜单文字', ('launcherFont','launcherFontSize')),
@@ -91,11 +92,11 @@ class SampleCanvas(W.QWidget):
             self.box(p,C.QRectF(margin,h-70,w-2*margin,54),'#FFFFFF',14)
             self.ink(p,C.QRectF(30,h-66,w-70,46),'输入消息…','#536D69',pt=pt)
         elif self.page=='fences:monitor':
-            skin=v['monitorSkin'];light=skin=='浅色'
+            light=effects_policy.light_glass()
             self.box(p,area,'#E8EFF2')
-            p.setOpacity(v['monitorOpacity']/100.)
+            p.setOpacity(v.get('monitorOpacity',100)/100.)
             card=area.adjusted(8,8,-8,-8)
-            bg={'浅色':'#F9FBFD','赛博':'#18243B','壁纸取色':'#314846','毛玻璃':'#344355','液态玻璃':'#283442'}.get(skin,'#20252D')
+            bg='#F2F7FC' if light else '#283442'
             self.box(p,card,bg,12)
             text='#253443' if light else '#F2F6FA'
             x,y=card.x()+12,card.y()+5;w=card.width()-24

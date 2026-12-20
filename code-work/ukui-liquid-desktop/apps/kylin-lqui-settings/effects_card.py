@@ -19,6 +19,12 @@ LEVEL_HELP = {
 # Stored values keep their meaning ('on' = reduce motion); only the labels
 # say what the user gets, so the choice cannot be read backwards.
 MOTION_OPTIONS = (('跟随系统', 'system'), ('完整', 'off'), ('关闭', 'on'))
+TONE_OPTIONS = (('自动（智能自适应）', 'auto'), ('浅色清透', 'light'), ('深色通透', 'dark'))
+TONE_HELP = {
+    'auto': '自动：桌面分区、小组件与任务栏统一跟随壁纸明暗；控制中心、输入法、开始菜单等浮层随身后窗口内容自动适配。',
+    'light': '浅色清透：桌面、分区、小组件、开始菜单、控制中心、任务栏、AI 小站与输入法统一使用冰白清透玻璃。',
+    'dark': '深色通透：全桌面所有液态组件统一使用深邃通透玻璃。',
+}
 
 
 class GlobalEffectsCard(SettingsGroup):
@@ -33,6 +39,14 @@ class GlobalEffectsCard(SettingsGroup):
         level_row = SettingRow('效果档位', self.level, LEVEL_HELP['full'])
         self.level_help = level_row.help
         self.add_row(level_row)
+
+        self.tone = RadioChoice([text for text, _ in TONE_OPTIONS])
+        for button, (text, _) in zip(self.tone.buttons, TONE_OPTIONS):
+            button.setAccessibleName('玻璃明暗：' + text)
+        self.tone.activated.connect(self.save_tone)
+        tone_row = SettingRow('玻璃明暗', self.tone, TONE_HELP['auto'])
+        self.tone_help = tone_row.help
+        self.add_row(tone_row)
 
         self.motion = RadioChoice([text for text, _ in MOTION_OPTIONS])
         for button, (text, _) in zip(self.motion.buttons, MOTION_OPTIONS):
@@ -67,7 +81,7 @@ class GlobalEffectsCard(SettingsGroup):
         line.addWidget(self.restore)
         self.box.addWidget(self.health_row)
 
-        note = label('切换档位会保留各模块的偏好。输入法外观在“输入法”中单独设置。', True)
+        note = label('切换档位或明暗会同步全桌面所有液态组件（桌面分区、小组件、资源监视、开始菜单、控制中心、任务栏、AI 小站与输入法）。', True)
         note.setContentsMargins(12, 0, 12, 0)
         self.box.addWidget(note)
         self.status = StatusLabel(); self.status.setProperty('secondary', True); self.status.setContentsMargins(12, 0, 12, 0)
@@ -83,6 +97,11 @@ class GlobalEffectsCard(SettingsGroup):
         if self.level.currentIndex() != index:
             self.level.setCurrentIndex(index)
         self.level_help.setText(LEVEL_HELP[chosen])
+        tone_value = effects_policy.tone()
+        tone_index = [value for _, value in TONE_OPTIONS].index(tone_value)
+        if self.tone.currentIndex() != tone_index:
+            self.tone.setCurrentIndex(tone_index)
+        self.tone_help.setText(TONE_HELP[tone_value])
         motion = [value for _, value in MOTION_OPTIONS].index(effects_policy.motion())
         if self.motion.currentIndex() != motion:
             self.motion.setCurrentIndex(motion)
@@ -111,6 +130,9 @@ class GlobalEffectsCard(SettingsGroup):
 
     def save_level(self, index):
         self.save(effects_policy.set_level, LEVEL_OPTIONS[index][1])
+
+    def save_tone(self, index):
+        self.save(effects_policy.set_tone, TONE_OPTIONS[index][1])
 
     def save_motion(self, index):
         self.save(effects_policy.set_motion, MOTION_OPTIONS[index][1])

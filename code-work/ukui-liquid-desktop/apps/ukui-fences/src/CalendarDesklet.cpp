@@ -110,16 +110,17 @@ public:
     explicit AgendaDelegate(QObject *parent):QStyledItemDelegate(parent) {}
     QSize sizeHint(const QStyleOptionViewItem &,const QModelIndex &) const override{return QSize(100,48);}
     void paint(QPainter *p,const QStyleOptionViewItem &option,const QModelIndex &index) const override {
+        const bool light=option.widget && option.widget->parentWidget() && option.widget->parentWidget()->property("liquidLightGlass").toBool();
         p->save();p->setRenderHint(QPainter::Antialiasing);p->setClipRect(option.rect);
         if(option.state & (QStyle::State_Selected|QStyle::State_MouseOver)){
-            p->setPen(Qt::NoPen);p->setBrush(QColor(154,232,219,35));p->drawRoundedRect(option.rect.adjusted(2,1,-2,-1),7,7);
+            p->setPen(Qt::NoPen);p->setBrush(light?QColor(15,118,110,34):QColor(154,232,219,35));p->drawRoundedRect(option.rect.adjusted(2,1,-2,-1),7,7);
         }
         const QStringList lines=index.data().toString().split('\n');
-        QFont f=option.font;f.setPixelSize(10);p->setFont(f);p->setPen(QColor("#b8cbd6"));
+        QFont f=option.font;f.setPixelSize(10);p->setFont(f);p->setPen(light?QColor("#43586c"):QColor("#b8cbd6"));
         const QRect line=option.rect.adjusted(7,3,-7,-25);
         p->drawText(line,Qt::AlignLeft|Qt::AlignVCenter,QFontMetrics(f).elidedText(lines.value(0),Qt::ElideRight,line.width()));
         const bool done=index.data(CompletedRole).toBool();
-        f.setPixelSize(12);f.setStrikeOut(done);p->setFont(f);p->setPen(done?QColor("#a1b5c1"):QColor("#f4f7ff"));
+        f.setPixelSize(12);f.setStrikeOut(done);p->setFont(f);p->setPen(light?(done?QColor("#5b7083"):QColor("#142230")):(done?QColor("#a1b5c1"):QColor("#f4f7ff")));
         const QRect title=option.rect.adjusted(7,22,-7,-3);
         p->drawText(title,Qt::AlignLeft|Qt::AlignVCenter,QFontMetrics(f).elidedText(lines.mid(1).join(" "),Qt::ElideRight,title.width()));p->restore();
     }
@@ -142,14 +143,9 @@ CalendarDesklet::CalendarDesklet(DesktopCanvas *canvas):LiquidDesklet(canvas,"ca
         auto f=b->font();f.setPixelSize(18);b->setFont(f);
     }
     m_summary=button("今日待办","calendarSummary");
+    m_summary->setProperty("liquidDeskletCustomStyle",true);
     m_summary->setIconSize(SummaryIconSize);
     QFont summaryFont=m_summary->font();summaryFont.setPixelSize(10);m_summary->setFont(summaryFont);
-    m_summary->setStyleSheet(
-        "QPushButton{color:#cbd7e6;text-align:left;padding:0 3px;background:transparent;"
-        "border:1px solid transparent;border-radius:5px;}"
-        "QPushButton:hover{color:#f4f7ff;background:rgba(220,236,255,18);}"
-        "QPushButton:focus{border-color:rgba(220,236,255,70);}"
-        "QPushButton:pressed{background:rgba(220,236,255,34);}");
     m_complete=button("完成","calendarComplete");m_edit=button("编辑","calendarEdit");m_delete=button("删除","calendarDelete");
     connect(m_complete,&QPushButton::clicked,this,&CalendarDesklet::toggleComplete);
     connect(m_edit,&QPushButton::clicked,this,&CalendarDesklet::editSelected);
@@ -167,7 +163,7 @@ CalendarDesklet::CalendarDesklet(DesktopCanvas *canvas):LiquidDesklet(canvas,"ca
     m_list=new QListWidget(this);m_list->setObjectName("calendarAgenda");m_list->setFrameShape(QFrame::NoFrame);
     m_list->setItemDelegate(new AgendaDelegate(m_list));
     m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);m_list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    m_list->setStyleSheet("QListWidget{background:transparent;color:#edf5fa;border:0;font-size:12px;}QListWidget::item{padding:6px;border-radius:7px;}QListWidget::item:selected{background:rgba(154,232,219,35);}QListWidget::item:hover{background:rgba(154,232,219,20);}QScrollBar:vertical{width:5px;background:transparent;}QScrollBar::handle:vertical{background:rgba(210,235,241,80);border-radius:2px;}QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}");
+    onMaterialPolarityChanged();
     connect(m_previous,&QPushButton::clicked,this,[this]{selectDate(m_month.addMonths(-1));});
     connect(m_next,&QPushButton::clicked,this,[this]{selectDate(m_month.addMonths(1));});
     connect(m_todayButton,&QPushButton::clicked,this,[this]{selectDate(QDate::currentDate());});
@@ -801,6 +797,41 @@ void CalendarDesklet::syncCalendarData()
     const int current=QDate::currentDate().year();
     process->start("/usr/bin/python3",{script,"--year",QString::number(m_selected.year()),"--year",QString::number(current),"--year",QString::number(current+1)});
     timeout->start(30000);
+}
+void CalendarDesklet::onMaterialPolarityChanged()
+{
+    if(isLightGlass()){
+        if(m_summary)m_summary->setStyleSheet(
+            "QPushButton{color:#2d4356;text-align:left;padding:0 3px;background:transparent;"
+            "border:1px solid transparent;border-radius:5px;}"
+            "QPushButton:hover{color:#142230;background:rgba(20,38,58,18);}"
+            "QPushButton:focus{border-color:rgba(15,118,110,95);}"
+            "QPushButton:pressed{background:rgba(20,38,58,34);}");
+        if(m_list)m_list->setStyleSheet(
+            "QListWidget{background:transparent;color:#142230;border:0;font-size:12px;}"
+            "QListWidget::item{padding:6px;border-radius:7px;}"
+            "QListWidget::item:selected{background:rgba(15,118,110,34);}"
+            "QListWidget::item:hover{background:rgba(15,118,110,18);}"
+            "QScrollBar:vertical{width:5px;background:transparent;}"
+            "QScrollBar::handle:vertical{background:rgba(20,38,58,68);border-radius:2px;}"
+            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}");
+    }else{
+        if(m_summary)m_summary->setStyleSheet(
+            "QPushButton{color:#cbd7e6;text-align:left;padding:0 3px;background:transparent;"
+            "border:1px solid transparent;border-radius:5px;}"
+            "QPushButton:hover{color:#f4f7ff;background:rgba(220,236,255,18);}"
+            "QPushButton:focus{border-color:rgba(220,236,255,70);}"
+            "QPushButton:pressed{background:rgba(220,236,255,34);}");
+        if(m_list)m_list->setStyleSheet(
+            "QListWidget{background:transparent;color:#edf5fa;border:0;font-size:12px;}"
+            "QListWidget::item{padding:6px;border-radius:7px;}"
+            "QListWidget::item:selected{background:rgba(154,232,219,35);}"
+            "QListWidget::item:hover{background:rgba(154,232,219,20);}"
+            "QScrollBar:vertical{width:5px;background:transparent;}"
+            "QScrollBar::handle:vertical{background:rgba(210,235,241,80);border-radius:2px;}"
+            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}");
+    }
+    if(m_list)m_list->viewport()->update();
 }
 void CalendarDesklet::extendMenu(QMenu &menu)
 {

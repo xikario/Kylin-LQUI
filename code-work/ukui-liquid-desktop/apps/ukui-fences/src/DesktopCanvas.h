@@ -430,6 +430,10 @@ private:
     QPointer<QProcess> m_desktopHandOff;
     bool                m_userHidden = false;
     bool                m_desktopCovered = false;
+    int                 m_lastWallpaperLight = -1;
+    QString             m_lastSyncedNativeWallpaper;
+    int                 m_lastSyncedNativeMode = -1;
+    void                syncNativeWallpaper(const QString &imagePath, WallpaperMode mode);
     QColor              m_defaultFenceColor { 0, 120, 215, 90 };
 
     // 字体配置

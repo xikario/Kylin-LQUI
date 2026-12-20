@@ -9,7 +9,8 @@ from pathlib import Path
 from PyQt5 import QtCore, QtGui, QtWidgets, QtDBus
 from backend import Backend, StationPlacement, MODULES, ROOT
 
-from design import STYLE, COLORS, DESCRIPTIONS, NavigationDelegate, Switch, MaterialPreview, DesktopPreview, DragHeader, ImagePreview, WindowHeader, icon, navigation_text, FlowLayout
+from design import STYLE, COLORS, DESCRIPTIONS, NavigationDelegate, Switch, MaterialPreview, DesktopPreview, DragHeader, ImagePreview, WindowHeader, icon, navigation_text, FlowLayout, LiquidNavList
+import low_cost_effects
 
 from ui_tokens import application_scale, build_settings_style, sidebar_width, theme_colors
 from effects_policy import path as appearance_settings_path
@@ -102,7 +103,9 @@ class SettingsWindow(QtWidgets.QMainWindow):
         split=QtWidgets.QHBoxLayout();split.setSpacing(0);shell.addLayout(split,1)
         self.sidebar=QtWidgets.QFrame();self.sidebar.setObjectName('sidebar')
         left=QtWidgets.QVBoxLayout(self.sidebar);left.setContentsMargins(8,12,8,12);left.setSpacing(8)
-        self.navigation=QtWidgets.QListWidget();self.navigation.setObjectName('navigation');self.navigation.setItemDelegate(NavigationDelegate(self.navigation));self.navigation.setMouseTracking(True);self.navigation.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff);left.addWidget(self.navigation,1)
+        self._deferred_page_reply = None
+        self.navigation=LiquidNavList();self.navigation.setObjectName('navigation');self.navigation.setItemDelegate(NavigationDelegate(self.navigation));self.navigation.setMouseTracking(True);self.navigation.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff);left.addWidget(self.navigation,1)
+        self.navigation.morphFinished.connect(self._flush_deferred_page)
         self._destination = None
         self._startup_pending = {}
         self._saving = None
@@ -156,6 +159,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
         self.search.textChanged.connect(self.filter_search)
         self.poll=QtCore.QTimer(self);self.poll.setInterval(1800);self.poll.timeout.connect(self.refresh)
         self.load_catalogs();self.open_page(initial_page);self.reflow();QtWidgets.QApplication.instance().installEventFilter(self)
+        low_cost_effects.install_effects(self, effects_policy.reduced_motion)
 
     def toggle_theme(self):
         self.theme = 'light' if self.theme == 'dark' else 'dark'
@@ -489,6 +493,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
             control=entry['control']
             if isinstance(control,QtWidgets.QPlainTextEdit) and control.document().isModified() and entry['field'].get('_stable') and not entry['field'].get('secret'):self.drafts[(self.current,entry['field']['name'])]=control.toPlainText()
         self.apply_page.hide();self.discard_page.hide();self._discarding=False
+        self._deferred_page_reply=None
         self.current=key;self.generation+=1;self.request_serial+=1;self.signature='';self.fields={};self.busy=False
         self.clear_page_actions()
         self.groups=[];self._rendered_rows=[];self._normalized=None;self._page_data={};self._last_focused_key=None
@@ -506,9 +511,9 @@ class SettingsWindow(QtWidgets.QMainWindow):
         if self.scroll.widget():self.scroll.widget().setEnabled(False)
         def loading():
             if sip.isdeleted(self):return
-            if generation==self.generation and self.busy and not self.fields:self.set_content(QtWidgets.QLabel('正在读取…'))
+            if generation==self.generation and self.busy and not self.fields and self._deferred_page_reply is None:self.set_content(QtWidgets.QLabel('正在读取…'))
         self.refresh(force=True)
-        QtCore.QTimer.singleShot(80,loading)
+        QtCore.QTimer.singleShot(60,QtCore.Qt.PreciseTimer,loading)
         return True
 
     def selection_changed(self,item,previous):
@@ -522,8 +527,14 @@ class SettingsWindow(QtWidgets.QMainWindow):
             if previous:
                 blocker=QtCore.QSignalBlocker(self.navigation);self.navigation.setCurrentItem(previous);del blocker
             return
-        for ancestor in self.navigation_ancestors(item):self.collapsed.discard(ancestor.split(':')[0] if ancestor.endswith(':__group__') else ancestor)
-        self.filter_search(self.search.text())
+        expanded_any = False
+        for ancestor in self.navigation_ancestors(item):
+            group_key = ancestor.split(':')[0] if ancestor.endswith(':__group__') else ancestor
+            if group_key in self.collapsed:
+                self.collapsed.discard(group_key)
+                expanded_any = True
+        if self.search.text() or expanded_any:
+            self.filter_search(self.search.text())
 
     def clear_page_actions(self):
         while self.header_actions_layout.count():
@@ -538,6 +549,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
         old=self.scroll.takeWidget()
         if old:old.deleteLater()
         self.scroll.setWidget(widget);widget.setAutoFillBackground(False);self.scroll.viewport().setAutoFillBackground(False)
+        low_cost_effects.install_effects(widget, effects_policy.reduced_motion)
 
     def refresh(self,force=False):
         if QtWidgets.QApplication.activeModalWidget() and not force:return
@@ -552,7 +564,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
             elif key=='integration':self.render_integration(result)
             elif key=='fences:session':self.render_recovery(result)
             else:self.receive_page(result)
-            if self._destination and result.get('ok',True):self.finish_jump()
+            if self._destination and result.get('ok',True) and self._deferred_page_reply is None:self.finish_jump()
         if key=='overview':self.backend.process(['/usr/bin/python3',str(Path(__file__).with_name('status.py'))],receive)
         elif key=='integration':receive({})
         elif key=='fences:session':self.backend.process(['/usr/bin/python3','-B',str(Path.home()/'.local/libexec/ukui-liquid-desktop/recovery.py'),'status'],receive)
@@ -636,6 +648,9 @@ class SettingsWindow(QtWidgets.QMainWindow):
             self._discarded_backend=None
             return
         module,page=key.split(':',1)
+        cached_form=bool(self._page_data.get('discardOnLeave')) or module in ('launcher','input','space','ai')
+        if not (self._page_data.get('dirty') or self._ambiguous_native_edit or cached_form):
+            return
         if module in MODULES and module!='peony':
             gen=self.generation
             self.backend.call(module,'Discard',[page],lambda result,k=key,g=gen:self._on_discard_reply(k,g,result))
@@ -782,7 +797,23 @@ class SettingsWindow(QtWidgets.QMainWindow):
             self._restoring_generation=None
         QtCore.QTimer.singleShot(0,finish)
 
+    def _flush_deferred_page(self):
+        pending = self._deferred_page_reply
+        self._deferred_page_reply = None
+        if not pending or sip.isdeleted(self):
+            return
+        generation, key, result = pending
+        if generation != self.generation or key != self.current:
+            return
+        self.receive_page(result)
+        if self._destination and result.get('ok', True):
+            self.finish_jump()
+
     def receive_page(self,result):
+        if (self.isVisible() and self.navigation.animating_selection()
+                and not self.fields and result.get('ok')):
+            self._deferred_page_reply = (self.generation, self.current, result)
+            return
         if not result.get('ok'):
             self._saving = None
             self.close_appearance_preview();self.peek_button.hide();self.policy_link.hide()
@@ -1220,9 +1251,14 @@ class SettingsWindow(QtWidgets.QMainWindow):
             if raw.get('commitControl') and entry['field'].get('name')==raw['commitControl']:
                 entry['container'].hide();entry['row']=entry['control']
         self.no_results=QtWidgets.QWidget();empty=QtWidgets.QHBoxLayout(self.no_results);empty.setContentsMargins(0,0,0,0);empty.addWidget(label('未找到相关设置'),1);clear=ActionButton('清除搜索');clear.clicked.connect(self.search.clear);empty.addWidget(clear);layout.addWidget(self.no_results);self.no_results.hide()
-        layout.addStretch();self.set_content(widget);self._rebuilding=False
-        self.page_actions.setVisible(bool(pinned.rows))
-        self.refresh_semantic_rows();self.reflow()
+        layout.addStretch()
+        self.scroll.setUpdatesEnabled(False)
+        try:
+            self.set_content(widget);self._rebuilding=False
+            self.page_actions.setVisible(bool(pinned.rows))
+            self.refresh_semantic_rows();self.reflow()
+        finally:
+            self.scroll.setUpdatesEnabled(True)
 
     def refresh_semantic_rows(self):
         for record in self._rendered_rows:

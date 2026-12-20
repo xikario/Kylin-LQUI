@@ -57,6 +57,7 @@
 #include "../../../shared/async-work/BackgroundTask.h"
 
 namespace {
+FenceWidget *iconFence(DesktopIcon *icon);
 
 // Qt's native drag surface is transient artwork, not a popup. Prevent the
 // window manager from adding a large dark shadow to the transparent preview.
@@ -877,17 +878,20 @@ void DesktopIcon::paintEvent(QPaintEvent *)
     if (m_renameEdit)
         return;
 
+    auto *fence = m_iconSurface == IconSurface::Fence ? iconFence(this) : nullptr;
+    const QColor effectiveFontColor = fence ? fence->readableInk(m_fontColor) : m_fontColor;
     if(m_selected && !m_listMode) {
         const QRect label=fm.boundingRect(textRect,flags,text).intersected(textRect).adjusted(-2,-1,2,1);
         QColor tint = m_liquidAccent.isValid() ? m_liquidAccent : QColor(60,120,203);
-        tint = m_fontColor.lightness()>128 ? tint.darker(148) : tint.lighter(153);
+        tint = effectiveFontColor.lightness()>128 ? tint.darker(148) : tint.lighter(153);
         tint.setAlpha(192);
         p.setPen(Qt::NoPen);p.setBrush(tint);
         p.drawRoundedRect(label.adjusted(-1,0,1,0),6,6);
     }
+    const bool lightFence = fence && fence->liquidGlassEnabled() && LquiEffects::lightGlass();
     const QColor textColor = m_cut
-        ? QColor(210, 210, 210, 155)
-        : m_fontColor;
+        ? (lightFence ? QColor(70, 86, 102, 155) : QColor(210, 210, 210, 155))
+        : effectiveFontColor;
 
     const int luminance = (textColor.red()*299 + textColor.green()*587 + textColor.blue()*114)/1000;
     if (luminance >= 128 && !m_cut && m_iconSurface==IconSurface::Fence) {

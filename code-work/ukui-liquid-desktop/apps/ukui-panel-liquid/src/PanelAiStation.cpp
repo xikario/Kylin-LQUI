@@ -515,7 +515,9 @@ protected:
             p.restore();
         } else paintOrbSurface(p,r,underMouse()||hasFocus());
         if(dragOver){p.setBrush(Qt::NoBrush);p.setPen(QPen(QColor("#a0f3db"),1.6));p.drawEllipse(r.adjusted(-3,-3,3,3));}
-        QFont font=p.font();font.setPixelSize(10);font.setBold(true);p.setFont(font);p.setPen(isDown()?QColor("#dcf5ff"):Qt::white);if(petFace.isNull())p.drawText(r,Qt::AlignCenter,"AI");
+        QFont font=p.font();font.setPixelSize(10);font.setBold(true);p.setFont(font);
+        p.setPen(isDown()?QColor("#dcf5ff"):QColor(Qt::white));
+        if(petFace.isNull())p.drawText(r,Qt::AlignCenter,"AI");
         if(dragOver) {
             // "+" badge: the orb will take what is being dragged.
             const qreal badge=7.;const QPointF at(r.right()-1,r.bottom()-1);
@@ -758,8 +760,9 @@ protected:
         }
         if(event->type()!=QEvent::Paint||!button)return false;
         QPainter p(button);p.setRenderHint(QPainter::TextAntialiasing);const int top=(button->height()-28)/2;
-        p.setFont(metricFont(12,true));p.setPen(QColor("#e2e8f0"));p.drawText(QRect(0,top,button->width(),15),Qt::AlignRight|Qt::AlignVCenter,time);
-        p.setFont(metricFont(10));p.setPen(QColor("#94a3b8"));p.drawText(QRect(0,top+15,button->width(),13),Qt::AlignRight|Qt::AlignVCenter,dateText);
+        const bool light=LquiEffects::lightGlass();
+        p.setFont(metricFont(12,true));p.setPen(QColor(light?QStringLiteral("#142230"):QStringLiteral("#e2e8f0")));p.drawText(QRect(0,top,button->width(),15),Qt::AlignRight|Qt::AlignVCenter,time);
+        p.setFont(metricFont(10));p.setPen(QColor(light?QStringLiteral("#3c5064"):QStringLiteral("#94a3b8")));p.drawText(QRect(0,top+15,button->width(),13),Qt::AlignRight|Qt::AlignVCenter,dateText);
         return true;
     }
 private:
@@ -772,11 +775,12 @@ private:
     QElapsedTimer lastCalendarOpen;
     QPointer<QWidget> calendar,button;QSize calendarMin,calendarMax,buttonMin,buttonMax;QString time,dateText;
 };
-class Readout final : public QAbstractButton {
+class Readout final : public QWidget {
 public:
-    explicit Readout(QWidget *parent):QAbstractButton(parent) {
-        setAccessibleName(QStringLiteral("快捷设置"));
-        connect(this,&QAbstractButton::clicked,this,[this]{LquiControl::open("home",QRect(mapToGlobal(QPoint()),size()));});
+    explicit Readout(QWidget *parent):QWidget(parent) {
+        setAccessibleName(QStringLiteral("温度与网速监控"));
+        setFocusPolicy(Qt::NoFocus);
+        setCursor(Qt::ArrowCursor);
         setObjectName("aiStationReadout");setMinimumHeight(36);setFont(metricFont(11));setToolTip("当前温度与近 5 分钟峰值\n实时下行 / 上行速率");
         const QFontMetrics number(metricFont(11,true)),small(metricFont(10)),normal(metricFont(11));
         labelWidth=normal.horizontalAdvance("TEMP");valueWidth=number.horizontalAdvance("150°C");
@@ -803,14 +807,15 @@ protected:
     void paintEvent(QPaintEvent *) override {
         if(lines.size()!=4)return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
         const int top=(height()-28)/2;
+        const bool light=LquiEffects::lightGlass();
         if(showHeat){
-        p.setFont(metricFont(11));p.setPen(QColor("#94a3b8"));p.drawText(QRect(0,top,labelWidth,15),Qt::AlignLeft|Qt::AlignVCenter,"TEMP");
-        p.setFont(metricFont(11,true));p.setPen(QColor("#fcd34d"));p.drawText(QRect(labelWidth+4,top,valueWidth,15),Qt::AlignRight|Qt::AlignVCenter,lines[0]);
-        p.setFont(metricFont(10));p.setPen(QColor("#64748b"));p.drawText(QRect(0,top+15,thermalWidth,13),Qt::AlignLeft|Qt::AlignVCenter,lines[1]);
-        if(showNet){p.setPen(QColor("#334155"));p.drawLine(thermalWidth+8,(height()-20)/2,thermalWidth+8,(height()+20)/2);}
+        p.setFont(metricFont(11));p.setPen(QColor(light?QStringLiteral("#3c5064"):QStringLiteral("#94a3b8")));p.drawText(QRect(0,top,labelWidth,15),Qt::AlignLeft|Qt::AlignVCenter,"TEMP");
+        p.setFont(metricFont(11,true));p.setPen(QColor(light?QStringLiteral("#b45309"):QStringLiteral("#fcd34d")));p.drawText(QRect(labelWidth+4,top,valueWidth,15),Qt::AlignRight|Qt::AlignVCenter,lines[0]);
+        p.setFont(metricFont(10));p.setPen(QColor(light?QStringLiteral("#475569"):QStringLiteral("#64748b")));p.drawText(QRect(0,top+15,thermalWidth,13),Qt::AlignLeft|Qt::AlignVCenter,lines[1]);
+        if(showNet){p.setPen(light?QColor(20,38,58,42):QColor("#334155"));p.drawLine(thermalWidth+8,(height()-20)/2,thermalWidth+8,(height()+20)/2);}
         }
         for(int i=0;showNet&&i<2;++i) {
-            const QColor ink(i==0?"#22d3ee":"#94a3b8");const qreal cy=top+(i==0?7.5:21.5),cx=networkX+3,dir=i==0?1:-1;
+            const QColor ink(i==0?(light?QStringLiteral("#0e7490"):QStringLiteral("#22d3ee")):(light?QStringLiteral("#3c5064"):QStringLiteral("#94a3b8")));const qreal cy=top+(i==0?7.5:21.5),cx=networkX+3,dir=i==0?1:-1;
             p.setPen(QPen(ink,1.15,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
             p.drawLine(QPointF(cx,cy-dir*3),QPointF(cx,cy+dir*3));
             p.drawLine(QPointF(cx-2.2,cy+dir*.8),QPointF(cx,cy+dir*3));p.drawLine(QPointF(cx+2.2,cy+dir*.8),QPointF(cx,cy+dir*3));
@@ -819,7 +824,7 @@ protected:
             p.drawText(row,Qt::AlignRight|Qt::AlignVCenter,cells.value(0));
             p.drawText(QRect(row.right()+4,row.top(),unitWidth,row.height()),Qt::AlignLeft|Qt::AlignVCenter,cells.value(1));
         }
-        p.setPen(QColor("#334155"));p.drawLine(width()-8,(height()-20)/2,width()-8,(height()+20)/2);
+        p.setPen(light?QColor(20,38,58,42):QColor("#334155"));p.drawLine(width()-8,(height()-20)/2,width()-8,(height()+20)/2);
     }
 private:bool showHeat=true,showNet=true;QStringList lines;int labelWidth=0,valueWidth=0,thermalWidth=0,numberWidth=0,unitWidth=0,networkX=0;
 };
@@ -876,8 +881,11 @@ protected:
     void paintEvent(QPaintEvent *) override {
         if(property("liquidUnifiedStatus").toBool())return;
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);const QRectF r(.5,(height()-36)/2.,qMax(1,orb->x()-8),36);
-        const bool hover=r.contains(mapFromGlobal(QCursor::pos()));p.setBrush(QColor(0,0,0,102));
-        p.setPen(QPen(hover?QColor("#475569"):QColor(51,65,85,180),1));p.drawRoundedRect(r,10,10);
+        const bool hover=r.contains(mapFromGlobal(QCursor::pos()));
+        const bool light=LquiEffects::lightGlass();
+        if(light){p.setBrush(QColor(255,255,255,165));p.setPen(QPen(QColor(20,38,58,38),1));}
+        else{p.setBrush(QColor(0,0,0,102));p.setPen(QPen(hover?QColor("#475569"):QColor(51,65,85,180),1));}
+        p.drawRoundedRect(r,10,10);
     }
 private:
     QPointer<QWidget> calendar;Orb *orb=nullptr;MinimalClock *face=nullptr;
@@ -932,10 +940,12 @@ protected:
         const QRectF grip((width() - stroke) / 2, (height() - length) / 2, stroke, length);
 
         // A dark rim keeps the light handle legible against wallpaper as well as the Dock.
+        const bool light=LquiEffects::lightGlass();
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(17, 24, 34, hovered || pressed ? 110 : 75));
+        painter.setBrush(light?QColor(20,38,58,hovered||pressed?90:55):QColor(17,24,34,hovered||pressed?110:75));
         painter.drawRoundedRect(grip.adjusted(-1, -1, 1, 1), stroke / 2 + 1, stroke / 2 + 1);
-        painter.setBrush(pressed ? QColor(138, 207, 255) : QColor(224, 238, 250, hovered ? 245 : 145));
+        painter.setBrush(pressed?(light?QColor("#1d74d8"):QColor(138,207,255))
+            :(light?QColor(20,38,58,hovered?235:155):QColor(224,238,250,hovered?245:145)));
         painter.drawRoundedRect(grip, stroke / 2, stroke / 2);
     }
 private:

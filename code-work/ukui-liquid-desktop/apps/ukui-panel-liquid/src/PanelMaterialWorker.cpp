@@ -1,4 +1,6 @@
 #include "LiquidOpticsRenderer.h"
+#include "LiquidMaterial.h"
+#include "GlassCorners.h"
 #include <QApplication>
 #include <QDataStream>
 #include <QFile>
@@ -6,6 +8,7 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QLibrary>
+#include <QPainter>
 #include <cmath>
 
 int main(int argc,char **argv){
@@ -26,10 +29,13 @@ int main(int argc,char **argv){
         using Create=void *(*)(const void *,int,int,int,double,int,int,int,int,int,int,int,int);
         using Render=int (*)(void *,int,int,int,int,double,double,void *,int,int,int);
         using Destroy=void (*)(void *);using Adaptive=void (*)(void *,int);using Used=int (*)(void *);
+        using DualToneHint=void (*)(void *,int,int);using ForcedLight=void (*)(void *,int);
         const auto create=reinterpret_cast<Create>(library.resolve("lqui_glass_create_region"));
         const auto render=reinterpret_cast<Render>(library.resolve("lqui_glass_render"));
         const auto destroy=reinterpret_cast<Destroy>(library.resolve("lqui_glass_destroy"));
         const auto adaptive=reinterpret_cast<Adaptive>(library.resolve("lqui_glass_set_adaptive_smoke"));
+        const auto setDualToneHint=reinterpret_cast<DualToneHint>(library.resolve("lqui_glass_set_dual_tone_hint"));
+        const auto setForcedLight=reinterpret_cast<ForcedLight>(library.resolve("lqui_glass_set_forced_light"));
         const auto used=reinterpret_cast<Used>(library.resolve("lqui_glass_used_gpu"));
         if(!create||!render||!destroy)return 6;
         const auto screen=options["screen"].toArray(),region=options["region"].toArray();if(screen.size()!=4||region.size()!=4)return 7;
@@ -37,7 +43,16 @@ int main(int argc,char **argv){
         void *context=create(source.constBits(),source.width(),source.height(),source.bytesPerLine(),dpr,
             screen[0].toInt(),screen[1].toInt(),screen[2].toInt(),screen[3].toInt(),region[0].toInt(),region[1].toInt(),region[2].toInt(),region[3].toInt());
         if(!context)return 8;
-        if(adaptive)adaptive(context,1);
+        if(options.value("dualTone").toBool()){
+            if(options.contains("forcedLight")&&options.value("forcedLight").isBool()&&setForcedLight)
+                setForcedLight(context,options.value("forcedLight").toBool()?1:0);
+            else if(setDualToneHint)
+                setDualToneHint(context,1,options.value("previousLight").toInt(-1));
+            else if(adaptive)
+                adaptive(context,1);
+        }else if(adaptive){
+            adaptive(context,1);
+        }
         image=QImage(source.size(),QImage::Format_ARGB32_Premultiplied);image.fill(Qt::transparent);
         const int ok=render(context,region[0].toInt(),region[1].toInt(),region[2].toInt(),region[3].toInt(),dpr,options["radius"].toDouble(),image.bits(),image.width(),image.height(),image.bytesPerLine());
         gpu=used&&used(context);destroy(context);if(!ok)return 9;
@@ -48,8 +63,24 @@ int main(int argc,char **argv){
     renderer.setOptics(options["refraction"].toDouble(),options["opacity"].toDouble(),options["highlight"].toDouble(),options["chroma"].toDouble());
     renderer.setMaterial(options["clarity"].toDouble(),options["strength"].toDouble());
     renderer.setWallpaper(source);
-    image=renderer.renderPanel(QRect(QPoint(),QSize(qRound(source.width()/dpr),qRound(source.height()/dpr))),options["radius"].toDouble());
+    const bool light=options.value("light").toBool(false);
+    if(light)renderer.setLightSurface(1.0);
+    const QSize logical(qRound(source.width()/dpr),qRound(source.height()/dpr));
+    const qreal radius=options["radius"].toDouble();
+    image=renderer.renderPanel(QRect(QPoint(),logical),radius);
     gpu=renderer.usedGpu();
+    if(light&&!image.isNull()){
+        const auto shape=GlassCorners::path(QRectF(QPointF(),QSizeF(logical)),radius);
+        image=LiquidMaterial::localReadabilityVeil(image,shape,true,0.56,6);
+        QPainter p(&image);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setBrush(Qt::NoBrush);
+        const QRectF body=QRectF(QPointF(),QSizeF(logical)).adjusted(.5,.5,-.5,-.5);
+        p.setPen(QPen(QColor(20,38,58,36),1.,Qt::SolidLine,Qt::FlatCap,Qt::RoundJoin));
+        p.drawPath(GlassCorners::path(body,qMax<qreal>(0.,radius-.5)));
+        p.setPen(QPen(QColor(255,255,255,190),1.,Qt::SolidLine,Qt::FlatCap,Qt::RoundJoin));
+        p.drawPath(GlassCorners::path(body.adjusted(1.,1.,-1.,-1.),qMax<qreal>(0.,radius-1.)));
+    }
     }
     if(image.isNull())return 4;
     QByteArray payload;QDataStream writer(&payload,QIODevice::WriteOnly);writer.setVersion(QDataStream::Qt_5_12);

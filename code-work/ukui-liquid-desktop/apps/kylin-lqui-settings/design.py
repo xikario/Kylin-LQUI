@@ -1,7 +1,9 @@
 """Light native settings vocabulary, inspired by the NextKde reference layout."""
+import math
 import re
 from PyQt5 import QtCore,QtGui,QtWidgets
 from ui_tokens import widget_colors, RADII
+import effects_policy
 
 COLORS={'overview':'#5e70dd','fences':'#aa5ae3','panel':'#328bf0','launcher':'#fa9b37','ai':'#8067dc','input':'#45b8d1','space':'#32ad9a','peony':'#4d9adc','integration':'#42bc78'}
 DESCRIPTIONS={'panel:material':'挑选材质，让任务栏融入桌面。','panel:layout':'调整图标、托盘与任务栏布局。','panel:effects':'设置窗口的运动方式。','fences:appearance':'透明、光感与可读性，找到适合你的平衡。','ai:general':'模型、截图与对话，都在这里。','input:general':'字体、候选词与输入体验。','space:general':'管理本地知识库与检索偏好。','peony:general':'让文件管理更顺手。'}
@@ -69,6 +71,31 @@ def icon(module,size=24):
         p.drawRoundedRect(QtCore.QRectF(5,5,14,14),2,2);p.drawLine(9,8,9,16);p.drawLine(12,12,12,16);p.drawLine(15,10,15,16)
     p.end();pixmap.setDevicePixelRatio(2);return QtGui.QIcon(pixmap)
 
+class _KeyboardCue:
+    """Keep keyboard focus visible without outlining a mouse selection."""
+    _keyboard_focus = False
+
+    def focusInEvent(self,event):
+        if event.reason() not in (QtCore.Qt.ActiveWindowFocusReason,QtCore.Qt.PopupFocusReason):
+            self._keyboard_focus = event.reason() in (QtCore.Qt.TabFocusReason,
+                QtCore.Qt.BacktabFocusReason,QtCore.Qt.ShortcutFocusReason)
+        super().focusInEvent(event)
+
+    def _cue(self,visible):
+        if self._keyboard_focus != visible:
+            self._keyboard_focus = visible
+            target = self.viewport() if isinstance(self,QtWidgets.QAbstractItemView) else self
+            target.update()
+
+    def mousePressEvent(self,event):
+        self._cue(False)
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self,event):
+        self._cue(True)
+        super().keyPressEvent(event)
+
+
 class NavigationDelegate(QtWidgets.QStyledItemDelegate):
     def sizeHint(self,option,index):
         width=option.widget.viewport().width() if isinstance(option.widget,QtWidgets.QAbstractItemView) else 180
@@ -82,14 +109,19 @@ class NavigationDelegate(QtWidgets.QStyledItemDelegate):
         rect=option.rect.adjusted(2,2,-2,-2);key=index.data(QtCore.Qt.UserRole) or '';module=key.split(':')[0];child=index.data(QtCore.Qt.UserRole+1);group=index.data(QtCore.Qt.UserRole+2) or index.data(QtCore.Qt.UserRole+5)
         selected=bool(option.state&QtWidgets.QStyle.State_Selected);hover=bool(option.state&QtWidgets.QStyle.State_MouseOver)
         colors = widget_colors(option.widget)
-        if selected or hover:
+        view=option.widget
+        if view is not None and not isinstance(view,LiquidNavList):
+            view=view.parentWidget()
+        skip=isinstance(view,LiquidNavList) and view.animating_selection()
+        if (selected and not skip) or (hover and not selected):
             painter.setPen(QtCore.Qt.NoPen)
-            painter.setBrush(QtGui.QColor(colors['selected' if selected else 'hover']))
+            painter.setBrush(QtGui.QColor(colors['selected' if selected and not skip else 'hover']))
             painter.drawRoundedRect(rect, 10, 10)
-        if option.state & QtWidgets.QStyle.State_HasFocus:
-            painter.setPen(QtGui.QPen(QtGui.QColor(colors['accent']), 2))
-            painter.setBrush(QtCore.Qt.NoBrush)
-            painter.drawRoundedRect(rect, 10, 10)
+        if (option.state & QtWidgets.QStyle.State_HasFocus and not skip
+                and getattr(view,'_keyboard_focus',False)):
+            painter.setPen(QtCore.Qt.NoPen)
+            painter.setBrush(QtGui.QColor(colors['selectedText']))
+            painter.drawRoundedRect(QtCore.QRectF(rect.left()+4,rect.center().y()-7,2.5,14),1.25,1.25)
         left=rect.left()+10
         if not child:icon(module).paint(painter,QtCore.QRect(left,rect.center().y()-11,22,22));left+=31
         else:left+=46 if index.data(QtCore.Qt.UserRole+4)==2 else 30
@@ -102,17 +134,134 @@ class NavigationDelegate(QtWidgets.QStyledItemDelegate):
             else:painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x-2,y-3),QtCore.QPointF(x+1,y),QtCore.QPointF(x-2,y+3)]))
         painter.restore()
 
-class Switch(QtWidgets.QCheckBox):
+class LiquidNavList(_KeyboardCue,QtWidgets.QListWidget):
+    """Crisp gliding selection pill; idle frames keep the static selected fill."""
+    morphFinished = QtCore.pyqtSignal()
+    def __init__(self,parent=None):
+        super().__init__(parent)
+        self._motion=None;self._active=False;self._t=0.;self._start=QtCore.QRectF();self._end=QtCore.QRectF()
+        self.currentItemChanged.connect(self._morph)
+        self.verticalScrollBar().valueChanged.connect(self._stop_morph)
+        self.horizontalScrollBar().valueChanged.connect(self._stop_morph)
+    def animating_selection(self):
+        return self._active
+    def _ensure_motion(self):
+        if self._motion is not None:return
+        self._motion=QtCore.QTimeLine(115,self);self._motion.setUpdateInterval(16)
+        self._motion.setEasingCurve(QtCore.QEasingCurve.OutCubic)
+        self._motion.valueChanged.connect(self._frame);self._motion.finished.connect(self._stop_morph)
+    def _morph(self,current,previous):
+        if (not self.isVisible() or previous is None or current is None
+                or previous is current or effects_policy.reduced_motion()):
+            self._stop_morph();return
+        start=self.visualItemRect(previous).adjusted(2,2,-2,-2)
+        end=self.visualItemRect(current).adjusted(2,2,-2,-2)
+        if not start.isValid() or not end.isValid():
+            self._stop_morph();return
+        self._ensure_motion();self._motion.stop()
+        self._start,self._end=QtCore.QRectF(start),QtCore.QRectF(end)
+        self._t=0.;self._active=True
+        scale=effects_policy.motion_scale()
+        self._motion.setDuration(max(1,round(115*max(scale,.01))))
+        blocker=QtCore.QSignalBlocker(self._motion);self._motion.setCurrentTime(0);del blocker
+        self._motion.start();self.viewport().update()
+    def _frame(self,value):
+        if effects_policy.reduced_motion():
+            self._stop_morph();return
+        self._t=float(value);self.viewport().update()
+    def _stop_morph(self,*unused):
+        if self._motion:self._motion.stop()
+        was=self._active;self._active=False;self._t=0.
+        if was:
+            self.viewport().update()
+            self.morphFinished.emit()
+    def hideEvent(self,event):
+        self._stop_morph();super().hideEvent(event)
+    def paintEvent(self,event):
+        if self._active:self._paint_pill()
+        super().paintEvent(event)
+    def _paint_pill(self):
+        t=self._t;clamped=max(0.,min(1.,t));start,end=self._start,self._end
+        rect=QtCore.QRectF(start.x()+(end.x()-start.x())*t,start.y()+(end.y()-start.y())*t,
+                           start.width()+(end.width()-start.width())*t,start.height()+(end.height()-start.height())*t)
+        if 0.<clamped<1.:
+            k=math.sin(math.pi*clamped);rect.adjust(1.0*k,-1.5*k,-1.0*k,1.5*k)
+        colors=widget_colors(self)
+        p=QtGui.QPainter(self.viewport());p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setPen(QtCore.Qt.NoPen);p.setBrush(QtGui.QColor(colors['selected']));p.drawRoundedRect(rect,10,10)
+        highlight=QtGui.QLinearGradient(rect.topLeft(),QtCore.QPointF(rect.left(),rect.top()+rect.height()*.55))
+        highlight.setColorAt(0.,QtGui.QColor(255,255,255,95));highlight.setColorAt(1.,QtGui.QColor(255,255,255,0))
+        p.setPen(QtGui.QPen(QtGui.QBrush(highlight),1.15));p.setBrush(QtCore.Qt.NoBrush)
+        p.drawRoundedRect(rect.adjusted(.6,.6,-.6,-.6),9.2,9.2);p.end()
+
+class Switch(_KeyboardCue,QtWidgets.QCheckBox):
     def __init__(self,text='',parent=None):
         super().__init__(text,parent);self.setAccessibleName(text);self.setCursor(QtCore.Qt.PointingHandCursor);self.setFixedSize(48,32)
+        self._pos=1. if self.isChecked() else 0.;self._motion=None;self._start_pos=self._pos;self._target_pos=self._pos
+        self.toggled.connect(self._on_toggled)
     def sizeHint(self):return QtCore.QSize(48,32)
     def hitButton(self,position):return self.rect().contains(position)
+    def setChecked(self,checked):
+        super().setChecked(checked)
+        if self.signalsBlocked():
+            if self._motion:self._motion.stop()
+            self._pos=1. if self.isChecked() else 0.;self.update()
+    def setCheckState(self,state):
+        super().setCheckState(state)
+        if self.signalsBlocked():
+            if self._motion:self._motion.stop()
+            self._pos=1. if self.isChecked() else 0.;self.update()
+    def _ensure_motion(self):
+        if self._motion is not None:return
+        self._motion=QtCore.QTimeLine(165,self);self._motion.setUpdateInterval(16)
+        curve=QtCore.QEasingCurve(QtCore.QEasingCurve.OutBack);curve.setOvershoot(.85)
+        self._motion.setEasingCurve(curve)
+        self._motion.valueChanged.connect(self._frame);self._motion.finished.connect(self._snap_rest)
+    def _on_toggled(self,checked):
+        target=1. if checked else 0.
+        if self.isVisible() and not effects_policy.reduced_motion():self._animate_to(target)
+        else:
+            if self._motion:self._motion.stop()
+            self._pos=target;self.update()
+    def _animate_to(self,target):
+        self._ensure_motion();self._motion.stop()
+        if abs(target-self._pos)<.001:
+            self._pos=target;self.update();return
+        self._start_pos,self._target_pos=self._pos,target
+        scale=effects_policy.motion_scale()
+        self._motion.setDuration(max(1,round(165*max(scale,.01))))
+        blocker=QtCore.QSignalBlocker(self._motion);self._motion.setCurrentTime(0);del blocker
+        self._motion.start()
+    def _frame(self,value):
+        self._pos=self._start_pos+(self._target_pos-self._start_pos)*float(value);self.update()
+    def _snap_rest(self):
+        self._pos=1. if self.isChecked() else 0.;self.update()
+    def hideEvent(self,event):
+        if self._motion:self._motion.stop()
+        self._pos=1. if self.isChecked() else 0.;super().hideEvent(event)
     def paintEvent(self,event):
+        if not (self._motion and self._motion.state()==QtCore.QTimeLine.Running):
+            self._pos=1. if self.isChecked() else 0.
         p=QtGui.QPainter(self);p.setRenderHint(QtGui.QPainter.Antialiasing)
-        colors = widget_colors(self)
-        rect=QtCore.QRectF(5,(self.height()-22)/2,38,22);p.setPen(QtCore.Qt.NoPen);p.setOpacity(1 if self.isEnabled() else .45);p.setBrush(QtGui.QColor(colors['accent' if self.isChecked() else 'switchOff']));p.drawRoundedRect(rect,11,11)
-        p.setBrush(QtGui.QColor(colors['switchThumb']));p.drawEllipse(QtCore.QRectF(rect.left()+(18 if self.isChecked() else 2),rect.top()+2,18,18))
-        if self.hasFocus():p.setOpacity(1);p.setPen(QtGui.QPen(QtGui.QColor(colors['accent']),2));p.setBrush(QtCore.Qt.NoBrush);p.drawRoundedRect(rect.adjusted(-3,-3,3,3),13,13)
+        colors=widget_colors(self);t=max(0.,min(1.,self._pos))
+        off=QtGui.QColor(colors['switchOff']);on=QtGui.QColor(colors['accent'])
+        fill=QtGui.QColor(round(off.red()+(on.red()-off.red())*t),round(off.green()+(on.green()-off.green())*t),round(off.blue()+(on.blue()-off.blue())*t))
+        rect=QtCore.QRectF(5,(self.height()-22)/2,38,22);p.setPen(QtCore.Qt.NoPen);p.setOpacity(1 if self.isEnabled() else .45)
+        p.setBrush(fill);p.drawRoundedRect(rect,11,11)
+        inner_left=rect.left()+2;inner_right=rect.right()-2
+        width=min(18.+4.5*math.sin(math.pi*t),inner_right-inner_left)
+        center=rect.left()+11+16*self._pos
+        left=center-width/2
+        if left<inner_left:left=inner_left
+        if left+width>inner_right:left=inner_right-width
+        thumb=QtCore.QRectF(left,rect.top()+2,width,18)
+        p.setBrush(QtGui.QColor(colors['switchThumb']));p.drawEllipse(thumb)
+        highlight=QtGui.QLinearGradient(thumb.topLeft(),QtCore.QPointF(thumb.left(),thumb.top()+thumb.height()*.6))
+        highlight.setColorAt(0.,QtGui.QColor(255,255,255,110));highlight.setColorAt(1.,QtGui.QColor(255,255,255,0))
+        p.setBrush(QtGui.QBrush(highlight));p.drawEllipse(thumb.adjusted(1.2,1.1,-1.2,-4.5))
+        if self.hasFocus() and self._keyboard_focus:
+            p.setPen(QtCore.Qt.NoPen);p.setBrush(QtGui.QColor(colors['selectedText']))
+            p.drawRoundedRect(QtCore.QRectF(rect.center().x()-7,rect.bottom()+2,14,2),1,1)
 
 class MaterialPreview(QtWidgets.QAbstractButton):
     def __init__(self,label,variant,parent=None):

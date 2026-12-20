@@ -15,5 +15,14 @@ inline bool initializeFencesSettings(QString *error=nullptr) {
         target.setValue(marker,true);target.sync();
         if(target.status()!=QSettings::NoError){if(error)*error=QStringLiteral("无法保存迁移配置，保留原配置格式");return false;}
     }
+    const QString skinMigration=QStringLiteral("migration/globalLiquidMonitorSkin");
+    if(!target.value(skinMigration,false).toBool()) {
+        if(target.contains(QStringLiteral("systemMonitor/skin"))
+            && target.value(QStringLiteral("systemMonitor/skin")).toInt()!=5) {
+            target.setValue(QStringLiteral("systemMonitor/skin"),5);
+        }
+        target.setValue(skinMigration,true);target.sync();
+        if(target.status()!=QSettings::NoError){if(error)*error=QStringLiteral("无法保存监控样式迁移配置，保留原配置");return false;}
+    }
     QSettings::setDefaultFormat(QSettings::NativeFormat);return true;
 }

@@ -1,8 +1,10 @@
 #include <QElapsedTimer>
 #include <QDebug>
 #include "../../effects/EffectsPolicy.h"
+#include "../../liquid-glass/src/LiquidMaterial.h"
 #include "LiquidPopup.h"
 #include <QHelpEvent>
+#include <QPalette>
 #include <QAbstractItemView>
 #include <QDebug>
 #include <QGraphicsOpacityEffect>
@@ -149,6 +151,39 @@ QImage diffuse(const QImage &in, QSize size) {
     }
     return a.scaled(size,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
 }
+bool followGlobalMenuTone(){
+    return LquiEffects::globalToneKnown();
+}
+bool resolveMenuLight(QMenu *menu, const QImage &backdrop, int &lastLight){
+    if(!followGlobalMenuTone())
+        return menu->palette().color(QPalette::WindowText).lightness()<128;
+    if(LquiEffects::tone()!=LquiEffects::Tone::Auto)
+        return LquiEffects::lightGlass();
+    if(!backdrop.isNull()){
+        const bool light=LquiEffects::resolvePopupLight(LiquidMaterial::sampleImageLuminance(backdrop),lastLight);
+        lastLight=light?1:0;
+        return light;
+    }
+    return LquiEffects::lightGlass();
+}
+void alignMenuInk(QMenu *menu,bool light){
+    QPalette palette=menu->palette();
+    const QColor ink(light?QStringLiteral("#142230"):QStringLiteral("#eef3fa"));
+    for(auto role:{QPalette::WindowText,QPalette::Text,QPalette::ButtonText})
+        palette.setColor(role,ink);
+    menu->setPalette(palette);
+}
+// Qt's stylesheet style can override QPalette again for each menu item.
+// Keep the foreground in the same, temporary stylesheet as the glass shell.
+QString menuInkRules(bool light) {
+    return QStringLiteral(
+        "QMenu, QMenu::item:enabled:!selected { color: %1; }\n"
+        "QMenu::item:disabled { color: %2; }\n"
+        "QMenu::item:selected:enabled { background-color: %3; color: white; }\n")
+        .arg(light ? QStringLiteral("#142230") : QStringLiteral("#eef3fa"),
+             light ? QStringLiteral("#526578") : QStringLiteral("#b3c2d2"),
+             light ? QStringLiteral("#116b65") : QStringLiteral("#276397"));
+}
 class MenuSkin final : public QObject {
 public:
     explicit MenuSkin(QMenu *m):QObject(m),menu(m) {
@@ -169,11 +204,26 @@ public:
     }
     ~MenuSkin() override { restoreIcons(); }
     void prepare() {
-            if(!enabled || styled)return;
+            if(!enabled)return;
+            if(styled) {
+                if(followGlobalMenuTone()) {
+                    if(!paletteAligned) {
+                        originalPalette = menu->palette();
+                        originalPaletteSet = menu->testAttribute(Qt::WA_SetPalette);
+                        paletteAligned = true;
+                    }
+                    alignMenuInk(menu,LquiEffects::lightGlass());
+                }
+                updateItemMetrics();
+                return;
+            }
             originalStyle = menu->styleSheet();
             originalMask = menu->mask();
             originalTranslucent = menu->testAttribute(Qt::WA_TranslucentBackground);
             originalAutoFill = menu->autoFillBackground();
+            originalPalette = menu->palette();
+            originalPaletteSet = menu->testAttribute(Qt::WA_SetPalette);
+            paletteAligned = false;
             styled = true;
             originalWidgetStyle = menu->testAttribute(Qt::WA_SetStyle) ? menu->style() : nullptr;
             if (qApp->property("liquidMenuGlyphStyleInstalled").toBool()) {
@@ -192,6 +242,10 @@ public:
             menu->setAutoFillBackground(false);
             originalMaximumHeight=menu->maximumHeight();
             capHeight();
+            if(followGlobalMenuTone()) {
+                paletteAligned = true;
+                alignMenuInk(menu,LquiEffects::lightGlass());
+            }
             updateItemMetrics();
             menu->ensurePolished();
     }
@@ -199,7 +253,9 @@ public:
             if (!styled || updatingMetrics) return;
             QByteArray key;
             QDataStream stream(&key,QIODevice::WriteOnly);
-            stream<<menu->font()<<menu->layoutDirection();
+            const bool follow=followGlobalMenuTone();
+            const bool light=follow && (hasResolvedLight ? resolvedLight : LquiEffects::lightGlass());
+            stream<<menu->font()<<menu->layoutDirection()<<follow<<light;
             for(QAction *action:menu->actions()) {
                 stream<<quintptr(action)<<action->isVisible()<<action->isSeparator()
                     <<action->text()<<action->font()<<action->shortcut().toString()
@@ -232,7 +288,7 @@ public:
                 "QMenu::item:selected:enabled { background-color: palette(highlight); color: palette(highlighted-text); border-radius: 6px; }\n"
                 "QMenu::separator { height: 1px; background-color: rgba(128,128,128,70); margin: 4px 10px; }\n")
                 .arg(labelWidth + iconWidth + shortcutGap);
-            const QString style = originalStyle + override;
+            const QString style = originalStyle + override + (follow ? menuInkRules(light) : QString());
             if (menu->styleSheet() != style) menu->setStyleSheet(style);
             updatingMetrics = false;
     }
@@ -289,6 +345,9 @@ protected:
             constrainPosition();
             backdropArea=QRect(menu->mapToGlobal(QPoint()),menu->size());
             backdrop=capture(backdropArea,menu->devicePixelRatioF());
+            resolvedLight=resolveMenuLight(menu,backdrop,lastPopupLight);
+            hasResolvedLight=true;
+            updateItemMetrics();
             rebuildMaterial();
             snapshotReady=true;
             if(!theme().reducedMotion && QGuiApplication::platformName()=="xcb") {
@@ -376,7 +435,16 @@ protected:
         return aligned;
     }
     void rebuildMaterial() {
-        const bool light=menu->palette().color(QPalette::WindowText).lightness()<128;
+        const bool light=hasResolvedLight?resolvedLight:resolveMenuLight(menu,backdrop,lastPopupLight);
+        if(followGlobalMenuTone()) {
+            if(!paletteAligned) {
+                originalPalette = menu->palette();
+                originalPaletteSet = menu->testAttribute(Qt::WA_SetPalette);
+                paletteAligned = true;
+            }
+            alignMenuInk(menu,light);
+            updateItemMetrics();
+        }
         material=renderMenuMaterial(alignedBackdrop(),menu->size(),menu->devicePixelRatioF(),light);
         // Observable render count for regression tests of rebuild bursts.
         menu->setProperty("liquidMenuMaterialRenders",menu->property("liquidMenuMaterialRenders").toInt()+1);
@@ -389,12 +457,18 @@ protected:
     }
     void restore() {
         snapshotReady=false;
+        hasResolvedLight=false;
         availableArea={};backdropArea={};
         if (!styled) return;
         hover.stop();settle.stop();pendingHover.reset();hoverClock.invalidate();metricsKey.clear();
         styled = false;
         fade.stop();menu->setWindowOpacity(1);material={};backdrop={};
         menu->setStyleSheet(originalStyle);
+        if (paletteAligned) {
+            menu->setPalette(originalPalette);
+            menu->setAttribute(Qt::WA_SetPalette, originalPaletteSet);
+            paletteAligned = false;
+        }
         if (glyphStyle) menu->setStyle(originalWidgetStyle);
         menu->setMask(originalMask);
         menu->setAutoFillBackground(originalAutoFill);
@@ -431,7 +505,11 @@ private:
     QPointer<QStyle> glyphStyle, originalWidgetStyle;
     QString originalStyle;
     QRegion originalMask;
+    QPalette originalPalette;
     bool styled = false, updatingMetrics = false, originalTranslucent = false, originalAutoFill = false;
+    bool originalPaletteSet = false, paletteAligned = false;
+    bool resolvedLight = false, hasResolvedLight = false;
+    int lastPopupLight = -1;
     bool snapshotReady = false;
     QMenu *menu;
     QImage material, backdrop;
@@ -463,6 +541,23 @@ public:
         }
         if (!enabled) return false;
         if(e->type()==QEvent::ToolTip) {
+            if(QWidget *top=w->window()) {
+                if(top->property("liquidDockHoverBubble").toBool()) {
+                    for(QWidget *p=w;p && p!=top;p=p->parentWidget()) {
+                        if(p->inherits("UKUITaskBar") || p->inherits("UKUITaskGroup")
+                            || p->inherits("UKUITaskButton") || p->property("liquidDockIconSize").toInt()>0
+                            || p->inherits("StartMenuButton") || p->objectName()==QLatin1String("StartMenuButton")
+                            || p->inherits("StatusNotifierStorageArrow")
+                            || p->objectName()==QLatin1String("aiStationReadout")
+                            || p->property("stationMinimalClock").toBool()
+                            || p->objectName()==QLatin1String("aiStationOrb")) {
+                            hideTextImmediate();
+                            e->accept();
+                            return true;
+                        }
+                    }
+                }
+            }
             auto *h=static_cast<QHelpEvent *>(e);
             QString text=w->toolTip();
             QRect ownerArea=w->rect();
@@ -703,7 +798,13 @@ QImage renderMenuMaterial(const QImage &input,QSize logical,qreal dpr,bool light
     p.setCompositionMode(QPainter::CompositionMode_DestinationIn);p.drawImage(QPointF(),mask);
     p.setCompositionMode(QPainter::CompositionMode_SourceOver);
     p.setRenderHint(QPainter::Antialiasing);p.setBrush(Qt::NoBrush);
-    p.setPen(QPen(QColor(255,255,255,80),1.));p.drawPath(path);
+    if(light){
+        p.setPen(QPen(QColor(20,38,58,36),1.));p.drawPath(path);
+        QPainterPath inner;inner.addRoundedRect(body.adjusted(1.,1.,-1.,-1.),qMax(0.,radius-1.),qMax(0.,radius-1.));
+        p.setPen(QPen(QColor(255,255,255,175),1.));p.drawPath(inner);
+    }else{
+        p.setPen(QPen(QColor(255,255,255,80),1.));p.drawPath(path);
+    }
     return out;
 }
 Shell::Shell(QWidget *parent,bool tooltip):QWidget(parent,tooltip?Qt::ToolTip:Qt::Popup),m_tooltip(tooltip) {
@@ -747,7 +848,19 @@ void Shell::renderBubble(const QRect &area) {
                            QSize(qRound(area.width()*dpr),qRound(area.height()*dpr)));
         input=m_backdrop.copy(source);input.setDevicePixelRatio(dpr);
     }
-    m_material=renderMaterial(input,area.size(),dpr,false,QRectF(QPointF(),QSizeF(area.size())).adjusted(8,12,-8,-12));
+    const bool previousLight=m_lightSurface;
+    m_lightSurface=(!input.isNull() && LquiEffects::globalToneKnown())
+        ? LquiEffects::resolvePopupLight(LiquidMaterial::sampleImageLuminance(input),m_lastPopupLight)
+        : LquiEffects::lightGlass();
+    if(!input.isNull() && LquiEffects::globalToneKnown()) m_lastPopupLight=m_lightSurface?1:0;
+    if(m_lightSurface!=previousLight && m_content) {
+        m_content->update();
+        for(auto *child:m_content->findChildren<QWidget *>()) child->update();
+    }
+    if(m_content && m_content->property("liquidTooltipLabel").toBool())
+        m_content->setStyleSheet(QStringLiteral("QLabel { color: %1; background: transparent; font-size: 13px; }")
+            .arg(m_lightSurface?QStringLiteral("#142230"):QStringLiteral("#f5f7fc")));
+    m_material=renderMaterial(input,area.size(),dpr,m_lightSurface,QRectF(QPointF(),QSizeF(area.size())).adjusted(8,12,-8,-12));
 }
 void Shell::updateContent() {
     if(!m_content) return;
@@ -871,14 +984,23 @@ void Shell::paintEvent(QPaintEvent *) {
     if(side) p.scale(along,across);else p.scale(across,along);
     p.translate(-origin);
     const auto path=bubblePath(body,theme().radius,m_tooltip?-1:connector,m_placement);
+    const bool light=m_lightSurface;
     p.setOpacity(qBound<qreal>(0,m_progress,1));
-    p.setPen(Qt::NoPen);p.setBrush(QColor(0,0,0,25));
+    p.setPen(Qt::NoPen);p.setBrush(light?QColor(20,38,58,18):QColor(0,0,0,25));
     for(int i=5;i>0;--i){p.save();p.translate(0,i);p.drawPath(path);p.restore();}
     p.save();p.setClipPath(path);p.drawImage(rect(),m_material);p.restore();
     QLinearGradient edge(body.topLeft(),body.bottomRight());
-    edge.setColorAt(0,QColor(255,255,255,155));edge.setColorAt(.45,QColor(255,255,255,20));
-    edge.setColorAt(1,QColor(160,195,220,65));
-    p.setBrush(Qt::NoBrush);p.setPen(QPen(edge,1));p.drawPath(path);
+    if(light){
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(QColor(20,38,58,36),1));p.drawPath(path);
+        edge.setColorAt(0,QColor(255,255,255,175));edge.setColorAt(.45,QColor(255,255,255,40));
+        edge.setColorAt(1,QColor(255,255,255,90));
+        p.setPen(QPen(edge,1));p.drawPath(path);
+    }else{
+        edge.setColorAt(0,QColor(255,255,255,155));edge.setColorAt(.45,QColor(255,255,255,20));
+        edge.setColorAt(1,QColor(160,195,220,65));
+        p.setBrush(Qt::NoBrush);p.setPen(QPen(edge,1));p.drawPath(path);
+    }
 }
 void showText(const QPoint &pos,const QString &text,QWidget *owner,const QRect &ownerRect,int duration) {
     if (!enabled) { QToolTip::showText(pos,text,owner,ownerRect,duration); return; }
@@ -892,8 +1014,11 @@ void showText(const QPoint &pos,const QString &text,QWidget *owner,const QRect &
     }
     tip->hide();tipText=text;tipOwner=owner;tipOwnerRect=ownerRect;
     auto *label=new QLabel;label->setTextFormat(Qt::AutoText);label->setText(text);
+    label->setProperty("liquidTooltipLabel",true);
     label->setWordWrap(true);label->setMaximumWidth(qMin(380,screenRect(pos).width()-64));
-    label->setStyleSheet("QLabel { color: #f5f7fc; background: transparent; font-size: 13px; }");
+    const bool light=LquiEffects::lightGlass();
+    label->setStyleSheet(QStringLiteral("QLabel { color: %1; background: transparent; font-size: 13px; }")
+        .arg(light?QStringLiteral("#142230"):QStringLiteral("#f5f7fc")));
     label->ensurePolished();
     QTextDocument measure;measure.setDocumentMargin(0);measure.setDefaultFont(label->font());
     if(Qt::mightBeRichText(text)) measure.setHtml(text);else measure.setPlainText(text);
@@ -917,6 +1042,7 @@ void showText(const QPoint &pos,const QString &text,QWidget *owner,const QRect &
     tipTimeout->start(duration>0?duration:7000);
 }
 void hideText(){if(tip)tip->dismiss();QToolTip::hideText();}
+void hideTextImmediate(){if(tip)tip->hide();QToolTip::hideText();}
 void install(QApplication &app) {
     if(qEnvironmentVariable("UKUI_LIQUID_POPUP")=="0" || app.property("liquidPopupsInstalled").toBool())return;
     app.setProperty("liquidPopupsInstalled",true);

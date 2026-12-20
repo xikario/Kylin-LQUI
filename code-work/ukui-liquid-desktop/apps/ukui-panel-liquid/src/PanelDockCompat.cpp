@@ -2,8 +2,14 @@
 #include "PanelLayoutCompat.h"
 #include "DockIndicatorState.h"
 #include "DockIconPaint.h"
+#include "DockHoverBubble.h"
+#include "LiquidPopup.h"
 #include "TaskbarPinCompat.h"
+#include "../../../shared/effects/EffectsPolicy.h"
 #include <QApplication>
+#include <QGuiApplication>
+#include <QCursor>
+#include <QEvent>
 #include <QAbstractButton>
 #include <QBoxLayout>
 #include <QDir>
@@ -18,13 +24,18 @@
 #include <QSet>
 #include <QStyle>
 #include <QPainter>
+#include <QPainterPath>
+#include <QRadialGradient>
 #include <QWindow>
 #include <QMetaMethod>
 #include <QStyleOptionToolButton>
 #include <QToolButton>
+#include <QMenu>
 #include <QWidget>
 #include <dlfcn.h>
 #include <QtMath>
+#include <algorithm>
+#include <cmath>
 
 namespace {
 using SetSize=void (*)(QLayout *,QSize);
@@ -59,7 +70,63 @@ bool isBlankIcon(const QIcon &icon) {
     return true;
 }
 bool descendant(QWidget *w,QWidget *parent){for(;w;w=w->parentWidget())if(w==parent)return true;return false;}
+bool isThumbnailPreviewVisible() {
+    for(QWindow *win:QGuiApplication::topLevelWindows()){
+        if(!win||!win->isVisible())continue;
+        const QByteArray cls=win->metaObject()->className();
+        if(win->inherits("ThumbnailView")||cls.contains("Thumbnail")||cls.contains("Preview"))
+            return true;
+    }
+    return false;
+}
+bool isTrayOrSystemControl(QWidget *w,QWidget *panel) {
+    for(QWidget *cand=w;cand;cand=cand->parentWidget()){
+        if(cand->objectName()==QLatin1String("aiStationReadout")
+            ||cand->property("stationMinimalClock").toBool()
+            ||cand->objectName()==QLatin1String("aiStationOrb")
+            ||cand->inherits("StartMenuButton")
+            ||cand->objectName()==QLatin1String("StartMenuButton")
+            ||cand->inherits("StatusNotifierStorageArrow")
+            ||cand->inherits("UKUITaskBar"))
+            return false;
+        if(cand->inherits("StatusNotifierButton")
+            ||cand->objectName().startsWith(QLatin1String("StatusNotifier_"))
+            ||cand->inherits("StatusNotiferScrollArea")
+            ||cand->objectName()==QLatin1String("liquidTrayArrow")
+            ||cand->objectName()==QLatin1String("liquidTrayOverflow")
+            ||cand->objectName()==QLatin1String("liquidSystemCapsule"))
+            return true;
+        if(cand==panel)break;
+    }
+    return false;
+}
+void dismissCustomToolTip(QWidget *tip,bool &guard) {
+    if(!tip||guard)return;
+    guard=true;
+    using HideTip=void (*)(QWidget *);
+    if(auto hideTip=reinterpret_cast<HideTip>(native(tip,"_ZN13CustomToolTip7hideTipEv")))
+        hideTip(tip);
+    tip->hide();
+    guard=false;
+}
+qreal indicatorTargetWidth(int windows,bool active) {
+    if(windows<=0)return 0.;
+    if(windows==1)return active?10.:4.;
+    return active?14.:10.;
+}
+QColor mixRgb(const QColor &a,const QColor &b,qreal t) {
+    t=qBound(0.,t,1.);
+    return QColor(qRound(a.red()+(b.red()-a.red())*t),qRound(a.green()+(b.green()-a.green())*t),qRound(a.blue()+(b.blue()-a.blue())*t));
+}
 
+}
+
+namespace DockLayout {
+double advance(double value,double target,double dt,double tau) {
+    if(std::abs(target-value)<=.0001)return target;
+    const double next=target-(target-value)*std::exp(-std::clamp(dt,0.,1./30)/std::max(.0001,tau));
+    return std::abs(target-next)<=.0001?target:next;
+}
 }
 
 PanelDockCompat::PanelDockCompat(QWidget *panel):QObject(panel),m_panel(panel) {
@@ -199,6 +266,219 @@ QString PanelDockCompat::appId(QWidget *group) {
     m_appAliases.insert(id,aliases);
     return id;
 }
+QString PanelDockCompat::displayNameForGroup(QWidget *group, QWidget *button)
+{
+    if(group){
+        QString path=group->objectName();
+        if(path.startsWith("UKUITaskGroup-"))path.remove(0,sizeof("UKUITaskGroup-")-1);
+        if(path.endsWith(".desktop",Qt::CaseInsensitive)){
+            QString name=m_displayNames.value(path);
+            if(name.isEmpty()){
+                const auto entry=TaskbarPin::desktopEntry(path);
+                name=entry.value("Name[zh_CN]").trimmed();
+                if(name.isEmpty())name=entry.value("Name[zh]").trimmed();
+                if(name.isEmpty())name=entry.value("Name").trimmed();
+                if(!name.isEmpty())m_displayNames.insert(path,name);
+            }
+            if(!name.isEmpty())return name;
+        }
+    }
+    if(button){
+        if(auto *abstract=qobject_cast<QAbstractButton*>(button)){
+            QString text=abstract->text().trimmed();
+            text.remove(QLatin1Char('&'));
+            if(!text.isEmpty())return text;
+        }
+        const QString tip=button->toolTip().trimmed();
+        if(!tip.isEmpty())return tip;
+    }
+    return group?appId(group):QString();
+}
+QWidget *PanelDockCompat::bubbleTarget(QWidget *widget, QString *titleOut, int *windowsOut)
+{
+    if(!widget||!m_panel)return nullptr;
+    for(QWidget *cand=widget;cand;cand=cand->parentWidget()){
+        if(!descendant(cand,m_panel))break;
+        if(m_managed&&m_bar&&descendant(cand,m_bar)&&cand->inherits("UKUITaskButton")&&cand->property("liquidDockIconSize").toInt()>0){
+            QWidget *group=cand->parentWidget();
+            while(group&&!group->inherits("UKUITaskGroup"))group=group->parentWidget();
+            if(titleOut)*titleOut=displayNameForGroup(group,cand);
+            if(windowsOut)*windowsOut=cand->property("liquidDockWindows").toInt();
+            return cand;
+        }
+        if(m_managed&&m_bar&&descendant(cand,m_bar)&&cand->inherits("UKUITaskGroup")){
+            for(auto *btn:cand->findChildren<QAbstractButton*>()){
+                if(btn->inherits("UKUITaskButton")&&!btn->isHidden()&&btn->property("liquidDockIconSize").toInt()>0){
+                    if(titleOut)*titleOut=displayNameForGroup(cand,btn);
+                    if(windowsOut)*windowsOut=btn->property("liquidDockWindows").toInt();
+                    return btn;
+                }
+            }
+        }
+        if(cand->inherits("StartMenuButton")||cand->objectName()==QLatin1String("StartMenuButton")||cand->objectName()==QLatin1String("aiStationStart")){
+            if(titleOut)*titleOut=QStringLiteral("开始菜单");
+            if(windowsOut)*windowsOut=0;
+            return cand;
+        }
+        if(cand->objectName()==QLatin1String("aiStationReadout")){
+            if(titleOut){
+                QString tip=cand->toolTip().trimmed();
+                tip.replace(QLatin1Char('\n'),QStringLiteral(" · "));
+                *titleOut=tip.isEmpty()?QStringLiteral("温度、峰值与上下行网速"):tip;
+            }
+            if(windowsOut)*windowsOut=0;
+            return cand;
+        }
+        if(cand->property("stationMinimalClock").toBool()){
+            if(titleOut)*titleOut=QStringLiteral("日历 · 待办 · 农历");
+            if(windowsOut)*windowsOut=0;
+            return cand;
+        }
+        if(cand->inherits("StatusNotifierStorageArrow")){
+            if(titleOut){
+                const QString tip=cand->toolTip().trimmed();
+                *titleOut=tip.isEmpty()?QStringLiteral("展开隐藏图标"):tip;
+            }
+            if(windowsOut)*windowsOut=0;
+            return cand;
+        }
+        if(cand->objectName()==QLatin1String("aiStationOrb")){
+            if(titleOut)*titleOut=QStringLiteral("AI 小站");
+            if(windowsOut)*windowsOut=0;
+            return cand;
+        }
+        if(cand==m_panel)break;
+    }
+    return nullptr;
+}
+void PanelDockCompat::suppressNativeCustomToolTips()
+{
+    for(auto *top:QApplication::topLevelWidgets()){
+        if(top&&top->inherits("CustomToolTip")&&(top->isVisible()||!top->isHidden()))
+            dismissCustomToolTip(top,m_hidingNativeTip);
+    }
+}
+void PanelDockCompat::hideBubbleNow()
+{
+    if(m_bubble)m_bubble->hideImmediate();
+    LiquidPopup::hideTextImmediate();
+}
+bool PanelDockCompat::handleBubbleEvent(QObject *object, QEvent *event)
+{
+    auto *w=qobject_cast<QWidget*>(object);
+    if(!w||w==m_bubble)return false;
+    if(w->inherits("CustomToolTip")){
+        if(m_hidingNativeTip)return false;
+        const auto t=event->type();
+        if(t==QEvent::Show||t==QEvent::ShowToParent||t==QEvent::Move||t==QEvent::Paint){
+            auto allowCustomTipHere=[this](){
+                QWidget *under=QApplication::widgetAt(QCursor::pos());
+                return under&&isTrayOrSystemControl(under,m_panel)
+                    &&bubbleTarget(under,nullptr,nullptr)==nullptr
+                    &&!(m_bar&&descendant(under,m_bar));
+            };
+            if(!allowCustomTipHere()){
+                if(t==QEvent::Show||t==QEvent::ShowToParent){
+                    // Never call hide() synchronously inside QEvent::Show: Qt 5.12 can leave
+                    // WA_WState_Visible=1 && WA_WState_Hidden=1, making later hide() a no-op.
+                    m_hidingNativeTip=true;
+                    w->move(-10000,-10000);
+                    m_hidingNativeTip=false;
+                    QPointer<QWidget> tip(w);
+                    QTimer::singleShot(0,w,[this,tip]{
+                        if(!tip||m_hidingNativeTip)return;
+                        QWidget *under=QApplication::widgetAt(QCursor::pos());
+                        const bool allowTray=under&&isTrayOrSystemControl(under,m_panel)
+                            &&bubbleTarget(under,nullptr,nullptr)==nullptr
+                            &&!(m_bar&&descendant(under,m_bar));
+                        if(!allowTray)dismissCustomToolTip(tip,m_hidingNativeTip);
+                    });
+                }else if(t==QEvent::Paint||(t==QEvent::Move&&w->isVisible()&&!w->isHidden())){
+                    dismissCustomToolTip(w,m_hidingNativeTip);
+                }
+                event->accept();
+                return true;
+            }
+        }
+        return false;
+    }
+    if(event->type()==QEvent::Show&&w->isWindow()){
+        const QByteArray cls=w->metaObject()->className();
+        if(w->objectName()==QLatin1String("liquidTrayOverflow")||qobject_cast<QMenu*>(w)
+            ||cls.contains("Preview")||cls.contains("GroupPopup")||(w->inherits("UKUITaskGroup")&&w->isWindow()))
+            hideBubbleNow();
+        return false;
+    }
+    switch(event->type()){
+    case QEvent::Enter:
+    case QEvent::HoverEnter:
+    case QEvent::MouseMove:
+        if(QApplication::mouseButtons()!=Qt::NoButton||QApplication::activePopupWidget()!=nullptr||isThumbnailPreviewVisible()){
+            hideBubbleNow();
+        }else{
+            QWidget *probe=w;
+            if(event->type()==QEvent::MouseMove){
+                if(QWidget *hit=QApplication::widgetAt(static_cast<QMouseEvent*>(event)->globalPos()))
+                    probe=hit;
+            }
+            QString title;int windows=0;
+            if(QWidget *target=bubbleTarget(probe,&title,&windows)){
+                target->setMouseTracking(true);
+                const bool recentlyClicked=m_bubbleClickSuppress.isValid()&&m_bubbleClickSuppress.elapsed()<250;
+                if(target!=m_suppressedBubbleTarget&&!recentlyClicked)m_suppressedBubbleTarget.clear();
+                if(target==m_suppressedBubbleTarget||recentlyClicked)break;
+                LiquidPopup::hideTextImmediate();
+                suppressNativeCustomToolTips();
+                if(!m_bubble)m_bubble=new DockHoverBubble();
+                m_bubble->showFor(m_panel,QRect(target->mapToGlobal(QPoint()),target->size()),title,windows,decorativeMotion(),target);
+            }else if(w==m_panel||descendant(w,m_panel)){
+                if(m_suppressedBubbleTarget&&(!m_bubbleClickSuppress.isValid()||m_bubbleClickSuppress.elapsed()>=450))
+                    m_suppressedBubbleTarget.clear();
+                QWidget *under=QApplication::widgetAt(QCursor::pos());
+                if(m_bubble&&m_bubble->isVisible()&&(!under||!bubbleTarget(under,nullptr,nullptr)))
+                    m_bubble->scheduleHide();
+            }
+        }
+        break;
+    case QEvent::Leave:
+        if(m_suppressedBubbleTarget&&(w==m_suppressedBubbleTarget||object==m_panel)
+            &&(!m_bubbleClickSuppress.isValid()||m_bubbleClickSuppress.elapsed()>=450))
+            m_suppressedBubbleTarget.clear();
+        if(m_bubble){
+            QString title;int windows=0;
+            if(object==m_panel||bubbleTarget(w,&title,&windows)){
+                QWidget *under=QApplication::widgetAt(QCursor::pos());
+                if(!under||!bubbleTarget(under,nullptr,nullptr))
+                    m_bubble->scheduleHide();
+            }
+        }
+        break;
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonRelease:
+    case QEvent::MouseButtonDblClick:
+    case QEvent::ContextMenu:
+        if(w==m_panel||descendant(w,m_panel)){
+            hideBubbleNow();
+            if(QWidget *target=bubbleTarget(w,nullptr,nullptr))m_suppressedBubbleTarget=target;
+            m_bubbleClickSuppress.start();
+        }
+        break;
+    case QEvent::DragEnter:
+    case QEvent::Wheel:
+    case QEvent::WindowDeactivate:
+        if(w==m_panel||descendant(w,m_panel))hideBubbleNow();
+        break;
+    case QEvent::Hide:
+        if(object==m_panel)hideBubbleNow();
+        else{
+            QString title;int windows=0;
+            if(bubbleTarget(w,&title,&windows))hideBubbleNow();
+        }
+        break;
+    default:break;
+    }
+    return false;
+}
 void PanelDockCompat::notificationReceived(const QString &application) {
     QString label=application.trimmed().toLower();
     if(label.endsWith(".desktop"))label.chop(8);
@@ -280,11 +560,38 @@ void PanelDockCompat::refreshTrayAttention() {
     }
 }
 void PanelDockCompat::updateActiveGroup(){syncMessageFocus();for(const auto &group:m_groups)for(auto button:group.buttons)if(button)button->update();}
-PanelDockCompat::~PanelDockCompat(){if(qApp)qApp->removeEventFilter(this);}
+PanelDockCompat::~PanelDockCompat(){delete m_bubble;if(qApp)qApp->removeEventFilter(this);}
 bool PanelDockCompat::enabled() const {
     return m_panel&&m_panel->property("liquidDockEnabled").toBool()&&m_panel->width()>m_panel->height();
 }
 void PanelDockCompat::schedule(){if(!m_applying&&!m_pending.isActive())m_pending.start(0);}
+bool PanelDockCompat::decorativeMotion() const {
+    return m_panel&&!m_panel->property("liquidDockReducedMotion").toBool()&&LquiEffects::decorativeFrames();
+}
+PanelDockCompat::Indicator &PanelDockCompat::indicatorFor(QAbstractButton *button) {
+    auto it=m_indicators.find(button);
+    if(it==m_indicators.end()){
+        connect(button,&QObject::destroyed,this,[this,button]{m_indicators.remove(button);});
+        it=m_indicators.insert(button,Indicator{});
+    }
+    return it.value();
+}
+bool PanelDockCompat::advanceIndicators(qreal dt) {
+    bool moving=false;
+    const bool motion=decorativeMotion();
+    for(auto it=m_indicators.begin();it!=m_indicators.end();){
+        if(!it.key()){it=m_indicators.erase(it);continue;}
+        auto &anim=it.value();
+        const qreal width=motion?DockLayout::advance(anim.width,anim.targetWidth,dt,.075):anim.targetWidth;
+        const qreal mix=motion?DockLayout::advance(anim.mix,anim.targetMix,dt,.075):anim.targetMix;
+        const bool settled=qAbs(width-anim.targetWidth)<.05&&qAbs(mix-anim.targetMix)<.05;
+        const qreal nextW=settled?anim.targetWidth:width,nextM=settled?anim.targetMix:mix;
+        if(nextW!=anim.width||nextM!=anim.mix){anim.width=nextW;anim.mix=nextM;it.key()->update();}
+        moving|=!settled;
+        ++it;
+    }
+    return moving;
+}
 void PanelDockCompat::remember(QWidget *w) {
     if(m_saved.contains(w))return;
     auto *b=qobject_cast<QAbstractButton*>(w);
@@ -396,6 +703,10 @@ void PanelDockCompat::apply() {
         &&m_bar->horizontalScrollBarPolicy()==Qt::ScrollBarAlwaysOff&&m_bar->verticalScrollBarPolicy()==Qt::ScrollBarAlwaysOff)return;
     const bool topologyChanged=!m_managed||m_metrics.cell!=metrics.cell||m_lastHeight!=height||m_groups.size()!=groups.size();
     m_applying=true;if(topologyChanged)resetWave();m_groups=groups;m_metrics=metrics;m_lastWidth=fullWidth;m_lastHeight=height;m_managed=true;
+    QSet<QAbstractButton*> live;
+    for(const auto &g:m_groups)for(auto b:g.buttons)if(b)live.insert(b);
+    for(auto it=m_indicators.begin();it!=m_indicators.end();)
+        if(!live.contains(it.key()))it=m_indicators.erase(it);else ++it;
     syncWeChatBadgeSource();
     QSet<QString> present;
     for(const auto &g:m_groups)present.insert(g.appId);
@@ -445,12 +756,13 @@ void PanelDockCompat::apply() {
     m_applying=false;refreshTrayAttention();updatePointer(QCursor::pos());
 }
 void PanelDockCompat::restore() {
-    if(!m_managed)return;m_applying=true;resetWave();m_managed=false;syncWeChatBadgeSource();
+    hideBubbleNow();
+    if(!m_managed)return;m_applying=true;resetWave();m_indicators.clear();m_managed=false;syncWeChatBadgeSource();
     if(auto *compat=m_panel->findChild<PanelLayoutCompat*>(QString(),Qt::FindDirectChildrenOnly))compat->setDockContentLength(0);
     for(auto it=m_saved.begin();it!=m_saved.end();++it){auto *w=it.key();w->setMinimumSize(it->minimum);w->setMaximumSize(it->maximum);
         w->setProperty("doNotAnimate",it->animation);w->setProperty("useIconHighlightEffect",it->highlight);
         if(w->property("liquidDockCollapsed").toBool()){w->setProperty("liquidDockCollapsed",QVariant());w->show();}
-        if(auto *b=qobject_cast<QAbstractButton*>(w)){b->setProperty("liquidDockTrayAttention",QVariant());b->setProperty("liquidDockWindows",QVariant());b->setProperty("liquidDockIconSize",QVariant());b->setProperty("liquidDockScale",QVariant());b->setProperty("liquidDockLift",QVariant());b->setIconSize(it->icon);if(it->style)b->setStyle(it->style);b->setAttribute(Qt::WA_NoSystemBackground,it->noSystemBackground);}}
+        if(auto *b=qobject_cast<QAbstractButton*>(w)){b->setProperty("liquidDockTrayAttention",QVariant());b->setProperty("liquidDockWindows",QVariant());b->setProperty("liquidDockIconSize",QVariant());b->setProperty("liquidDockScale",QVariant());b->setProperty("liquidDockLift",QVariant());b->setProperty("liquidDockPressFlash",QVariant());b->setIconSize(it->icon);if(it->style)b->setStyle(it->style);b->setAttribute(Qt::WA_NoSystemBackground,it->noSystemBackground);}}
     for(const auto &group:m_groups)if(group.widget){
         auto refresh=reinterpret_cast<void (*)(QWidget*)>(native(group.widget,"_ZN13UKUITaskGroup21refreshButtonsVisibleEv"));
         if(refresh)refresh(group.widget);
@@ -464,7 +776,7 @@ void PanelDockCompat::restore() {
 }
 void PanelDockCompat::resetWave() {
     m_frame.stop();m_target=0;m_clicked.clear();m_pressed=false;m_hoverActive=false;
-    for(const auto &g:m_groups)for(auto b:g.buttons)if(b){b->setProperty("liquidDockScale",1.);b->setProperty("liquidDockLift",0.);b->update();}
+    for(const auto &g:m_groups)for(auto b:g.buttons)if(b){b->setProperty("liquidDockScale",1.);b->setProperty("liquidDockLift",0.);b->setProperty("liquidDockPressFlash",0.);b->update();}
     if(m_panel)m_panel->setProperty("liquidDockWaveRunning",false);
 }
 void PanelDockCompat::updatePointer(const QPoint &global,bool allowed) {
@@ -479,13 +791,14 @@ void PanelDockCompat::feedback(QWidget *button,bool pressed) {
     bool known=false;for(const auto &g:m_groups)for(auto b:g.buttons)known|=b==button;
     if(!known)return;
     m_clicked=button;m_pressed=pressed;m_feedbackClock.restart();m_clock.restart();
+    if(pressed){button->setProperty("liquidDockPressFlash",1.);button->update();}
     if(!m_frame.isActive())m_frame.start(0);
 }
 void PanelDockCompat::frame() {
     if(!m_managed||!m_bar||!m_panel->isVisible()){resetWave();return;}
     const qreal dt=qMax(.001,m_clock.restart()/1000.);
     const qreal age=m_clicked?m_feedbackClock.elapsed()/1000.:1.;
-    const qreal pulse=!m_clicked||m_pressed?0:qSin(M_PI*qBound(0.,age/.30,1.));
+    const qreal pulse=(!m_clicked||m_pressed||age>=.36)?0.:qSin(M_PI*age/.19)*qExp(-4.8*age);
     const qreal clickedX=m_clicked?m_clicked->mapTo(m_bar,m_clicked->rect().center()).x():-100000.;
     const qreal pointerX=m_bar->mapFromGlobal(m_pointer).x();
     bool moving=false;
@@ -494,14 +807,21 @@ void PanelDockCompat::frame() {
         const qreal distance=qAbs(b->mapTo(m_bar,b->rect().center()).x()-clickedX);
         const qreal weight=clicked?1.:distance<=m_metrics.cell*1.1?.20:0.;
         const qreal hover=m_hoverActive?.28*DockLayout::influence(b->mapTo(m_bar,b->rect().center()).x()-pointerX,m_metrics.cell*1.6):0.;
-        const qreal target=qMin(1.35,m_pressed?1.+hover-.10*weight:1.+hover+.18*pulse*weight);
+        qreal target=m_pressed?1.+hover-.10*weight:1.+hover+.18*pulse*weight;
+        target=m_clicked?qBound(.86,target,1.24):qMin(1.35,target);
         const qreal current=b->property("liquidDockScale").isValid()?b->property("liquidDockScale").toDouble():1.;
-        const qreal scale=DockLayout::advance(current,target,dt),lift=hover*3+(m_pressed?-.8*weight:1.4*pulse*weight);
-        moving|=scale!=target;
-        if(current!=scale||b->property("liquidDockLift").toDouble()!=lift){b->setProperty("liquidDockScale",scale);b->setProperty("liquidDockLift",lift);b->update();}
+        const qreal scale=DockLayout::advance(current,target,dt),lift=hover*4.2+(m_pressed?-.8*weight:1.4*pulse*weight);
+        const qreal prevFlash=b->property("liquidDockPressFlash").toDouble();
+        const qreal flash=clicked?(m_pressed?1.:qBound(0.,1.-age/.22,1.)):0.;
+        // Holding mouse down keeps a static press highlight without spinning the 16ms timer.
+        moving|=scale!=target||(!m_pressed&&flash>.01)||!qFuzzyCompare(1.+prevFlash,1.+flash);
+        if(current!=scale||b->property("liquidDockLift").toDouble()!=lift||!qFuzzyCompare(1.+prevFlash,1.+flash)){
+            b->setProperty("liquidDockScale",scale);b->setProperty("liquidDockLift",lift);b->setProperty("liquidDockPressFlash",flash);b->update();
+        }
     }
+    moving|=advanceIndicators(dt);
     ++m_frames;
-    const bool running=moving||(m_clicked&&!m_pressed&&age<.30);
+    const bool running=moving||(m_clicked&&!m_pressed&&age<.36);
     m_panel->setProperty("liquidDockWaveFrames",qulonglong(m_frames));m_panel->setProperty("liquidDockWaveRunning",running);
     if(running)m_frame.start(16);else if(!m_pressed){if(!m_hoverActive)resetWave();else m_clicked.clear();}
 }
@@ -509,8 +829,25 @@ bool PanelDockCompat::eventFilter(QObject *object,QEvent *event) {
     if(!m_panel)return false;
     if(object==m_panel&&event->type()==QEvent::DynamicPropertyChange){
         const auto name=static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName();
-        if(name=="liquidDockReducedMotion" && !m_reminders.isEmpty())advanceMessageReminder();
+        if(name=="liquidDockReducedMotion"){
+            if(!m_reminders.isEmpty())advanceMessageReminder();
+            if(!decorativeMotion()){
+                for(auto it=m_indicators.begin();it!=m_indicators.end();++it){
+                    it->width=it->targetWidth;it->mix=it->targetMix;
+                    if(it.key())it.key()->update();
+                }
+            }
+        }
         if(name=="liquidDockEnabled"||name=="liquidDockClickFeedback"||name=="liquidDockHoverMagnification"){resetWave();schedule();}
+        if(name=="liquidDockHoverBubble"&&!m_panel->property("liquidDockHoverBubble").toBool())hideBubbleNow();
+    }
+    if(auto *win=qobject_cast<QWindow*>(object)){
+        if(event->type()==QEvent::Show||event->type()==QEvent::Expose){
+            const QByteArray cls=win->metaObject()->className();
+            if(win->isVisible()&&(win->inherits("ThumbnailView")||cls.contains("Thumbnail")||cls.contains("Preview")))
+                hideBubbleNow();
+        }
+        return false;
     }
     auto *w=qobject_cast<QWidget*>(object);if(!w)return false;
     if(event->type()==QEvent::Polish)watchTrayButton(w);
@@ -533,6 +870,32 @@ bool PanelDockCompat::eventFilter(QObject *object,QEvent *event) {
             // A QStyleSheetStyle wrapping the host style can paint a second plate
             // in CC_ToolButton. Share the icon renderer directly on managed cells.
             paintDockIcon(button,&option,&painter);
+            const qreal pressFlash=button->property("liquidDockPressFlash").toDouble();
+            if(pressFlash>.01){
+                const int base=button->property("liquidDockIconSize").toInt();
+                const qreal scale=qBound(.80,button->property("liquidDockScale").toDouble(),1.35);
+                const bool magnify=m_panel->property("liquidDockHoverMagnification").toBool();
+                const int inset=magnify?1:qMax(1,qRound(base*.12));
+                const qreal size=qMax(1.,qMin(qreal(qMin(button->width()-inset,button->height()-(magnify?4:6))),base*scale));
+                QPointF center=QRectF(button->rect()).center();
+                center.ry()-=button->property("liquidDockLift").toDouble();
+                if(button->isDown())center+=QPointF(button->style()->pixelMetric(QStyle::PM_ButtonShiftHorizontal),button->style()->pixelMetric(QStyle::PM_ButtonShiftVertical));
+                const QRectF icon(center.x()-size/2,center.y()-size/2,size,size);
+                const qreal radius=qBound(4.,size*.22,10.);
+                QPainterPath clip;clip.addRoundedRect(icon,radius,radius);
+                painter.save();painter.setRenderHint(QPainter::Antialiasing);painter.setClipPath(clip);painter.setPen(Qt::NoPen);
+                QRadialGradient radial(icon.center()-QPointF(0,size*.28),size*.75);
+                radial.setColorAt(0,QColor(255,255,255,int(58*pressFlash)));
+                radial.setColorAt(.4,QColor(200,230,255,int(20*pressFlash)));
+                radial.setColorAt(1,QColor(255,255,255,0));
+                painter.setBrush(radial);painter.drawPath(clip);
+                QLinearGradient sheen(icon.topLeft(),QPointF(icon.left(),icon.bottom()));
+                sheen.setColorAt(0,QColor(255,255,255,int(34*pressFlash)));
+                sheen.setColorAt(.42,QColor(255,255,255,int(8*pressFlash)));
+                sheen.setColorAt(1,QColor(255,255,255,0));
+                painter.setBrush(sheen);painter.drawPath(clip);
+                painter.restore();
+            }
             const int windows=button->property("liquidDockWindows").toInt();
             bool groupActive=false;
             if(windows>0){
@@ -546,12 +909,37 @@ bool PanelDockCompat::eventFilter(QObject *object,QEvent *event) {
                 if(windowId)for(auto *member:button->parentWidget()->findChildren<QAbstractButton*>())
                     if(member->inherits("UKUITaskButton"))ids.append(windowId(member).toULongLong());
                 groupActive=DockIndicator::state(ids,active).active;
-                button->setProperty("liquidDockGroupActive",groupActive);
-                painter.setRenderHint(QPainter::Antialiasing);painter.setPen(Qt::NoPen);painter.setBrush(QColor(groupActive?"#3184d4":"#adb6bf"));
-                const qreal width=windows>1?12:4;const QRectF mark((button->width()-width)/2.,button->height()-5,width,windows>1?3:4);
-                if(windows>1)painter.drawRoundedRect(mark,1.5,1.5);else painter.drawEllipse(mark);
             }
-            else button->setProperty("liquidDockGroupActive",false);
+            button->setProperty("liquidDockGroupActive",groupActive);
+            auto &anim=indicatorFor(button);
+            const qreal targetWidth=indicatorTargetWidth(windows,groupActive),targetMix=groupActive?1.:0.;
+            if(!decorativeMotion()){anim.width=targetWidth;anim.mix=targetMix;anim.targetWidth=targetWidth;anim.targetMix=targetMix;}
+            else{
+                const bool pending=qAbs(anim.width-targetWidth)>=.05||qAbs(anim.mix-targetMix)>=.05
+                    ||qAbs(anim.targetWidth-targetWidth)>=.05||qAbs(anim.targetMix-targetMix)>=.05;
+                anim.targetWidth=targetWidth;anim.targetMix=targetMix;
+                if(pending&&!m_frame.isActive()){m_clock.restart();m_frame.start(0);}
+            }
+            if(anim.width>.05){
+                painter.setRenderHint(QPainter::Antialiasing);painter.setPen(Qt::NoPen);
+                // An idle app needs to read as a dot even on pale, transparent
+                // wallpaper. Keep the active capsule distinct by length and hue.
+                const bool light=LquiEffects::lightGlass();
+                const QColor running=light?QColor(26,44,62):QColor(239,246,255);
+                const QColor active=light?QColor(6,82,180):QColor(91,186,255);
+                const qreal height=qMin(4.,anim.width);
+                const QRectF mark((button->width()-anim.width)/2.,button->height()-3.5-height/2.,anim.width,height);
+                if(anim.mix>.01){
+                    QColor glow=active;glow.setAlpha(qRound(48*anim.mix));
+                    painter.setBrush(glow);
+                    painter.drawRoundedRect(mark.adjusted(-2.,-1.,2.,1.),3.,3.);
+                }
+                const qreal rim=qMin(.6,height*.15);
+                painter.setBrush(light?QColor(255,255,255,135):QColor(6,16,28,145));
+                painter.drawRoundedRect(mark.adjusted(-rim,-rim,rim,rim),height/2.+rim,height/2.+rim);
+                painter.setBrush(mixRgb(running,active,anim.mix));
+                painter.drawRoundedRect(mark,height/2.,height/2.);
+            }
             return true;
         }
     }
@@ -571,13 +959,23 @@ bool PanelDockCompat::eventFilter(QObject *object,QEvent *event) {
         else if(event->type()==QEvent::Enter||event->type()==QEvent::Leave)updatePointer(QCursor::pos());
         else if(event->type()==QEvent::MouseButtonPress&&static_cast<QMouseEvent*>(event)->button()==Qt::LeftButton)feedback(w,true);
         else if(event->type()==QEvent::MouseButtonRelease&&static_cast<QMouseEvent*>(event)->button()==Qt::LeftButton){feedback(w,false);schedule();}
+        else if((event->type()==QEvent::UngrabMouse||event->type()==QEvent::WindowDeactivate)&&m_pressed){feedback(m_clicked?m_clicked.data():w,false);}
         else if(event->type()==QEvent::DragEnter){resetWave();}
         else if(event->type()==QEvent::Drop)schedule();
     }
-    if(w==m_panel&&event->type()==QEvent::Hide)resetWave();
+    if(w==m_panel&&event->type()==QEvent::Hide){resetWave();hideBubbleNow();}
     if(!m_applying&&(w==m_panel||w==m_container||inBar||w->inherits("UKUITaskBar")))
         switch(event->type()){
         case QEvent::Show:case QEvent::Hide:case QEvent::Resize:case QEvent::LayoutRequest:case QEvent::ChildPolished:case QEvent::StyleChange:schedule();break;
         default:break;}
+    const bool bubbleOn=m_managed&&m_panel->property("liquidDockHoverBubble").toBool()&&m_panel->width()>m_panel->height();
+    if(bubbleOn){
+        if(event->type()==QEvent::ToolTip&&(inBar||bubbleTarget(w,nullptr,nullptr)!=nullptr)){
+            LiquidPopup::hideTextImmediate();
+            event->accept();
+            return true;
+        }
+        if(handleBubbleEvent(object,event))return true;
+    }
     return false;
 }

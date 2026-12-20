@@ -1,5 +1,7 @@
 #include "CandidateWindow.h"
 #include "PopupStyle.h"
+#include "LiquidMaterial.h"
+#include "GlassCorners.h"
 #include "PinyinTones.h"
 #include <QApplication>
 #include <QScreen>
@@ -347,9 +349,15 @@ void CandidateWindow::prepareMaterial(bool opening) {
     const int shadow=px(m_config.shadowSize);
     const QRect body=geometry().adjusted(shadow,shadow,-shadow,-shadow);
     const auto level = LquiEffects::level();
-    if (level != m_materialLevel) {
+    const auto tone = LquiEffects::tone();
+    const bool globalLight = LquiEffects::lightGlass();
+    const bool toneKnown = LquiEffects::globalToneKnown();
+    if (level != m_materialLevel || tone != m_materialTone || globalLight != m_materialLight || toneKnown != m_materialToneKnown) {
         m_material = {};
         m_materialLevel = level;
+        m_materialTone = tone;
+        m_materialLight = globalLight;
+        m_materialToneKnown = toneKnown;
     }
     if (!LquiEffects::liveCapture()) {
         m_backdrop = {};
@@ -378,7 +386,7 @@ void CandidateWindow::prepareMaterial(bool opening) {
         card.fill(Qt::transparent);
         QPainter painter(&card);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.fillPath(PopupStyle::shape(local, radius), QColor(23,33,44));
+        painter.fillPath(PopupStyle::shape(local, radius), globalLight ? QColor(242, 247, 252) : QColor(23, 33, 44));
     } else {
         card = renderGlass(body);
     }
@@ -389,7 +397,7 @@ void CandidateWindow::prepareMaterial(bool opening) {
         if (level != LquiEffects::Level::Off && m_config.tintColor.alpha() > 0)
             painter.fillRect(local, m_config.tintColor);
         const bool light = luminance(sample(card,card.rect())) > .35;
-        const QColor border = m_config.autoContrast && light ? QColor(66,87,110,80) : m_config.borderColor;
+        const QColor border = (m_config.autoContrast || LquiEffects::globalToneKnown()) && light ? QColor(66,87,110,80) : m_config.borderColor;
         const qreal width = qMax(1., m_scale*.65);
         painter.setPen(QPen(border,width));
         painter.setBrush(Qt::NoBrush);
@@ -417,23 +425,56 @@ void CandidateWindow::prepareMaterial(bool opening) {
 QImage CandidateWindow::renderGlass(const QRect &body) {
     // Never sample while the panel is visible: it would capture its own text.
     // A move/growth beyond this composition's cache uses a neutral continuation.
+    const bool globalLight = LquiEffects::lightGlass();
     QImage source(body.size(),QImage::Format_RGB32);
     QColor fill(55,62,73);
-    if (!m_backdrop.isNull()) fill=m_backdrop.pixelColor(m_backdrop.width()/2,m_backdrop.height()/2);
+    if (!LquiEffects::liveCapture() && m_backdrop.isNull())
+        fill = globalLight ? QColor(242, 247, 252) : QColor(55, 62, 73);
+    else if (!m_backdrop.isNull()) fill=m_backdrop.pixelColor(m_backdrop.width()/2,m_backdrop.height()/2);
     source.fill(fill);
     {
         QPainter p(&source);
         if (!m_backdrop.isNull()) p.drawImage(m_backdropRect.topLeft()-body.topLeft(),m_backdrop);
     }
-    const QColor center=sample(source,source.rect().adjusted(source.width()/10,source.height()/5,-source.width()/10,-source.height()/5));
-    const qreal brightness=.299*center.redF()+.587*center.greenF()+.114*center.blueF();
-    qreal light=m_config.autoContrast?qBound(0.,(brightness-.65)/.25,1.):0.;
-    light=light*light*(3-2*light);
+    const qreal brightness = LiquidMaterial::sampleImageLuminance(source);
+    const auto tone = LquiEffects::tone();
+    qreal light = 0.;
+    bool useDarkSmoke = false;
+    if (tone == LquiEffects::Tone::Light) {
+        light = 1.0;
+        m_lastPopupLight = 1;
+    } else if (tone == LquiEffects::Tone::Dark) {
+        light = 0.0;
+        useDarkSmoke = true;
+        m_lastPopupLight = 0;
+    } else if (LquiEffects::globalToneKnown()) {
+        if (!m_backdrop.isNull()) {
+            const bool isLight = LquiEffects::resolvePopupLight(brightness, m_lastPopupLight);
+            m_lastPopupLight = isLight ? 1 : 0;
+            light = isLight ? 1.0 : 0.0;
+            useDarkSmoke = !isLight;
+        } else {
+            light = globalLight ? 1.0 : 0.0;
+        }
+    } else if (m_config.autoContrast) {
+        light = qBound(0., (brightness - .65) / .25, 1.);
+        light = light * light * (3 - 2 * light);
+    }
+    m_optics.setAdaptiveSmoke(useDarkSmoke);
     m_optics.setLightSurface(light);
     m_optics.setWallpaper(source);
-    const QImage card=m_optics.renderPanel(QRect(QPoint(),body.size()),px(m_config.cornerRadius));
-    if (m_renders==0) qInfo()<<"[liquid-candidate] material backend:"<<(m_optics.usedGpu()?"GPU Snell refraction":"CPU blur fallback");
-    return card;
+    QImage panel = m_optics.renderPanel(QRect(QPoint(), body.size()), px(m_config.cornerRadius));
+    if (m_renders == 0) qInfo() << "[liquid-candidate] material backend:" << (m_optics.usedGpu() ? "GPU Snell refraction" : "CPU blur fallback");
+    if (light >= 0.5 || useDarkSmoke) {
+        const auto shape = PopupStyle::shape(QRectF(QPointF(), body.size()), px(m_config.cornerRadius));
+        if (light >= 0.5) {
+            panel = LiquidMaterial::localReadabilityVeil(panel, shape, true, 0.54, 8);
+        } else {
+            panel = LiquidMaterial::bodyTone(panel, 0.34 * (1.0 - m_optics.adaptiveSmokeAmount()), shape);
+            panel = LiquidMaterial::localReadabilityVeil(panel, shape, false, 0.0, 8);
+        }
+    }
+    return panel;
 }
 
 QColor CandidateWindow::backdropColor(const QRect &area,QColor overlay) const {
@@ -442,7 +483,7 @@ QColor CandidateWindow::backdropColor(const QRect &area,QColor overlay) const {
     return composite(overlay,sample(m_material,area.intersected(body)));
 }
 QColor CandidateWindow::readableColor(QColor preferred,const QRect &area,QColor overlay) const {
-    if(!m_config.autoContrast && m_materialLevel != LquiEffects::Level::Off)return preferred;
+    if(!m_config.autoContrast && m_materialLevel != LquiEffects::Level::Off && !LquiEffects::globalToneKnown())return preferred;
     const QColor bg=backdropColor(area,overlay);
     if(contrast(preferred,bg)>=7.0)return preferred;
     if(preferred==m_config.accentColor && contrast(QColor(16,70,122),bg)>=7.0)return QColor(16,70,122);
@@ -450,7 +491,7 @@ QColor CandidateWindow::readableColor(QColor preferred,const QRect &area,QColor 
     return contrast(dark,bg)>contrast(light,bg)?dark:light;
 }
 QColor CandidateWindow::selectionFill(const QRect &area) const {
-    if(!m_config.autoContrast || luminance(backdropColor(area))<.35)return m_config.selectionColor;
+    if((!m_config.autoContrast && !LquiEffects::globalToneKnown()) || luminance(backdropColor(area))<.35)return m_config.selectionColor;
     // Keep the user's hue; mix with pale blue to separate selection from a
     // light body. Use a bounded alpha so custom near-transparent fills remain visible.
     const QColor c=m_config.selectionColor;
@@ -529,7 +570,7 @@ void CandidateWindow::paintEvent(QPaintEvent *) {
     for (int i=0;i<2;++i) {
         const QRect r=i?m_next:m_previous;
         if (r.isEmpty()) continue;
-        QColor c=m_navInks.value(i); c.setAlpha((i?m_drawState.next:m_drawState.previous)?210:65);
+        QColor c=m_navInks.value(i); c.setAlpha((i?m_drawState.next:m_drawState.previous)?210:95);
         p.setPen(QPen(c,qMax(1.5,m_scale*1.3),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
         const QPoint center=r.center(); const int d=px(3);
         QPolygonF line; line<<QPointF(center.x()+(i?-d:d),center.y()-d)

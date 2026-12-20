@@ -129,13 +129,25 @@ LiquidDesklet::LiquidDesklet(DesktopCanvas *canvas, const QString &key, const QS
 LiquidDesklet::~LiquidDesklet() { savePlacement(); }
 bool LiquidDesklet::autoStartEnabled(const QString &key) {return QSettings().value("desklets/"+key+"/autoStart",false).toBool();}
 void LiquidDesklet::setAutoStart(const QString &key,bool on) {QSettings s;s.setValue("desklets/"+key+"/autoStart",on);s.sync();}
+void LiquidDesklet::applyButtonStyle(QPushButton *b) const {
+    if(!b)return;
+    if(m_lightGlass){
+        b->setStyleSheet("QPushButton {color:#142230;background:rgba(255,255,255,132);border:1px solid rgba(20,38,58,34);border-radius:9px;padding:3px;}"
+                         "QPushButton:hover {background:rgba(255,255,255,190);border-color:rgba(15,118,110,95);}"
+                         "QPushButton:pressed,QPushButton:checked {background:rgba(15,118,110,48);border-color:rgba(15,118,110,120);}"
+                         "QPushButton:disabled {color:rgba(20,34,48,88);background:rgba(255,255,255,64);}");
+    }else{
+        b->setStyleSheet("QPushButton {color:#eaf3ff;background:rgba(222,239,255,19);border:1px solid rgba(235,245,255,28);border-radius:9px;padding:3px;}"
+                         "QPushButton:hover {background:rgba(190,238,241,48);border-color:rgba(224,255,253,95);}"
+                         "QPushButton:pressed,QPushButton:checked {background:rgba(123,213,208,74);}"
+                         "QPushButton:disabled {color:rgba(219,231,247,85);background:rgba(225,242,255,9);}");
+    }
+}
 QPushButton *LiquidDesklet::button(const QString &label,const QString &name,bool native) {
     auto *b=new QPushButton(label,this);QFont buttonFont=font();buttonFont.setPixelSize(12);b->setFont(buttonFont);b->setObjectName(name);b->setCursor(Qt::PointingHandCursor);
+    b->setProperty("liquidDeskletButton",true);
     if(native)b->setProperty("liquidButtonNative",true);
-    b->setStyleSheet("QPushButton {color:#eaf3ff;background:rgba(222,239,255,19);border:1px solid rgba(235,245,255,28);border-radius:9px;padding:3px;}"
-                     "QPushButton:hover {background:rgba(190,238,241,48);border-color:rgba(224,255,253,95);}"
-                     "QPushButton:pressed,QPushButton:checked {background:rgba(123,213,208,74);}"
-                     "QPushButton:disabled {color:rgba(219,231,247,85);background:rgba(225,242,255,9);}");
+    applyButtonStyle(b);
     if(!native)LiquidButtons::install(b);
     return b;
 }
@@ -239,31 +251,59 @@ void LiquidDesklet::bakeMaterial(const LiquidMaterial::Prepared &material) {
     const qreal radius=CohesiveGlass::CardRadius;
     const qreal inset=CohesiveGlass::DesktopInset;
     const auto outline=GlassFinish::squirclePath(QRectF(rect()).adjusted(inset,inset,-inset,-inset),radius);
+    const bool previousLight=m_lightGlass;
+    m_lightGlass=LquiEffects::lightGlass();
     if(material.source.isNull()){
         const qreal dpr=devicePixelRatioF();
         m_material=QImage(size()*dpr,QImage::Format_ARGB32_Premultiplied);
         m_material.setDevicePixelRatio(dpr);m_material.fill(Qt::transparent);
         QPainter flat(&m_material);flat.setRenderHint(QPainter::Antialiasing);
-        flat.fillPath(outline,QColor("#253342"));
+        flat.fillPath(outline,m_lightGlass?QColor("#e8eff6"):QColor("#253342"));
     }else{
         CohesiveGlass::configure(*m_optics);
         m_optics->setPreparedWallpaper(material);
         const auto colors=Palette::extract(material.source);
-        m_optics->setAmbientTint(colors.primary,0.07);
-        m_material=GlassFinish::withEdge(GlassFinish::withScrim(m_optics->renderPanel(QRect(QPoint(),size()),radius,outline),GlassFinish::scrim()),outline,false,radius);
+        m_optics->setAmbientTint(colors.primary,m_lightGlass?0.05:0.07);
+        if(m_lightGlass){
+            m_optics->setLightSurface(1.0);
+            QImage panel=m_optics->renderPanel(QRect(QPoint(),size()),radius,outline);
+            panel=LiquidMaterial::localReadabilityVeil(panel,outline,true,0.34,8);
+            m_material=GlassFinish::withEdge(panel,outline,false,radius,true);
+        }else{
+            m_material=GlassFinish::withEdge(GlassFinish::withScrim(m_optics->renderPanel(QRect(QPoint(),size()),radius,outline),GlassFinish::scrim()),outline,false,radius,false);
+        }
     }
     m_materialGlobal=QRect(mapToGlobal(QPoint()),size());
     if(!m_material.isNull())VideoWallpaperRegion::publish(this,VideoWallpaperRegion::coverage(m_material,devicePixelRatioF()));
     QVector<QColor> cells=materialCells();
-    // Desklets share the fences' dark glass with light text. Bright glass
-    // (a scrimmed white wallpaper) is deepened once, never milked over.
-    if(const qreal lift=Palette::toneLift(cells,Palette::PrimaryTextContrast+.05,Qt::white);lift>0){
-        m_material=LiquidMaterial::bodyTone(m_material,qMin<qreal>(1,lift+.004),outline);
-        cells=materialCells();
-        qInfo().noquote()<<QStringLiteral("[glass] %1 tone deepen %2 for 7:1 light text").arg(m_key).arg(lift,0,'f',3);
+    if(m_lightGlass){
+        // Bright wallpapers get crystal-clear light glass with dark AAA ink,
+        // applying only the minimum luminous frost needed to guarantee 7:1.
+        const QColor darkInk("#142230");
+        if(const qreal lift=Palette::toneLift(cells,Palette::PrimaryTextContrast+.05,darkInk);lift>0){
+            m_material=LiquidMaterial::bodyTone(m_material,qMin<qreal>(1,lift+.004),outline,8,QColor(248,251,255));
+            cells=materialCells();
+            qInfo().noquote()<<QStringLiteral("[glass] %1 light veil %2 for 7:1 dark text").arg(m_key).arg(lift,0,'f',3);
+        }
+        m_ink=Palette::ensureContrast(darkInk,cells,Palette::PrimaryTextContrast);
+        m_muted=Palette::ensureContrast(QColor("#384d61"),cells,Palette::SecondaryTextContrast);
+    }else{
+        // Dark/mid backdrops keep clear dark glass with light AAA ink.
+        if(const qreal lift=Palette::toneLift(cells,Palette::PrimaryTextContrast+.05,Qt::white);lift>0){
+            m_material=LiquidMaterial::bodyTone(m_material,qMin<qreal>(1,lift+.004),outline);
+            cells=materialCells();
+            qInfo().noquote()<<QStringLiteral("[glass] %1 tone deepen %2 for 7:1 light text").arg(m_key).arg(lift,0,'f',3);
+        }
+        m_ink=Palette::ensureContrast(QColor("#f4f7ff"),cells,Palette::PrimaryTextContrast);
+        m_muted=Palette::ensureContrast(QColor("#b8c6d9"),cells,Palette::SecondaryTextContrast);
     }
-    m_ink=Palette::ensureContrast(QColor("#f4f7ff"),cells,Palette::PrimaryTextContrast);
-    m_muted=Palette::ensureContrast(QColor("#b8c6d9"),cells,Palette::SecondaryTextContrast);
+    setProperty("liquidLightGlass",m_lightGlass);
+    if(m_lightGlass!=previousLight){
+        for(auto *b:findChildren<QPushButton*>())
+            if(b->property("liquidDeskletButton").toBool() && !b->property("liquidDeskletCustomStyle").toBool())
+                applyButtonStyle(b);
+        onMaterialPolarityChanged();
+    }
     if(!material.source.isNull())m_material=GlassFinish::withElevation(m_material,outline);
     ++m_materialBuilds;setProperty("liquidMaterialBuilds",m_materialBuilds);setProperty("liquidOpticalGpu",!material.source.isNull()&&m_optics->usedGpu());
     qInfo().noquote()<<QStringLiteral("[glass] %1 %2x%3 rebuilt in %4 ms (including contrast)").arg(m_key).arg(width()).arg(height()).arg(timer.elapsed());

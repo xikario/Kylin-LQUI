@@ -20,6 +20,8 @@ constexpr qreal DesktopInset=4.;
 // shape and one material recipe; see shared/liquid-popup/src/PopupStyle.h.
 constexpr qreal PopupRadius=24.;
 constexpr qreal PopupBodyTone=.34;
+// Backdrop mean Rec.601 luminance threshold for automatic clear-light glass.
+constexpr qreal BrightBackdropLuminance=.62;
 inline void configure(LiquidOpticsRenderer &renderer){
     // Full panels use the original Snell offset, chromatic rim and caustics.
     // The low-height Dock explicitly selects its own finish at its call site;
@@ -28,6 +30,7 @@ inline void configure(LiquidOpticsRenderer &renderer){
     renderer.setGrain(true);
     renderer.setPreciseCorners(false);
     renderer.setAdaptiveSmoke(false);
+    renderer.setLightSurface(0.);
     renderer.setAmbientTint({});
     renderer.setFinish(LiquidOpticsRenderer::Finish::Original);
     renderer.setOptics(3.5,.58,.55,1.1);
@@ -40,11 +43,42 @@ inline QImage renderPopup(LiquidOpticsRenderer &renderer,const QRect &rect,qreal
     renderer.setCornerExponent(3.0);
     renderer.setGrain(true);
     renderer.setPreciseCorners(false);
+    renderer.setLightSurface(0.);
     renderer.setAmbientTint(renderer.sampledBackdropTint(rect), .06);
     renderer.setAdaptiveSmoke(adaptiveSmoke);
     QImage image=renderer.renderPanel(rect,radius);
     if(image.isNull())return image;
     const auto shape = GlassCorners::path(QRectF(QPointF(), QSizeF(rect.size())), radius);
     return LiquidMaterial::bodyTone(image,PopupBodyTone*(1-renderer.adaptiveSmokeAmount()),shape);
+}
+// Dual-state adaptive clear glass: keeps crystal-clear light glass (with crisp
+// dark text on caller) over bright backdrops, and dark clear glass otherwise.
+// forcedLight: -1 = auto from rect luminance, 0 = force dark, 1 = force light.
+// Existing renderPopup() retains dark-smoke semantics for legacy callers/tests.
+inline QImage renderDualPopup(LiquidOpticsRenderer &renderer,const QRect &rect,qreal radius=PopupRadius, bool *outLight=nullptr, int forcedLight=-1){
+    const qreal luma = renderer.sampledBackdropLuminance(rect);
+    const bool light = forcedLight >= 0 ? (forcedLight != 0) : (luma >= BrightBackdropLuminance);
+    if (outLight) *outLight = light;
+    if (!light) {
+        QImage dark = renderPopup(renderer, rect, radius, true);
+        if (dark.isNull()) return dark;
+        const auto shape = GlassCorners::path(QRectF(QPointF(), QSizeF(rect.size())), radius);
+        // Protect dark cards if a bright window corner slices through part of the card.
+        return LiquidMaterial::localReadabilityVeil(dark, shape, false, 0.0, 8);
+    }
+    renderer.setCornerExponent(3.0);
+    renderer.setGrain(true);
+    renderer.setPreciseCorners(false);
+    renderer.setAdaptiveSmoke(false);
+    renderer.setLightSurface(1.0);
+    renderer.setAmbientTint(renderer.sampledBackdropTint(rect), .05);
+    QImage image = renderer.renderPanel(rect, radius);
+    if (image.isNull()) return image;
+    const auto shape = GlassCorners::path(QRectF(QPointF(), QSizeF(rect.size())), radius);
+    // Keep the outer 8px Snell optical rim crystal-clear while applying a
+    // clean luminous milk-frost body veil (0.52-0.60) so high-contrast dark
+    // text on white windows behind the popup never bleeds through buttons.
+    const qreal baseVeil = qBound(0.52, 0.62 - (luma - 0.52) * 0.20, 0.60);
+    return LiquidMaterial::localReadabilityVeil(image, shape, true, baseVeil, 8);
 }
 }

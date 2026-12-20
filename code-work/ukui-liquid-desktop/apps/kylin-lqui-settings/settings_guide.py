@@ -25,7 +25,7 @@ PAGES = {
 # Pairs use stable form names when available. Older, unnamed fields use the
 # displayed caption. Tab titles (not ordinal positions) survive reordering.
 GROUPS = {
-    'overview': [('全局特效', 'effects', '液态特效 性能 档位 卡顿 均衡 轻量 省电 GPU 投屏 鼠标追光'),
+    'overview': [('全局特效', 'effects', '液态特效 性能 档位 卡顿 均衡 轻量 省电 GPU 投屏 鼠标追光 玻璃明暗 浅色 深色 跟随壁纸'),
                  ('模块诊断', 'diagnostics', '进程 内存 PID PSS 登录启动 开机启动 自启动 运行状态')],
     'panel:layout': [
         ('任务栏居中','liquidPanelCentered','底部居中 全宽'), ('任务栏长度','liquidPanelCenteredLength','基础长度 宽度'),
@@ -35,6 +35,7 @@ GROUPS = {
         ('通知历史','liquidNotificationHistory','保留通知'), ('统一图标','liquidUniformAppIcons','应用图标'),
         ('图标主题','liquidIconTheme','全桌面图标'), ('自适应排列','liquidDockAdaptive','图标间距'),
         ('点击反馈','liquidDockClickFeedback','点击图标轻反馈'), ('悬停放大','liquidDockHoverMagnification','图标变大 悬停时放大图标 鼠标放大'),
+        ('悬停气泡','liquidDockHoverBubble','浮动气泡 应用名 气泡 悬停提示 Mac'),
         ('托盘列数','liquidTrayMaxColumns','隐藏图标'), ('减弱动画','liquidPanelReducedMotion','Dock 动画'),
         ('恢复任务栏默认值','liquidPanelResetDefaults','重置任务栏 恢复布局')],
     'panel:material': [('材质预设','liquidMaterialPreset_liquid','清透液态 磨砂玻璃 柔和玻璃'),
@@ -53,7 +54,7 @@ GROUPS = {
     'fences:widgets': [('组件登录启动','','开机启动 自启动 随 Fences 启动 当前显示')],
     'fences:clock': [('时钟样式','clockFaceStyle','表盘'),('天气','clockWeather','天气预报'),('城市','clockCity','天气城市'),('天气详情','clockWeatherDetails','湿度'),('预报站号','clockForecastStation','气象站')],
     'fences:topbar': [('启用顶部资源条','resourceBarEnabled','顶栏'),('文字颜色','barTextColor','顶栏颜色'),('显示屏幕','resourceBarScreen','显示器')],
-    'fences:monitor': [('监视器样式','monitorSkin','皮肤'),('透明度','monitorOpacity','不透明度'),('采样间隔','monitorSampleInterval','刷新频率')],
+    'fences:monitor': [('透明度','monitorOpacity','不透明度'),('采样间隔','monitorSampleInterval','刷新频率')],
     'fences:music': [('播放器','musicClients','歌词 音乐'),('播放器服务','musicClientService','MPRIS')],
     'fences:activity': [('活动记录','activityRecordingEnabled','使用时间'),('资源采样','activityMetricsEnabled','性能'),('日志保留','activityLogRetention','历史')],
     'fences:calendar': [('折叠待办列表','折叠待办列表','农历 日程')],

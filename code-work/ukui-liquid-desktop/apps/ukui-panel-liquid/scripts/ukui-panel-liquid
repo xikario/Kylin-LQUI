@@ -225,6 +225,8 @@ def main():
 
     usable, reason, guard_usable = check_usable()
     if '--check-compatibility' in args:
+        if not usable:
+            print(reason, file=sys.stderr)
         return 0 if usable else 1
 
     explicit_original = '--original' in args
@@ -270,7 +272,7 @@ def main():
         cmd = ([str(PANEL), '-style', 'ukuiliquidpanel'] if mode == 'liquid' else [str(PANEL)]) + args
 
         started = time.monotonic()
-        child = subprocess.Popen(cmd, env=env, start_new_session=True)
+        child = subprocess.Popen(cmd, env=env, cwd=str(Path.home()), start_new_session=True)
         running[0] = child
         record_event(f'{mode}-start', child_pid=child.pid, dbus_guard=bool(use_guard))
 

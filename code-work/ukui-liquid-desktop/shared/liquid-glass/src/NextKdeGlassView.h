@@ -20,6 +20,8 @@ public:
     void setBackdropFast(const QImage &image);
     void setBackdropAsync(const QImage &image, bool fast, std::function<void()> ready);
     void setRadius(float radius) { m_radius = radius; }
+    void setLightSurface(bool light) { m_lightSurface = light; }
+    bool lightSurface() const { return m_lightSurface; }
     const QImage &image() const { return m_image; }
     bool usedGpu() const { return m_usedGpu; }
     qreal luminanceAt(const QRectF &logicalRect) const;
@@ -36,6 +38,7 @@ private:
     qint64 m_lastRenderMs = 0;
     QImage m_image;
     float m_radius = 16.0f;
+    bool m_lightSurface = false;
     bool m_usedGpu = false;
     QCache<QString,QImage> m_controls{8192}; // bounded to 8 MiB, reset per backdrop
     int m_controlRenderCount = 0;

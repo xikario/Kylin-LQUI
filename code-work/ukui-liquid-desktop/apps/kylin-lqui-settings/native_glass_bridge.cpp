@@ -21,9 +21,43 @@ struct MaterialContext {
     uint64_t id = 0;
     LiquidMaterial::Prepared material;
     QRect region;
+    qreal regionLuminance = 0.0;
     bool usedGpu = false;
     bool adaptiveSmoke = false;
+    bool dualTone = false;
+    bool lightSurface = false;
 };
+
+static qreal sampleImageLuminance(const QImage &src) {
+    if (src.isNull()) return 0.0;
+    const QImage img = src.format() == QImage::Format_ARGB32 || src.format() == QImage::Format_ARGB32_Premultiplied
+        ? src : src.convertToFormat(QImage::Format_ARGB32);
+    const int w = img.width(), h = img.height();
+    if (w < 1 || h < 1) return 0.0;
+    constexpr int grid = 16;
+    qreal sum = 0.0;
+    int count = 0;
+    for (int gy = 0; gy < grid; ++gy) {
+        const int py = qBound(0, (gy * h) / grid + h / (grid * 2), h - 1);
+        const auto *row = reinterpret_cast<const QRgb *>(img.constScanLine(py));
+        for (int gx = 0; gx < grid; ++gx) {
+            const int px = qBound(0, (gx * w) / grid + w / (grid * 2), w - 1);
+            const QRgb pxVal = row[px];
+            const int a = qAlpha(pxVal);
+            if (a <= 0) continue;
+            qreal r = qRed(pxVal), g = qGreen(pxVal), b = qBlue(pxVal);
+            if (img.format() == QImage::Format_ARGB32_Premultiplied && a < 255) {
+                const qreal inv = 255.0 / a;
+                r = qMin(255.0, r * inv);
+                g = qMin(255.0, g * inv);
+                b = qMin(255.0, b * inv);
+            }
+            sum += (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+            ++count;
+        }
+    }
+    return count > 0 ? sum / count : 0.0;
+}
 struct MaterialSession;
 static std::mutex g_sessionMutex;
 static MaterialSession *g_session = nullptr;
@@ -67,6 +101,7 @@ void *lqui_glass_create_region(const unsigned char *pixels, int width, int heigh
             backdrop = wallpaper.sample(context->region, QRect(sx, sy, sw, sh), dpr);
         }
         if (backdrop.isNull()) return nullptr;
+        context->regionLuminance = sampleImageLuminance(backdrop);
         context->material = LiquidMaterial::prepare(backdrop);
 #if defined(__GLIBC__)
         malloc_trim(0); // return the decoder's temporary buffers, including worker arenas
@@ -79,6 +114,32 @@ void *lqui_glass_create(const unsigned char *pixels, int width, int height, int 
 }
 void lqui_glass_set_adaptive_smoke(void *handle, int enabled) {
     if (handle) static_cast<MaterialContext *>(handle)->adaptiveSmoke = enabled != 0;
+}
+void lqui_glass_set_dual_tone_hint(void *handle, int enabled, int previousLight) {
+    if (!handle) return;
+    auto *context = static_cast<MaterialContext *>(handle);
+    context->dualTone = enabled != 0;
+    if (!context->dualTone) {
+        context->lightSurface = false;
+        return;
+    }
+    // Hysteresis around 0.58 prevents flicker on borderline backdrops.
+    const qreal threshold = previousLight > 0 ? 0.54
+        : (previousLight == 0 ? 0.62 : 0.58);
+    context->lightSurface = context->regionLuminance >= threshold;
+}
+void lqui_glass_set_forced_light(void *handle, int forcedLight) {
+    if (!handle) return;
+    auto *context = static_cast<MaterialContext *>(handle);
+    context->dualTone = true;
+    context->lightSurface = forcedLight != 0;
+}
+void lqui_glass_set_dual_tone(void *handle, int enabled) {
+    lqui_glass_set_dual_tone_hint(handle, enabled, -1);
+}
+int lqui_glass_is_light_surface(void *handle) {
+    auto *context = static_cast<MaterialContext *>(handle);
+    return context && context->lightSurface ? 1 : 0;
 }
 static int renderMaterial(void *handle, int x, int y, int width, int height, double dpr, double radius, unsigned char *out, int outWidth, int outHeight, int stride, int fencePreset) {
     if (!guiThread() || !handle || !out || width < 1 || height < 1 || width > 4096 || height > 4096 || !std::isfinite(dpr) || !std::isfinite(radius) || dpr < .5 || dpr > 4 || outWidth < 1 || outHeight < 1 || stride < outWidth * 4) return 0;
@@ -134,16 +195,29 @@ static int renderMaterial(void *handle, int x, int y, int width, int height, dou
         QImage image;
         if (fencePreset < 0) {
             CohesiveGlass::configure(active->renderer);
-            image = CohesiveGlass::renderPopup(active->renderer, local, radius, context->adaptiveSmoke);
+            if (context->dualTone) {
+                // Enforce one unified polarity across every card in this region.
+                const int forced = context->lightSurface ? 1 : 0;
+                image = CohesiveGlass::renderDualPopup(active->renderer, local, radius, nullptr, forced);
+            } else {
+                image = CohesiveGlass::renderPopup(active->renderer, local, radius, context->adaptiveSmoke);
+                context->lightSurface = false;
+            }
         } else {
             // Use the desktop's actual tone curves and optical pass, not a
             // tinted copy of a popup. Never touch the global desktop preset.
+            const bool light = context->dualTone && context->lightSurface;
             FenceMaterial::configure(active->renderer, GlassFinish::scrimFromIndex(fencePreset),
-                                     active->renderer.sampledBackdropTint(local));
+                                     active->renderer.sampledBackdropTint(local), light);
             image = active->renderer.renderPanel(local, radius);
             const auto path = GlassFinish::squirclePath(QRectF(QPointF(), QSizeF(local.size())), radius);
-            image = GlassFinish::withEdge(GlassFinish::withScrim(image,
-                GlassFinish::scrimFromIndex(fencePreset)), path, false, radius);
+            if (light) {
+                image = LiquidMaterial::localReadabilityVeil(image, path, true, 0.44, 8);
+                image = GlassFinish::withEdge(image, path, false, radius, true);
+            } else {
+                image = GlassFinish::withEdge(GlassFinish::withScrim(image,
+                    GlassFinish::scrimFromIndex(fencePreset)), path, false, radius);
+            }
         }
         context->usedGpu = active->renderer.usedGpu();
         if (image.isNull() || image.size() != expected) return 0;

@@ -169,6 +169,7 @@ PanelController::PanelController(QObject *parent):QObject(parent) {
     m_reducedMotion=s.value("appearance/reducedMotion",false).toBool();
     m_dockAdaptive=s.value("dock/adaptive",true).toBool();m_dockClickFeedback=s.value("dock/clickFeedback",true).toBool();
     m_dockMagnification=s.value("dock/hoverMagnification",false).toBool();
+    m_dockHoverBubble=s.value("dock/hoverBubble",true).toBool();
     m_surface.opacity=qBound(.15,s.value("appearance/opacity",CohesiveGlass::Tint).toDouble(),.95);
     m_surface.radius=qBound(0.,s.value("appearance/radius",CohesiveGlass::DockRadius).toDouble(),24.);
     m_surface.highlight=qBound(0.,s.value("appearance/highlight",CohesiveGlass::Highlight).toDouble(),1.);
@@ -203,6 +204,21 @@ PanelController::PanelController(QObject *parent):QObject(parent) {
         if(!LquiEffects::pointerLight()){m_pointers.clear();m_pointerDamage.clear();m_hoverRefresh.stop();}
         m_pendingMaterial=true; // tier may switch GPU/CPU glass or drop it: rebuild once
         flushPreview();
+        for(auto it=m_cache.begin();it!=m_cache.end();++it){
+            QWidget *panel=it.key();if(!panel)continue;
+            m_materialDirty.insert(panel);
+            panel->update();
+            for(auto *child:panel->findChildren<QWidget*>()){
+                if(child->objectName()==QLatin1String("aiStationCluster")
+                    ||child->objectName()==QLatin1String("aiStationReadout")
+                    ||child->objectName()==QLatin1String("aiStationOrb")
+                    ||child->objectName()==QLatin1String("liquidSystemCapsule")
+                    ||child->property("stationMinimalClock").toBool())
+                    child->update();
+            }
+        }
+        for(auto *w:QApplication::allWidgets())
+            if(w->objectName()==QLatin1String("aiStationDesktopCorner"))w->update();
     });
     // The taskbar is the session's single casting watcher (see CastingWatch.h).
     new WiredProjection(new LquiEffects::CastingWatch(this));
@@ -256,6 +272,7 @@ void PanelController::attach(QWidget *w) {
     w->setProperty("liquidDockEnabled",effectiveEnabled()&&m_dockAdaptive);w->setProperty("liquidDockClickFeedback",m_dockClickFeedback&&!effectiveReducedMotion()&&LquiEffects::decorativeFrames());
     w->setProperty("liquidDockReducedMotion",effectiveReducedMotion());
     w->setProperty("liquidDockHoverMagnification",m_dockMagnification&&!effectiveReducedMotion()&&LquiEffects::decorativeFrames());
+    w->setProperty("liquidDockHoverBubble",effectiveEnabled()&&m_dockAdaptive&&m_dockHoverBubble);
     new PanelLayoutCompat(w,configFile(),w);
     auto *dock=new PanelDockCompat(w);
     connect(m_notifications,&PanelNotificationHistory::notificationReceived,dock,&PanelDockCompat::notificationReceived);
@@ -288,6 +305,7 @@ void PanelController::flushPreview() {
         it.key()->setProperty("liquidDockEnabled",effectiveEnabled()&&m_dockAdaptive);it.key()->setProperty("liquidDockClickFeedback",m_dockClickFeedback&&!effectiveReducedMotion()&&LquiEffects::decorativeFrames());
         it.key()->setProperty("liquidDockReducedMotion",effectiveReducedMotion());
         it.key()->setProperty("liquidDockHoverMagnification",m_dockMagnification&&!effectiveReducedMotion()&&LquiEffects::decorativeFrames());
+        it.key()->setProperty("liquidDockHoverBubble",effectiveEnabled()&&m_dockAdaptive&&m_dockHoverBubble);
     }
 }
 void PanelController::saveConfiguration() {
@@ -307,7 +325,7 @@ void PanelController::saveConfiguration() {
     s.setValue("appearance/materialStyle",m_materialStyle);
     s.setValue("appearance/pointerHighlight",m_pointerHighlight);
     s.setValue("appearance/reducedMotion",m_reducedMotion);
-    s.setValue("dock/adaptive",m_dockAdaptive);s.setValue("dock/clickFeedback",m_dockClickFeedback);s.setValue("dock/hoverMagnification",m_dockMagnification);s.sync();
+    s.setValue("dock/adaptive",m_dockAdaptive);s.setValue("dock/clickFeedback",m_dockClickFeedback);s.setValue("dock/hoverMagnification",m_dockMagnification);s.setValue("dock/hoverBubble",m_dockHoverBubble);s.sync();
     qApp->setProperty("liquidPanelConfigWrites",qApp->property("liquidPanelConfigWrites").toInt()+1);
 }
 void PanelController::addMenu(QMenu *menu) {
@@ -386,11 +404,13 @@ void PanelController::resetDefaults(QWidget *owner, ResetScope scope) {
     if (scope != ResetScope::Layout) {
         m_dockAdaptive = m_dockClickFeedback = true;
         m_reducedMotion = m_dockMagnification = false;
+        m_dockHoverBubble = true;
         setCheck("liquidPanelReducedMotion", false);
         setCheck("liquidDockAdaptive", true);
         setCheck("liquidDockClickFeedback", true);
         setCheck("liquidDockHoverMagnification", false);
-        for (auto name : {"liquidDockClickFeedback", "liquidDockHoverMagnification"})
+        setCheck("liquidDockHoverBubble", true);
+        for (auto name : {"liquidDockClickFeedback", "liquidDockHoverMagnification", "liquidDockHoverBubble"})
             if (auto *w = m_dialog->findChild<QCheckBox *>(name)) w->setEnabled(true);
         QSettings saved(configFile(), QSettings::IniFormat);
         saved.setValue("tray/maxColumns", 3);
@@ -565,9 +585,16 @@ void PanelController::settingsDialog(QWidget *owner) {
     auto *dockAdaptive=new QCheckBox("应用图标自适应排列",layoutForm->parentWidget());dockAdaptive->setObjectName("liquidDockAdaptive");dockAdaptive->setChecked(m_dockAdaptive);layoutForm->addRow(dockAdaptive);
     auto *dockHover=new QCheckBox("点击图标轻反馈",layoutForm->parentWidget());dockHover->setObjectName("liquidDockClickFeedback");dockHover->setChecked(m_dockClickFeedback);dockHover->setEnabled(m_dockAdaptive);layoutForm->addRow(dockHover);
     auto *magnify=new QCheckBox("鼠标悬停时放大图标",layoutForm->parentWidget());magnify->setObjectName("liquidDockHoverMagnification");magnify->setChecked(m_dockMagnification);magnify->setEnabled(m_dockAdaptive);layoutForm->addRow(magnify);
-    magnify->setToolTip("默认关闭。开启后放大经过的应用图标，任务栏总宽度与信息区保持不变；减弱动画时停用。");
+    magnify->setToolTip("默认关闭。开启后鼠标经过图标时轻微放大并上浮，任务栏总宽度与信息区保持不变；减弱动画时停用。");
     connect(magnify,&QCheckBox::toggled,dialog,[this](bool on){m_dockMagnification=on;apply(false);});
-    connect(dockAdaptive,&QCheckBox::toggled,dialog,[this,dockHover,magnify](bool on){m_dockAdaptive=on;dockHover->setEnabled(on);magnify->setEnabled(on);apply(false);});
+    auto *hoverBubble=new QCheckBox("悬停时显示浮动名称气泡",layoutForm->parentWidget());
+    hoverBubble->setObjectName("liquidDockHoverBubble");
+    hoverBubble->setChecked(m_dockHoverBubble);
+    hoverBubble->setEnabled(m_dockAdaptive);
+    hoverBubble->setToolTip("鼠标滑过任务栏图标时，上方零延迟无缝切换应用名称与运行窗口数气泡。");
+    layoutForm->addRow(hoverBubble);
+    connect(hoverBubble,&QCheckBox::toggled,dialog,[this](bool on){m_dockHoverBubble=on;apply(false);});
+    connect(dockAdaptive,&QCheckBox::toggled,dialog,[this,dockHover,magnify,hoverBubble](bool on){m_dockAdaptive=on;dockHover->setEnabled(on);magnify->setEnabled(on);hoverBubble->setEnabled(on);apply(false);});
     connect(dockHover,&QCheckBox::toggled,dialog,[this](bool on){m_dockClickFeedback=on;apply(false);});
     QSettings tray(configFile(),QSettings::IniFormat);
     slider(layoutForm,"隐藏托盘每行图标数","liquidTrayMaxColumns",3,8,qBound(3,tray.value("tray/maxColumns",3).toInt(),8)," 个","设置隐藏托盘每行的图标数量。",[this](int v){QSettings s(configFile(),QSettings::IniFormat);s.setValue("tray/maxColumns",v);s.sync();qApp->setProperty("liquidTrayMaxColumns",v);},false);
@@ -640,7 +667,7 @@ bool PanelController::eventFilter(QObject *obj,QEvent *e) {
             QTimer::singleShot(0,this,[this,guard]{
                 if(!guard)return;guard->setProperty("liquidMaterialGeometryQueued",false);
                 const QRect geometry(guard->mapToGlobal(QPoint()),guard->size());
-                const bool light=guard->palette().color(QPalette::Active,QPalette::Base).lightness()>150;
+                const bool light=LquiEffects::lightGlass();
                 if(!guard->property("liquidDockResizing").toBool()
                     &&(!sameMaterialRect(guard->property("liquidMaterialRect").toRect(),geometry)
                     ||!qFuzzyCompare(guard->property("liquidMaterialDpr").toDouble(),guard->devicePixelRatioF())
@@ -658,7 +685,9 @@ bool PanelController::eventFilter(QObject *obj,QEvent *e) {
         for (const QRect &r:region) m_dirtyPixels+=quint64(r.width())*r.height();
         QImage &image=m_cache[w];
         const bool resizing=w->property("liquidDockResizing").toBool();
-        if((m_materialDirty.contains(w)&&!resizing) || image.isNull() || image.devicePixelRatio()!=w->devicePixelRatioF()) {
+        const bool light=LquiEffects::lightGlass();
+        if((m_materialDirty.contains(w)&&!resizing) || image.isNull() || image.devicePixelRatio()!=w->devicePixelRatioF()
+            || w->property("liquidMaterialLight").toBool()!=light) {
             if(qEnvironmentVariableIsSet("UKUI_LIQUID_PANEL_MATERIAL_TRACE"))qInfo()<<"material build"<<w->geometry()<<image.size()<<image.devicePixelRatio()<<w->devicePixelRatioF()<<m_materialDirty.contains(w);
             m_materialDirty.remove(w);
             ++m_builds;
@@ -666,7 +695,7 @@ bool PanelController::eventFilter(QObject *obj,QEvent *e) {
             QScreen *screen=QGuiApplication::screenAt(w->mapToGlobal(w->rect().center()));
             if(!screen)screen=QGuiApplication::primaryScreen();
             const QImage source=screen?m_wallpaper.sample(QRect(w->mapToGlobal(QPoint()),w->size()),screen->geometry(),w->devicePixelRatioF()):QImage();
-            auto style=m_surface;style.light=w->palette().color(QPalette::Active,QPalette::Base).lightness()>150;
+            auto style=m_surface;style.light=light;
             w->setProperty("liquidMaterialRect",QRect(w->mapToGlobal(QPoint()),w->size()));
             w->setProperty("liquidMaterialDpr",w->devicePixelRatioF());
             w->setProperty("liquidMaterialLight",style.light);
@@ -683,7 +712,8 @@ bool PanelController::eventFilter(QObject *obj,QEvent *e) {
                 const qreal dpr=w->devicePixelRatioF();
                 const QJsonObject options{{"finish",m_materialStyle},{"refraction",m_refraction},
                     {"opacity",m_surface.opacity},{"highlight",m_surface.highlight},{"chroma",m_chroma},
-                    {"clarity",m_clarity},{"strength",m_liquidStrength},{"radius",m_surface.radius}};
+                    {"clarity",m_clarity},{"strength",m_liquidStrength},{"radius",m_surface.radius},
+                    {"light",light}};
                 m_preparations[w]->request(source,options,[this,guard,requested,dpr](const QImage &rendered,bool gpu){
                     if(!guard || !effectiveEnabled())return;
                     if(!sameMaterialRect(requested,QRect(guard->mapToGlobal(QPoint()),guard->size())) || !qFuzzyCompare(dpr,guard->devicePixelRatioF())){
@@ -712,10 +742,17 @@ bool PanelController::eventFilter(QObject *obj,QEvent *e) {
             QPainterPath rim;rim.setFillRule(Qt::OddEvenFill);
             rim.addRoundedRect(body,radius,radius);
             rim.addRoundedRect(body.adjusted(1.8,1.8,-1.8,-1.8),qMax(0.,radius-1.8),qMax(0.,radius-1.8));
-            QRadialGradient light(QPointF(pos.x(),pos.y()<w->height()/2.?0:w->height()),95);
-            light.setColorAt(0,QColor(244,250,255,qRound(90*m_pointerHighlight)));
-            light.setColorAt(.3,QColor(210,230,245,qRound(35*m_pointerHighlight)));
-            light.setColorAt(1,Qt::transparent);p.fillPath(rim,light);
+            QRadialGradient glow(QPointF(pos.x(),pos.y()<w->height()/2.?0:w->height()),95);
+            if(LquiEffects::lightGlass()){
+                glow.setColorAt(0,QColor(255,255,255,qRound(180*m_pointerHighlight)));
+                glow.setColorAt(.3,QColor(29,116,216,qRound(45*m_pointerHighlight)));
+                glow.setColorAt(1,Qt::transparent);
+            }else{
+                glow.setColorAt(0,QColor(244,250,255,qRound(90*m_pointerHighlight)));
+                glow.setColorAt(.3,QColor(210,230,245,qRound(35*m_pointerHighlight)));
+                glow.setColorAt(1,Qt::transparent);
+            }
+            p.fillPath(rim,glow);
         }
         // QWidget's child traversal still paints original buttons and plugins.
         return true;

@@ -21,6 +21,7 @@ public:
     void setGrain(bool enabled) { m_grain = enabled; }
     void setAmbientTint(const QColor &tint, qreal amount = 0.08);
     QColor sampledBackdropTint(const QRect &logicalRect) const;
+    qreal sampledBackdropLuminance(const QRect &logicalRect) const;
     void setLightSurface(qreal amount){m_lightSurface=qBound(0.,amount,1.);}
     // Opt-in reading surfaces: adapt once per cached card, never per frame.
     void setAdaptiveSmoke(bool enabled){m_adaptiveSmoke=enabled;}

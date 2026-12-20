@@ -7,13 +7,14 @@
 // luminance guard, even when the user wants more wallpaper detail.
 namespace FenceMaterial {
 constexpr qreal Radius = 28.; // also FENCE_RADIUS in fence_studio.py
-inline void configure(LiquidOpticsRenderer &renderer, GlassFinish::Scrim preset, const QColor &tint)
+inline void configure(LiquidOpticsRenderer &renderer, GlassFinish::Scrim preset, const QColor &tint, bool lightGlass = false)
 {
     CohesiveGlass::configure(renderer);
     renderer.setGrain(false);
     renderer.setPreciseCorners(true);
-    renderer.setAdaptiveSmoke(true);
-    renderer.setAmbientTint(tint, .07);
+    renderer.setAdaptiveSmoke(!lightGlass);
+    renderer.setLightSurface(lightGlass ? 1.0 : 0.0);
+    renderer.setAmbientTint(tint, lightGlass ? .05 : .07);
     switch (preset) {
     case GlassFinish::Scrim::Readable:
         renderer.setOptics(2.4, .73, .34, 1.0);

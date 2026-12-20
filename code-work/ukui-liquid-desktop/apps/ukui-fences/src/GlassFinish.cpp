@@ -130,7 +130,7 @@ QPainterPath squirclePath(const QRectF &rect, qreal radius)
     return path;
 }
 
-QImage withEdge(const QImage &source, const QPainterPath &outline, bool clip, qreal radius)
+QImage withEdge(const QImage &source, const QPainterPath &outline, bool clip, qreal radius, bool lightGlass)
 {
     if (source.isNull() || outline.isEmpty()) return source;
     QImage image = source.convertToFormat(QImage::Format_ARGB32_Premultiplied);
@@ -153,17 +153,33 @@ QImage withEdge(const QImage &source, const QPainterPath &outline, bool clip, qr
     p.setCompositionMode(QPainter::CompositionMode_SourceAtop);
     const QRectF bounds = outline.boundingRect();
     QLinearGradient light(bounds.topLeft(), bounds.bottomRight());
-    light.setColorAt(0.0, QColor(255, 255, 255, 52));
-    light.setColorAt(0.45, QColor(255, 255, 255, 22));
-    light.setColorAt(1.0, QColor(255, 255, 255, 18));
+    if (lightGlass) {
+        light.setColorAt(0.0, QColor(255, 255, 255, 185));
+        light.setColorAt(0.45, QColor(255, 255, 255, 105));
+        light.setColorAt(1.0, QColor(255, 255, 255, 78));
+    } else {
+        light.setColorAt(0.0, QColor(255, 255, 255, 52));
+        light.setColorAt(0.45, QColor(255, 255, 255, 22));
+        light.setColorAt(1.0, QColor(255, 255, 255, 18));
+    }
     // The shaped stroke is centered on the boundary, not inset. SourceAtop
     // discards its outer half, leaving one logical pixel of inner highlight.
     const qreal stroke = radius > 0.0 ? 1.0 : 2.0;
     p.setPen(QPen(QBrush(light), stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     p.setBrush(Qt::NoBrush);
     if (radius > 0.0) {
-        p.drawPath(GlassCorners::path(bounds.adjusted(0.5, 0.5, -0.5, -0.5),
-                                      qMax(1.0, radius - 0.5)));
+        if (lightGlass) {
+            // Subtle outer dark hairline keeps light clear glass distinct over bright wallpapers.
+            p.setPen(QPen(QColor(15, 28, 42, 36), 1.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.drawPath(GlassCorners::path(bounds.adjusted(0.5, 0.5, -0.5, -0.5),
+                                          qMax(1.0, radius - 0.5)));
+            p.setPen(QPen(QBrush(light), 1.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.drawPath(GlassCorners::path(bounds.adjusted(1.5, 1.5, -1.5, -1.5),
+                                          qMax(1.0, radius - 1.5)));
+        } else {
+            p.drawPath(GlassCorners::path(bounds.adjusted(0.5, 0.5, -0.5, -0.5),
+                                          qMax(1.0, radius - 0.5)));
+        }
     } else {
         p.drawPath(outline);
     }

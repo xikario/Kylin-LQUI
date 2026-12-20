@@ -1,13 +1,68 @@
 import datetime,json,math,html
 from PyQt5 import QtCore,QtGui,QtWidgets
+try:from PyQt5 import sip
+except ImportError:import sip
 import popup_style
 import prompt_sheet
 from pathlib import Path
 from ui_tokens import RADII
 from low_cost_effects import attach_button,install_effects
-from glass_widgets import GlassCard,CardChevron,AudioDeviceButton,glyph,blurred_capture
+from glass_widgets import GlassCard,CardChevron,AudioDeviceButton,glyph,blurred_capture,surface_ink
 
-FUSION_STYLE='''
+def build_fusion_style(light=False):
+    tokens=dict(RADII, check=Path(__file__).with_name('check.svg').as_posix())
+    if light:
+        return '''
+QWidget{font-family:"Noto Sans CJK SC";font-size:12px;color:#142230;}
+QFrame[glass="true"],QWidget#content,QScrollArea,QScrollArea>QWidget>QWidget{background:transparent;border:0;}
+QLabel{background:transparent;color:#142230;}
+QLabel[muted="true"]{color:#3c5064;font-size:11px;}
+QLabel#centerTitle{font-size:15px;font-weight:600;}
+QLabel[cardTitle="true"]{font-size:14px;font-weight:600;}
+QPushButton,QToolButton{background:rgba(255,255,255,188);color:#142230;border:1px solid rgba(20,38,58,30);border-radius:%(control)spx;padding:6px;}
+QPushButton:hover,QToolButton:hover{background:rgba(255,255,255,222);}
+QPushButton:pressed,QToolButton:pressed{background:rgba(255,255,255,245);}
+QPushButton[accent="true"]:disabled{color:#3c5064;background:rgba(15,118,110,40);}
+QPushButton:disabled,QToolButton:disabled{color:#7a8b9c;background:rgba(255,255,255,110);}
+QToolButton[round="true"]{border-radius:21px;background:rgba(255,255,255,185);border:1px solid rgba(20,38,58,30);}
+QToolButton[round="true"]:checked{background:#0f766e;color:#f4fbfa;border:1px solid #0f766e;}
+QPushButton[flatText="true"]{background:transparent;border:0;text-align:left;padding:1px;}
+QPushButton[quickAction="true"]{background:transparent;border:0;text-align:center;padding:0;}
+QPushButton[quickAction="true"]:checked{background:rgba(15,118,110,45);}
+QPushButton[audioDevice="true"]{background:rgba(255,255,255,185);border:1px solid rgba(20,38,58,30);border-radius:%(item)spx;padding:0;color:#142230;}
+QPushButton[audioDevice="true"][current="true"]{background:rgba(15,118,110,38);border:1px solid rgba(15,118,110,95);}
+QPushButton[powerProfile="true"]{text-align:left;background:rgba(255,255,255,192);border:1px solid rgba(20,38,58,30);border-radius:%(item)spx;padding:6px 10px;color:#142230;}
+QPushButton[powerProfile="true"][current="true"]{color:#142230;background:rgba(29,116,216,38);border:1px solid rgba(29,116,216,105);}
+QPushButton[primary="true"]{background:#0f766e;color:#f4fbfa;border:0;}
+QComboBox,QLineEdit{background:rgba(255,255,255,175);color:#142230;border:1px solid rgba(20,38,58,28);border-radius:%(control)spx;padding:6px;}
+QComboBox:focus,QLineEdit:focus,QPushButton:focus,QToolButton:focus{border-radius:%(control)spx;}
+QComboBox::drop-down{border:0;width:24px;}
+QComboBox QAbstractItemView{background:#f4f8fc;color:#142230;selection-background-color:#d7e8fb;}
+QSlider::groove:horizontal{height:7px;background:rgba(20,38,58,38);border-radius:3px;}
+QSlider::sub-page:horizontal{background:#1d74d8;border-radius:3px;}
+QSlider::handle:horizontal{width:17px;margin:-5px 0;background:#ffffff;border:1px solid rgba(20,38,58,70);border-radius:%(control)spx;}
+QScrollBar:vertical{width:10px;background:transparent;margin:2px;}
+QScrollBar::handle:vertical{background:#8aa0b4;min-height:20px;border-radius:2px;}
+QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}
+QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:transparent;}
+QTextBrowser{background:transparent;color:#142230;border:0;padding:0;}
+QToolTip{background:#eef4fa;color:#27394d;border:1px solid #a7bdcf;padding:6px;}
+QCalendarWidget QWidget{background:rgba(255,255,255,125);}
+QCalendarWidget QAbstractItemView{background:rgba(255,255,255,125);color:#142230;}
+QCheckBox{spacing:8px;color:#142230;}
+QCheckBox::indicator{width:15px;height:15px;border-radius:5px;border:1px solid rgba(20,38,58,70);background:rgba(255,255,255,175);}
+QCheckBox::indicator:checked{image:url("%(check)s");background:#0f766e;border-color:#0f766e;}
+QCheckBox::indicator:focus{border-color:#1d74d8;}
+QCheckBox:disabled{color:#7a8b9c;}
+QMenu{background:#f4f8fc;color:#142230;border:1px solid rgba(20,38,58,28);padding:5px;}
+QMenu::item{padding:6px 16px;border-radius:6px;}
+QMenu::item:selected{background:#d7e8fb;}
+QCalendarWidget QWidget#qt_calendar_navigationbar{background:rgba(255,255,255,160);}
+QCalendarWidget QToolButton{background:transparent;color:#142230;padding:4px;border:0;}
+QCalendarWidget QToolButton:hover{background:rgba(255,255,255,175);}
+QCalendarWidget QSpinBox{background:#ffffff;color:#142230;border:1px solid rgba(20,38,58,28);border-radius:6px;}
+''' % tokens
+    return '''
 QWidget{font-family:"Noto Sans CJK SC";font-size:12px;color:#f0f4fa;}
 QFrame[glass="true"],QWidget#content,QScrollArea,QScrollArea>QWidget>QWidget{background:transparent;border:0;}
 QLabel{background:transparent;color:#eef3fa;}
@@ -56,8 +111,59 @@ QCalendarWidget QWidget#qt_calendar_navigationbar{background:#293c50;}
 QCalendarWidget QToolButton{background:transparent;color:#edf4fa;padding:4px;}
 QCalendarWidget QToolButton:hover{background:rgba(220,235,255,35);}
 QCalendarWidget QSpinBox{background:#25323e;color:#edf4fa;border:1px solid #62819b;border-radius:6px;}
-''' % dict(RADII, check=Path(__file__).with_name('check.svg').as_posix())
+''' % tokens
+
+def _tile_glyph_color(ink,enabled):
+    if ink=='#142230':
+        return '#f4fbfa' if enabled else '#3c5064'
+    return '#3277ab' if enabled else '#e4edf7'
+
+FUSION_STYLE=build_fusion_style(False)
 class FusionView:
+    def set_light_surface(self,light):
+        light=bool(light)
+        if getattr(self,'_fusion_light',False)==light:return
+        self._fusion_light=light
+        self.setStyleSheet(build_fusion_style(light))
+        self._refresh_surface_glyphs()
+        self.style().unpolish(self);self.style().polish(self);self.update()
+    def _refresh_surface_glyphs(self):
+        if sip.isdeleted(self):return
+        ink=surface_ink(self)
+        power='#0f766e' if ink=='#142230' else '#e6b66c'
+        for button in self.findChildren(QtWidgets.QAbstractButton):
+            if sip.isdeleted(button):continue
+            name=button.property('glyphName')
+            if not name:continue
+            if button.property('round') and name in ('wifi','bluetooth'):
+                button.setIcon(glyph(name,_tile_glyph_color(ink,button.isChecked())))
+            elif button.objectName()=='power_quick_action':
+                button.setIcon(glyph(name,power))
+            else:
+                button.setIcon(glyph(name,ink))
+        for label in self.findChildren(QtWidgets.QLabel):
+            if sip.isdeleted(label):continue
+            name=label.property('glyphName')
+            if not name:continue
+            size=int(label.property('glyphSize') or 17)
+            label.setPixmap(glyph(name,ink,size=size).pixmap(size,size))
+        if getattr(self,'page',None)=='home':
+            cover=getattr(self,'media_cover',None)
+            if cover is not None and not sip.isdeleted(cover) and not getattr(self,'media_art',None):
+                cover.setPixmap(glyph('music',ink,size=33).pixmap(33,33))
+        for button in self.findChildren(AudioDeviceButton):
+            if not sip.isdeleted(button):button.apply_surface_ink()
+        reader=getattr(self,'notification_reader',None)
+        if getattr(self,'page',None)=='home' and reader is not None and not sip.isdeleted(reader):
+            self.notification_signature=None
+            self.update_notifications()
+    def reset_home_widgets(self):
+        self.tiles={}
+        self.media_card=None;self.media_cover=None;self.media_title=None;self.media_artist=None;self.media_buttons={}
+        self.quick_cards={};self.quick_buttons={};self.dnd=None;self.dnd_card=None
+        self.brightness=None;self.brightness_label=None
+        self.notification_reader=None;self.clear_notifications=None;self.notification_prev=None;self.notification_next=None;self.notification_count=None;self.system_notifications=None
+        self.power_summary_button=None
     def paintEvent(self,event):
         p=QtGui.QPainter(self);p.setCompositionMode(QtGui.QPainter.CompositionMode_Source);p.fillRect(self.rect(),QtCore.Qt.transparent)
     def card_widget(self,parent_layout=None,radius=popup_style.RADIUS):
@@ -78,7 +184,7 @@ class FusionView:
         layout.addWidget(scroll,1)
         return scroll,rows
     def icon_button(self,name,tip,callback,size=30):
-        button=QtWidgets.QToolButton();button.setIcon(glyph(name));button.setIconSize(QtCore.QSize(19,19));button.setToolTip(tip);button.setAccessibleName(tip);button.setFixedSize(size,size);button.clicked.connect(callback);return button
+        button=QtWidgets.QToolButton();button.setProperty('glyphName',name);button.setIcon(glyph(name,surface_ink(self)));button.setIconSize(QtCore.QSize(19,19));button.setToolTip(tip);button.setAccessibleName(tip);button.setFixedSize(size,size);button.clicked.connect(callback);return button
     def show_page(self,page):
         self.scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded);self.home_mode=page=='home';self.header_frame.setVisible(not self.home_mode)
         policy=self.status.sizePolicy();policy.setRetainSizeWhenHidden(not self.home_mode);self.status.setSizePolicy(policy)
@@ -98,6 +204,7 @@ class FusionView:
         old=self.scroll.takeWidget()
         if old:old.deleteLater()
         self.volume=self.output=self.mute=self.wifi_toggle=self.network_list=self.power_text=self.profile=self.summary=self.calendar=None
+        self.reset_home_widgets()
         self.reset_audio_details()
         content=QtWidgets.QWidget();content.setObjectName('content');layout=QtWidgets.QVBoxLayout(content);layout.setContentsMargins(0,0,0,0);layout.setSpacing(7)
         if page=='bluetooth':
@@ -115,7 +222,7 @@ class FusionView:
             words=QtWidgets.QVBoxLayout();words.setSpacing(0);label=QtWidgets.QPushButton(title);label.setProperty('flatText',True);label.setStyleSheet('font-size:14px;font-weight:600;');label.clicked.connect(lambda checked=False,k=kind:self.navigate(k));words.addWidget(label);detail=self.label('正在读取',True);detail.setWordWrap(False);words.addWidget(detail);row.addLayout(words,1)
             arrow=CardChevron(title+'详情');arrow.setObjectName(kind+'_details');arrow.clicked.connect(lambda checked=False,k=kind:self.navigate(k));row.addWidget(arrow);self.tiles[kind]=(frame,toggle,detail)
         frame,box=self.card_widget(radius=25);top.addWidget(frame,1);frame.setFixedHeight(141);self.media_card=frame
-        row=QtWidgets.QHBoxLayout();self.media_cover=QtWidgets.QLabel();self.media_cover.setFixedSize(43,43);self.media_cover.setPixmap(glyph('music',size=35).pixmap(35,35));row.addWidget(self.media_cover);words=QtWidgets.QVBoxLayout();words.setSpacing(1);self.media_title=self.label('暂无播放');self.media_title.setProperty('cardTitle',True);self.media_title.setMaximumHeight(43);self.media_artist=self.label('媒体播放',True);self.media_artist.setMaximumHeight(30);words.addWidget(self.media_title);words.addWidget(self.media_artist);row.addLayout(words,1);box.addLayout(row);box.addStretch();transport=QtWidgets.QHBoxLayout();self.media_buttons={}
+        row=QtWidgets.QHBoxLayout();self.media_cover=QtWidgets.QLabel();self.media_cover.setFixedSize(43,43);self.media_cover.setPixmap(glyph('music',surface_ink(self),size=35).pixmap(35,35));row.addWidget(self.media_cover);words=QtWidgets.QVBoxLayout();words.setSpacing(1);self.media_title=self.label('暂无播放');self.media_title.setProperty('cardTitle',True);self.media_title.setMaximumHeight(43);self.media_artist=self.label('媒体播放',True);self.media_artist.setMaximumHeight(30);words.addWidget(self.media_title);words.addWidget(self.media_artist);row.addLayout(words,1);box.addLayout(row);box.addStretch();transport=QtWidgets.QHBoxLayout();self.media_buttons={}
         for key,shape in [('Previous','previous'),('PlayPause','play'),('Next','next')]:
             button=self.icon_button(shape,{'Previous':'上一首','PlayPause':'播放 / 暂停','Next':'下一首'}[key],lambda checked=False,m=key:self.media_command(m),30);transport.addWidget(button);self.media_buttons[key]=button
         box.addLayout(transport)
@@ -128,7 +235,7 @@ class FusionView:
             frame,box=self.card_widget(radius=21);frame.setFixedHeight(43);frame.setMinimumWidth(0)
             frame.setSizePolicy(QtWidgets.QSizePolicy.Ignored,QtWidgets.QSizePolicy.Fixed)
             row.addWidget(frame,1);box.setContentsMargins(0,0,0,0)
-            button=QtWidgets.QPushButton(title);button.setObjectName(name+'_quick_action');button.setIcon(glyph(icon,'#e6b66c' if name=='power' else '#e6edf7'))
+            button=QtWidgets.QPushButton(title);button.setObjectName(name+'_quick_action');button.setProperty('glyphName',icon);button.setIcon(glyph(icon,'#0f766e' if name=='power' and surface_ink(self)=='#142230' else '#e6b66c' if name=='power' else surface_ink(self)))
             button.setIconSize(QtCore.QSize(19,19));button.setToolTip(tip);button.setAccessibleName(tip);button.setProperty('quickAction',True);button.setFixedHeight(41);button.setCheckable(name=='dnd');button.clicked.connect(callback)
             box.addWidget(button);self.quick_cards[name]=frame;self.quick_buttons[name]=button
         self.dnd=self.quick_buttons['dnd'];self.dnd_card=self.quick_cards['dnd']
@@ -138,7 +245,7 @@ class FusionView:
         nav=QtWidgets.QHBoxLayout();self.notification_prev=QtWidgets.QPushButton('‹');self.notification_next=QtWidgets.QPushButton('›');self.notification_prev.setFixedSize(23,22);self.notification_next.setFixedSize(23,22);self.notification_prev.clicked.connect(lambda:self.page_notifications(-1));self.notification_next.clicked.connect(lambda:self.page_notifications(1));self.notification_count=self.label('',True);nav.addWidget(self.notification_prev);nav.addWidget(self.notification_count);nav.addWidget(self.notification_next);nav.addStretch();self.system_notifications=QtWidgets.QPushButton('系统通知');self.system_notifications.setFixedHeight(24);self.system_notifications.clicked.connect(self.open_system_notifications);nav.addWidget(self.system_notifications);box.addLayout(nav)
         foot,box=self.card_widget(layout,17);foot.setFixedHeight(38);box.setContentsMargins(9,3,9,3);row=QtWidgets.QHBoxLayout();self.power_summary_button=QtWidgets.QPushButton('电池');self.power_summary_button.setProperty('flatText',True);self.power_summary_button.clicked.connect(lambda:self.navigate('power'));row.addWidget(self.power_summary_button,1);settings=QtWidgets.QPushButton('设置');settings.clicked.connect(lambda:self.launch_args(str(__import__('pathlib').Path.home()/'.local/bin/kylin-lqui-settings'),['--page','panel:layout']));row.addWidget(settings);row.addWidget(self.icon_button('close','收起',self.dismiss,27));box.addLayout(row)
     def slider_card(self,box,title,icon_name,low,high,operation):
-        head=QtWidgets.QHBoxLayout();head.addWidget(self.label(title),1);readout=self.slider_readout();head.addWidget(readout);box.addLayout(head);row=QtWidgets.QHBoxLayout();icon=QtWidgets.QLabel();icon.setPixmap(glyph(icon_name,size=17).pixmap(17,17));row.addWidget(icon);slider=QtWidgets.QSlider(QtCore.Qt.Horizontal);slider.setRange(low,high);row.addWidget(slider,1);box.addLayout(row);slider.valueChanged.connect(lambda value:readout.setText(str(value)+'%'));self.bind_slider(slider,operation);return slider,readout
+        head=QtWidgets.QHBoxLayout();head.addWidget(self.label(title),1);readout=self.slider_readout();head.addWidget(readout);box.addLayout(head);row=QtWidgets.QHBoxLayout();icon=QtWidgets.QLabel();icon.setProperty('glyphName',icon_name);icon.setProperty('glyphSize',17);icon.setPixmap(glyph(icon_name,surface_ink(self),size=17).pixmap(17,17));row.addWidget(icon);slider=QtWidgets.QSlider(QtCore.Qt.Horizontal);slider.setRange(low,high);row.addWidget(slider,1);box.addLayout(row);slider.valueChanged.connect(lambda value:readout.setText(str(value)+'%'));self.bind_slider(slider,operation);return slider,readout
     def slider_readout(self):
         label=self.label('—');label.setWordWrap(False);label.setFixedSize(72,20);label.setAlignment(QtCore.Qt.AlignRight|QtCore.Qt.AlignVCenter);return label
     def bind_slider(self,slider,operation):
@@ -227,7 +334,9 @@ class FusionView:
         self.apply_detail_snapshot()
         self.status.setVisible(bool(self.status.text()) and (self.page!='home' or not self.changing))
         if self.page!='home':self.set_position()
-        if self.mute:self.mute.setText('');self.mute.setIcon(glyph('muted' if (self.data.get('audio',{}).get('selected') or {}).get('muted') else 'sound'))
+        if self.mute:
+            mute_name='muted' if (self.data.get('audio',{}).get('selected') or {}).get('muted') else 'sound'
+            self.mute.setText('');self.mute.setProperty('glyphName',mute_name);self.mute.setIcon(glyph(mute_name,surface_ink(self)))
         if self.page=='power':
             available = self.data.get('session', {}).get('actions', {})
             for button in self.scroll.widget().findChildren(QtWidgets.QPushButton):
@@ -237,7 +346,7 @@ class FusionView:
         if self.page=='bluetooth':self.update_bluetooth();return
         if self.page!='home':return
         for kind,(frame,toggle,label) in self.tiles.items():
-            data=self.data.get(kind,{});enabled=bool(data.get('enabled'));blocker=QtCore.QSignalBlocker(toggle);toggle.setChecked(enabled);del blocker;toggle.setEnabled(bool(data.get('available')) and not self.is_busy(kind));toggle.setIcon(glyph(kind,'#3277ab' if enabled else '#e4edf7'));frame.set_active(enabled)
+            data=self.data.get(kind,{});enabled=bool(data.get('enabled'));blocker=QtCore.QSignalBlocker(toggle);toggle.setChecked(enabled);del blocker;toggle.setEnabled(bool(data.get('available')) and not self.is_busy(kind));ink=surface_ink(self);toggle.setIcon(glyph(kind,_tile_glyph_color(ink,enabled)));frame.set_active(enabled)
             if not data.get('available'):text='未检测到设备'
             elif not enabled:text='已关闭'
             elif kind=='wifi':text=next((n['ssid'] for n in data.get('networks',[]) if n['connected']),'未连接')
@@ -251,13 +360,13 @@ class FusionView:
         notify=self.data.get('notifications',{});blocker=QtCore.QSignalBlocker(self.dnd);self.dnd.setChecked(bool(notify.get('dnd')));del blocker;self.dnd.setEnabled(bool(notify.get('dndAvailable')) and not self.is_busy('notifications'));self.dnd.setText('勿扰已开启' if notify.get('dnd') else '勿扰模式');self.dnd_card.set_active(bool(notify.get('dnd')))
         self.update_notifications();player=self.data.get('media',{}).get('player',{});self.media_title.setText(player.get('title') or '暂无播放');self.media_artist.setText(player.get('artist') or '打开播放器即可控制');self.media_card.set_active(bool(player.get('playing')))
         for method,button in self.media_buttons.items():button.setEnabled(bool(player.get('canControl')) and (method=='PlayPause' or player.get('can'+method)) and not self.is_busy('media'))
-        self.media_buttons['PlayPause'].setIcon(glyph('pause' if player.get('playing') else 'play'))
+        play_name='pause' if player.get('playing') else 'play';self.media_buttons['PlayPause'].setProperty('glyphName',play_name);self.media_buttons['PlayPause'].setIcon(glyph(play_name,surface_ink(self)))
         art=player.get('art','')
         if getattr(self,'media_art',None)!=art:
             self.media_art=art;url=QtCore.QUrl(art);image=QtGui.QPixmap(url.toLocalFile()) if url.isLocalFile() else QtGui.QPixmap()
             if not image.isNull():
                 dpr=self.devicePixelRatioF();cover=image.scaled(round(43*dpr),round(43*dpr),QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation);cover.setDevicePixelRatio(dpr);self.media_cover.setPixmap(cover)
-            else:self.media_cover.setPixmap(glyph('music',size=33).pixmap(33,33))
+            else:self.media_cover.setPixmap(glyph('music',surface_ink(self),size=33).pixmap(33,33))
         self.power_summary_button.setText(self.power_summary(self.data.get('power',{})))
     def toggle_connectivity(self,kind):self.action('wifi-enabled' if kind=='wifi' else 'bluetooth-enabled',{'value':not self.data.get(kind,{}).get('enabled',False)})
     def media_command(self,method):self.action('media',{'service':self.data.get('media',{}).get('player',{}).get('service'),'method':method})
@@ -287,8 +396,10 @@ class FusionView:
             document=QtGui.QTextDocument();document.setHtml(item.get('body',''))
             body=html.escape(document.toPlainText()).replace('\n','<br>')
             title=html.escape(item.get('app','')+' · '+item.get('title',''))
-            parts.append('<p style="margin:0 0 12px;color:#eef3fa"><b>'+title+'</b><br>'+body+'</p>')
-        self.notification_reader.setHtml(''.join(parts) or '<p style="color:#c4cfde">暂无新通知</p>')
+            ink='#142230' if surface_ink(self)=='#142230' else '#eef3fa'
+            parts.append('<p style="margin:0 0 12px;color:'+ink+'"><b>'+title+'</b><br>'+body+'</p>')
+        empty='#3c5064' if surface_ink(self)=='#142230' else '#c4cfde'
+        self.notification_reader.setHtml(''.join(parts) or '<p style="color:'+empty+'">暂无新通知</p>')
         self.notification_reader.verticalScrollBar().setValue(0)
     def confirm_session(self,action,title):
         detail = {

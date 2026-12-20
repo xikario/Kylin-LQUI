@@ -14,7 +14,7 @@ import sys
 
 from PyQt5 import QtCore as C, QtGui as G, QtWidgets as W, QtDBus as D
 from calendar_data import ADAPTER, task_path
-from calendar_appearance import Material, STYLE, AgendaDelegate, AgendaDialog, icon
+from calendar_appearance import Material, STYLE, STYLE_LIGHT, AgendaDelegate, AgendaDialog, icon
 import popup_style  # settings dir is on sys.path after calendar_appearance
 import effects_policy
 
@@ -38,30 +38,43 @@ class Month(W.QCalendarWidget):
     def __init__(self):
         super().__init__()
         self.dates, self.marked = {}, set()
+        self.light_surface = False
         self.setVerticalHeaderFormat(self.NoVerticalHeader)
         self.setHorizontalHeaderFormat(self.ShortDayNames)
         self.setGridVisible(False)
         self.setLocale(C.QLocale('zh_CN'))
         self.setFirstDayOfWeek(C.Qt.Monday)
-        weekend = G.QTextCharFormat(); weekend.setForeground(G.QColor('#e2a59e'))
-        for day in (C.Qt.Saturday,C.Qt.Sunday): self.setWeekdayTextFormat(day,weekend)
+        self.set_light_surface(False)
         self.setMinimumDate(C.QDate(1901, 1, 1))
         self.setMaximumDate(C.QDate(2099, 12, 31))
         self.setNavigationBarVisible(False)
         self.setMinimumHeight(234)
 
+    def set_light_surface(self, light):
+        self.light_surface = bool(light)
+        weekday = G.QTextCharFormat()
+        weekday.setForeground(G.QColor('#4c6175' if self.light_surface else '#b6c8d8'))
+        weekend = G.QTextCharFormat()
+        weekend.setForeground(G.QColor('#c2410c' if self.light_surface else '#f0a39a'))
+        for day in (C.Qt.Monday, C.Qt.Tuesday, C.Qt.Wednesday, C.Qt.Thursday, C.Qt.Friday):
+            self.setWeekdayTextFormat(day, weekday)
+        for day in (C.Qt.Saturday, C.Qt.Sunday):
+            self.setWeekdayTextFormat(day, weekend)
+        self.updateCells()
+
     def paintCell(self, painter, rect, date):
         key = date.toString('yyyy-MM-dd')
         info = self.dates.get(key, {})
+        light = self.light_surface
         painter.save()
         painter.setRenderHint(G.QPainter.Antialiasing)
         painter.setPen(C.Qt.NoPen)
         selected = date == self.selectedDate()
         if selected:
-            painter.setBrush(G.QColor(126,210,194,52))
+            painter.setBrush(G.QColor(15,118,110,32) if light else G.QColor(126,210,194,56))
             painter.drawRoundedRect(rect.adjusted(3, 2, -3, -2), 10, 10)
         if date == C.QDate.currentDate():
-            painter.setPen(G.QPen(G.QColor('#8fd7cd'), 1))
+            painter.setPen(G.QPen(G.QColor('#0f766e' if light else '#8fd7cd'), 1.2 if light else 1))
             painter.setBrush(C.Qt.NoBrush)
             painter.drawRoundedRect(rect.adjusted(3, 1, -3, -1), 7, 7)
         # Leave a separate bottom strip for the event dot, including on the
@@ -72,19 +85,35 @@ class Month(W.QCalendarWidget):
         day_row.setHeight((text_area.height()+1)//2)
         lunar_row = C.QRect(text_area)
         lunar_row.setTop(day_row.bottom()+1)
+        in_month = date.month() == self.monthShown()
         font = painter.font(); font.setPixelSize(12 if compact else 15); painter.setFont(font)
-        painter.setPen(G.QColor('#f1f5f9' if date.month() == self.monthShown() else '#708191'))
+        if light:
+            day_ink = '#142230' if in_month else '#8fa0b0'
+            if selected and in_month:
+                day_ink = '#0f5c56'
+        else:
+            day_ink = '#f5f8fc' if in_month else '#7c8fa0'
+        painter.setPen(G.QColor(day_ink))
         painter.drawText(day_row, C.Qt.AlignCenter, str(date.day()))
         font.setPixelSize(9 if compact else 10); painter.setFont(font)
-        painter.setPen(G.QColor('#ffd28b' if info.get('festival') or info.get('solarTerm') else '#aebfcd'))
+        special = info.get('festival') or info.get('solarTerm')
+        if light:
+            lunar_ink = '#b45309' if special else ('#4c6175' if in_month else '#9aaab9')
+        else:
+            lunar_ink = '#ffd28b' if special else ('#b8cad9' if in_month else '#6f8192')
+        painter.setPen(G.QColor(lunar_ink))
         label = info.get('label', '')
         painter.drawText(lunar_row, C.Qt.AlignCenter,
                          painter.fontMetrics().elidedText(label, C.Qt.ElideRight, lunar_row.width()))
         if 'off' in info:
-            painter.setPen(G.QColor('#ffb6ac' if info['off'] else '#8dbdff'))
+            if light:
+                badge = '#dc2626' if info['off'] else '#1d4ed8'
+            else:
+                badge = '#ffb6ac' if info['off'] else '#8dbdff'
+            painter.setPen(G.QColor(badge))
             painter.drawText(rect.adjusted(0, 1, -4, 0), C.Qt.AlignTop | C.Qt.AlignRight, '休' if info['off'] else '班')
         if key in self.marked:
-            painter.setPen(C.Qt.NoPen); painter.setBrush(G.QColor('#8fd7cd'))
+            painter.setPen(C.Qt.NoPen); painter.setBrush(G.QColor('#0f766e' if light else '#8fd7cd'))
             painter.drawEllipse(C.QPointF(rect.center().x(), rect.bottom()-4.5), 1.5, 1.5)
         painter.restore()
 
@@ -116,6 +145,7 @@ class Calendar(Material, W.QWidget):
         self.popup_progress = 1.
         self.popup_edge = 3
         self.animate_surface = False
+        self._icon_buttons = []
         self.popup_fade.valueChanged.connect(self.popup_frame)
         self.setStyleSheet(STYLE)
         outer = W.QVBoxLayout(self); outer.setContentsMargins(18,17,18,17); outer.setSpacing(10)
@@ -172,9 +202,49 @@ class Calendar(Material, W.QWidget):
         layout.addWidget(button); return button
 
     def icon_button(self,layout,name,tip,callback):
-        button=W.QToolButton(); button.setIcon(icon(name)); button.setIconSize(C.QSize(18,18)); button.setFixedSize(28,28)
+        button=W.QToolButton(); button.setIcon(icon(name, light=self._light_surface)); button.setIconSize(C.QSize(18,18)); button.setFixedSize(28,28)
         button.setProperty('quiet',True); button.setToolTip(tip); button.setAccessibleName(tip); button.setCursor(C.Qt.PointingHandCursor)
-        button.clicked.connect(callback); layout.addWidget(button); return button
+        button.clicked.connect(callback); layout.addWidget(button)
+        self._icon_buttons.append((button, name))
+        return button
+
+    def apply_surface_tone(self, light):
+        light = bool(light)
+        if light == self._light_surface:
+            return
+        self._light_surface = light
+        palette = self.palette()
+        if light:
+            roles = ((G.QPalette.Window, '#f2f7fc'), (G.QPalette.Base, '#ffffff'),
+                     (G.QPalette.WindowText, '#142230'), (G.QPalette.Text, '#142230'),
+                     (G.QPalette.Button, '#ffffff'), (G.QPalette.ButtonText, '#142230'),
+                     (G.QPalette.Highlight, '#0f766e'), (G.QPalette.HighlightedText, '#ffffff'))
+        else:
+            roles = ((G.QPalette.Window, '#17212c'), (G.QPalette.Base, '#101922'),
+                     (G.QPalette.WindowText, '#f5f8fc'), (G.QPalette.Text, '#f5f8fc'),
+                     (G.QPalette.Button, '#24323f'), (G.QPalette.ButtonText, '#f2f6fc'),
+                     (G.QPalette.Highlight, '#396a66'), (G.QPalette.HighlightedText, '#ffffff'))
+        for group in (G.QPalette.Active, G.QPalette.Inactive):
+            for role, color in roles:
+                palette.setColor(group, role, G.QColor(color))
+        self.setPalette(palette)
+        self.setStyleSheet(STYLE_LIGHT if light else STYLE)
+        # Qt 5.12 QStyleSheetStyle caches the old palette on already-polished
+        # children when replacing a parent stylesheet; force a clean repolish.
+        style = self.style()
+        for widget in [self, *self.findChildren(W.QWidget)]:
+            widget.setPalette(palette)
+            style.unpolish(widget)
+            style.polish(widget)
+            widget.update()
+        for btn, name in self._icon_buttons:
+            btn.setIcon(icon(name, light=light))
+        self.month.set_light_surface(light)
+        delegate = self.list.itemDelegate()
+        if hasattr(delegate, 'light_surface'):
+            delegate.light_surface = light
+        self.list.viewport().update()
+        self.update()
 
     def update_month_title(self):
         self.month_title.setText('%d 年 %d 月' % (self.month.yearShown(),self.month.monthShown()))
@@ -360,7 +430,7 @@ class Calendar(Material, W.QWidget):
         self.read_dialog('事项详情', text, '  ·  '.join(meta))
 
     def read_dialog(self, title, text, meta='', confirm=False):
-        dialog = AgendaDialog(self, title)
+        dialog = AgendaDialog(self, title, light=self._light_surface)
         if meta:
             subtitle = W.QLabel(meta)
             subtitle.setObjectName('agendaMeta')
@@ -413,7 +483,7 @@ class Calendar(Material, W.QWidget):
         self.worker({'operation':operation, 'database':self.database, 'change':change}, done)
 
     def editor(self, item=None):
-        item = item or {}; dialog = AgendaDialog(self, '编辑事项' if item else '新建个人待办')
+        item = item or {}; dialog = AgendaDialog(self, '编辑事项' if item else '新建个人待办', light=self._light_surface)
         form = W.QFormLayout(); dialog.content.addLayout(form); title = W.QPlainTextEdit(item.get('title','')); title.setMinimumWidth(300); title.setMaximumHeight(110)
         form.addRow('内容', title)
         date = W.QDateEdit(C.QDate.fromString(item.get('date',''), 'yyyy-MM-dd') if item else self.month.selectedDate()); date.setCalendarPopup(True)
@@ -453,7 +523,7 @@ class Calendar(Material, W.QWidget):
         item = self.current()
         if not item or self.writing: return
         if item.get('workTaskId'):
-            dialog = AgendaDialog(self, '提交工作待办审核')
+            dialog = AgendaDialog(self, '提交工作待办审核', light=self._light_surface)
             form = W.QFormLayout()
             dialog.content.addLayout(form)
             edit = W.QLineEdit()

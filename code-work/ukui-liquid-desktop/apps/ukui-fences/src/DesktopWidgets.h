@@ -34,6 +34,7 @@ public:
     // text and >= 4.5:1 for secondary text over every covered cell.
     QColor inkColor() const { return m_ink; }
     QColor mutedColor() const { return m_muted; }
+    bool isLightGlass() const { return m_lightGlass; }
     QVector<QColor> materialCells() const;
     bool drawerRunning() const { return m_drawerRunning; }
 public slots:
@@ -51,6 +52,8 @@ protected:
     virtual void paintContent(QPainter &p) = 0;
     virtual void arrangeControls() = 0;
     virtual void extendMenu(class QMenu &) {}
+    virtual void onMaterialPolarityChanged() {}
+    void applyButtonStyle(QPushButton *b) const;
     QPushButton *button(const QString &text, const QString &name, bool native=false);
     void text(QPainter &p, const QRectF &rect, const QString &value, int size,
               const QColor &color, bool bold = false, int align = Qt::AlignCenter) const;
@@ -90,6 +93,7 @@ private:
     QPoint m_pressGlobal, m_startPos;
     QSize m_startSize;
     int m_materialBuilds = 0;
+    bool m_lightGlass = false;
     QColor m_ink{"#f4f7ff"}, m_muted{"#b8c6d9"};
 };
 class ClockDesklet final : public LiquidDesklet {

@@ -593,6 +593,25 @@ QColor LiquidOpticsRenderer::sampledBackdropTint(const QRect &logicalRect) const
     return QColor(red/256, green/256, blue/256);
 }
 
+qreal LiquidOpticsRenderer::sampledBackdropLuminance(const QRect &logicalRect) const
+{
+    if (m_source.isNull() || logicalRect.isEmpty()) return 0.0;
+    const qreal dpr = m_source.devicePixelRatio();
+    const QRect region = QRect(qRound(logicalRect.x()*dpr), qRound(logicalRect.y()*dpr),
+                               qMax(1, qRound(logicalRect.width()*dpr)), qMax(1, qRound(logicalRect.height()*dpr)))
+                         .intersected(m_source.rect());
+    if (region.isEmpty()) return 0.0;
+    qreal sum = 0.0;
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            const QColor c = m_source.pixelColor(region.x() + (2*x+1)*region.width()/32,
+                                                 region.y() + (2*y+1)*region.height()/32);
+            sum += 0.299 * c.redF() + 0.587 * c.greenF() + 0.114 * c.blueF();
+        }
+    }
+    return qBound(0.0, sum / 256.0, 1.0);
+}
+
 void LiquidOpticsRenderer::setMaterial(qreal clarity, qreal liquidStrength) {
     m_clarity=qBound(0.,clarity,1.);
     m_liquidStrength=qBound(0.,liquidStrength,2.);

@@ -2,6 +2,39 @@
 from PyQt5 import QtCore, QtGui, QtWidgets
 
 
+def _liquid_rim_radius(widget, area):
+    if widget.property('round'):
+        return min(area.width(), area.height()) / 2
+    return min(10., area.height() / 2)
+
+
+def paint_liquid_rim(painter, widget, amount):
+    """Two-layer perimeter rim: outer luminous accent + top-left specular arc."""
+    inset = 1.2 + amount
+    area = QtCore.QRectF(widget.rect()).adjusted(inset, inset, -inset, -inset)
+    if area.width() <= 1 or area.height() <= 1:
+        return
+    radius = _liquid_rim_radius(widget, area)
+    color = widget.palette().color(QtGui.QPalette.ButtonText)
+    glow = QtGui.QLinearGradient(area.topLeft(), area.bottomRight())
+    for pos, alpha in ((0., 150), (.48, 36), (1., 88)):
+        ink = QtGui.QColor(color)
+        ink.setAlpha(round(alpha * amount))
+        glow.setColorAt(pos, ink)
+    painter.setPen(QtGui.QPen(QtGui.QBrush(glow), 1.35))
+    painter.setBrush(QtCore.Qt.NoBrush)
+    painter.drawRoundedRect(area, radius, radius)
+    inner = area.adjusted(.55, .5, -.55, -.55)
+    specular = QtGui.QLinearGradient(
+        inner.topLeft(),
+        QtCore.QPointF(inner.left() + inner.width() * .62, inner.top() + inner.height() * .55))
+    specular.setColorAt(0., QtGui.QColor(255, 255, 255, round(165 * amount)))
+    specular.setColorAt(.38, QtGui.QColor(255, 255, 255, round(48 * amount)))
+    specular.setColorAt(1., QtGui.QColor(255, 255, 255, 0))
+    painter.setPen(QtGui.QPen(QtGui.QBrush(specular), 1.15))
+    painter.drawRoundedRect(inner, max(0., radius - .5), max(0., radius - .5))
+
+
 class PressFeedback(QtCore.QObject):
     """Paint only the existing button perimeter; no child compositing layer."""
     def __init__(self, button, reduced_motion):
@@ -58,31 +91,34 @@ class PressFeedback(QtCore.QObject):
             self.amount = 0.
             self.button.update(self.damage())
 
+    def _uses_style_paint(self):
+        owner = type(self.button)
+        if isinstance(self.button, QtWidgets.QToolButton):
+            return owner.paintEvent is QtWidgets.QToolButton.paintEvent
+        return owner.paintEvent is QtWidgets.QPushButton.paintEvent
+
     def eventFilter(self, watched, event):
         if event.type() == QtCore.QEvent.Hide or (event.type() == QtCore.QEvent.EnabledChange and not self.button.isEnabled()):
             self.reset()
         elif event.type() == QtCore.QEvent.Paint and self.amount > .001:
             # The usual style paints native text, icon, check and focus state.
-            # Only a tiny additional outline is drawn on that same surface.
+            # Custom paintEvent (ActionButton wrap/swatch) is invoked first so
+            # the perimeter rim never replaces that caption.
             self.paint_count += 1
+            styled = self._uses_style_paint()
+            if not styled:
+                type(self.button).paintEvent(self.button, event)
             p = QtGui.QPainter(self.button)
             p.setClipRegion(event.region())
-            if isinstance(self.button, QtWidgets.QToolButton):
-                option = QtWidgets.QStyleOptionToolButton();self.button.initStyleOption(option)
-                self.button.style().drawComplexControl(QtWidgets.QStyle.CC_ToolButton, option, p, self.button)
-            else:
-                option = QtWidgets.QStyleOptionButton();self.button.initStyleOption(option)
-                self.button.style().drawControl(QtWidgets.QStyle.CE_PushButton, option, p, self.button)
+            if styled:
+                if isinstance(self.button, QtWidgets.QToolButton):
+                    option = QtWidgets.QStyleOptionToolButton();self.button.initStyleOption(option)
+                    self.button.style().drawComplexControl(QtWidgets.QStyle.CC_ToolButton, option, p, self.button)
+                else:
+                    option = QtWidgets.QStyleOptionButton();self.button.initStyleOption(option)
+                    self.button.style().drawControl(QtWidgets.QStyle.CE_PushButton, option, p, self.button)
             p.setRenderHint(QtGui.QPainter.Antialiasing)
-            inset = 1.2+self.amount
-            area = QtCore.QRectF(self.button.rect()).adjusted(inset, inset, -inset, -inset)
-            radius = min(area.width(), area.height())/2 if self.button.property('round') else min(10., area.height()/2)
-            color = self.button.palette().color(QtGui.QPalette.ButtonText)
-            glow = QtGui.QLinearGradient(area.topLeft(), area.bottomRight())
-            for pos,alpha in ((0.,140),(.48,32),(1.,75)):
-                ink=QtGui.QColor(color);ink.setAlpha(round(alpha*self.amount));glow.setColorAt(pos,ink)
-            p.setPen(QtGui.QPen(QtGui.QBrush(glow),1.2));p.setBrush(QtCore.Qt.NoBrush)
-            p.drawRoundedRect(area,radius,radius)
+            paint_liquid_rim(p, self.button, self.amount)
             p.end()
             return True
         return False
@@ -93,6 +129,113 @@ def attach_button(button, reduced_motion):
         return getattr(button, '_lqui_press_feedback', None)
     button._lqui_press_feedback = PressFeedback(button, reduced_motion)
     return button._lqui_press_feedback
+
+
+class SliderTouchFeedback(QtCore.QObject):
+    """Handle halo while pressed or fading; no idle timer until first use."""
+    def __init__(self, slider, reduced_motion):
+        super().__init__(slider)
+        self.slider = slider
+        self.reduced_motion = reduced_motion
+        self.motion = None
+        self.amount = 0.
+        slider.installEventFilter(self)
+        slider.sliderPressed.connect(self.pressed)
+        slider.sliderReleased.connect(self.released)
+
+    def handle_rect(self):
+        option = QtWidgets.QStyleOptionSlider()
+        self.slider.initStyleOption(option)
+        return self.slider.style().subControlRect(
+            QtWidgets.QStyle.CC_Slider, option, QtWidgets.QStyle.SC_SliderHandle, self.slider)
+
+    def damage(self):
+        handle = self.handle_rect()
+        return handle.adjusted(-6, -6, 6, 6) if handle.isValid() else self.slider.rect()
+
+    def animate(self, pressed):
+        if self.motion is None:
+            self.motion = QtCore.QTimeLine(130, self)
+            self.motion.setUpdateInterval(33)
+            self.motion.valueChanged.connect(
+                lambda value: self.frame(self.start_amount + (self.target_amount - self.start_amount) * float(value)))
+        self.motion.stop()
+        target = 1. if pressed else 0.
+        if abs(target - self.amount) < .001:
+            return
+        self.motion.setDuration(90 if pressed else 130)
+        self.motion.setEasingCurve(QtCore.QEasingCurve.OutCubic)
+        blocker = QtCore.QSignalBlocker(self.motion)
+        self.start_amount, self.target_amount = self.amount, target
+        self.motion.setCurrentTime(0)
+        del blocker
+        self.motion.start()
+
+    def frame(self, value):
+        self.amount = float(value)
+        self.slider.update(self.damage())
+
+    def pressed(self):
+        if self.reduced_motion() or not self.slider.isVisible() or not self.slider.isEnabled():
+            self.reset()
+        else:
+            self.animate(True)
+
+    def released(self):
+        if self.motion:
+            if self.reduced_motion():
+                self.reset()
+            else:
+                self.animate(False)
+
+    def reset(self):
+        if self.motion:
+            self.motion.stop()
+        if self.amount:
+            self.amount = 0.
+            self.slider.update(self.damage())
+
+    def _paint_halo(self, painter):
+        handle = QtCore.QRectF(self.handle_rect())
+        if handle.isEmpty():
+            return
+        ring = handle.adjusted(-2.2, -2.2, 2.2, 2.2)
+        color = self.slider.palette().color(QtGui.QPalette.Highlight)
+        if not color.isValid() or color.alpha() == 0:
+            color = self.slider.palette().color(QtGui.QPalette.ButtonText)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        painter.setBrush(QtCore.Qt.NoBrush)
+        glow = QtGui.QColor(color)
+        glow.setAlpha(round(130 * self.amount))
+        radius = min(ring.width(), ring.height()) / 2
+        painter.setPen(QtGui.QPen(glow, 2.05))
+        painter.drawRoundedRect(ring, radius, radius)
+        specular = QtGui.QLinearGradient(ring.topLeft(), QtCore.QPointF(ring.center().x(), ring.top() + ring.height() * .55))
+        specular.setColorAt(0., QtGui.QColor(255, 255, 255, round(150 * self.amount)))
+        specular.setColorAt(1., QtGui.QColor(255, 255, 255, 0))
+        painter.setPen(QtGui.QPen(QtGui.QBrush(specular), 1.15))
+        painter.drawRoundedRect(ring.adjusted(.55, .5, -.55, -.55), max(0., radius - .5), max(0., radius - .5))
+
+    def eventFilter(self, watched, event):
+        if event.type() == QtCore.QEvent.Hide or (event.type() == QtCore.QEvent.EnabledChange and not self.slider.isEnabled()):
+            self.reset()
+        elif event.type() == QtCore.QEvent.Paint and self.amount > .001:
+            painter = QtGui.QPainter(self.slider)
+            painter.setClipRegion(event.region())
+            option = QtWidgets.QStyleOptionSlider()
+            self.slider.initStyleOption(option)
+            self.slider.style().drawComplexControl(QtWidgets.QStyle.CC_Slider, option, painter, self.slider)
+            self._paint_halo(painter)
+            painter.end()
+            return True
+        return False
+
+
+def attach_slider(slider, reduced_motion):
+    if hasattr(slider, '_lqui_slider_feedback'):
+        return slider._lqui_slider_feedback
+    slider._lqui_slider_feedback = SliderTouchFeedback(slider, reduced_motion)
+    return slider._lqui_slider_feedback
 
 
 class _FadeStrip(QtWidgets.QWidget):
@@ -199,5 +342,7 @@ def attach_scroll(area):
 def install_effects(container, reduced_motion):
     for button in container.findChildren((QtWidgets.QPushButton, QtWidgets.QToolButton)):
         attach_button(button, reduced_motion)
+    for slider in container.findChildren(QtWidgets.QSlider):
+        attach_slider(slider, reduced_motion)
     for area in container.findChildren((QtWidgets.QScrollArea, QtWidgets.QTextBrowser)):
         attach_scroll(area)

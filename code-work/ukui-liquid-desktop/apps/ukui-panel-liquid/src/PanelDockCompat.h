@@ -17,6 +17,7 @@ class QScrollArea;
 class QAbstractButton;
 class QStyle;
 class QLayout;
+class DockHoverBubble;
 
 class PanelDockCompat final:public QObject {
     Q_OBJECT
@@ -48,6 +49,11 @@ private:
     void updateTrayAttention(QAbstractButton *);
     void syncWeChatBadgeSource();
     QString appId(QWidget *group);
+    QString displayNameForGroup(QWidget *group, QWidget *button);
+    QWidget *bubbleTarget(QWidget *widget, QString *titleOut, int *windowsOut);
+    bool handleBubbleEvent(QObject *object, QEvent *event);
+    void suppressNativeCustomToolTips();
+    void hideBubbleNow();
     bool appForeground(const QString &id) const;
     void startMessageReminder(const QString &id);
     bool syncMessageFocus();
@@ -59,6 +65,10 @@ private:
     void feedback(QWidget *button,bool pressed);
     void resetWave();
     bool enabled() const;
+    bool decorativeMotion() const;
+    struct Indicator {qreal width=0,mix=0,targetWidth=0,targetMix=0;};
+    Indicator &indicatorFor(QAbstractButton *);
+    bool advanceIndicators(qreal dt);
     QPointer<QWidget> m_panel,m_container,m_pages,m_content;
     QPointer<QScrollArea> m_bar;
     QPointer<QWidget> m_nativeOwner;
@@ -73,12 +83,17 @@ private:
     QTimer m_pending,m_frame;
     QPointer<QAbstractButton> m_weChatTray;
     QHash<QAbstractButton *,bool> m_trayNeedsAttention;
+    QHash<QAbstractButton *,Indicator> m_indicators;
     QElapsedTimer m_lastWeChatBlank,m_weChatBurstStart,m_recentWeChatAlert,m_pendingBadgeRise;
     WeChatBadge m_weChatBadge;
     QTimer m_messageFlash;
     QElapsedTimer m_messageClock;
     QHash<QString,Reminder> m_reminders;
     QHash<QString,QStringList> m_appAliases;
+    QHash<QString,QString> m_displayNames;
+    QPointer<DockHoverBubble> m_bubble;
+    QPointer<QWidget> m_suppressedBubbleTarget;
+    QElapsedTimer m_bubbleClickSuppress;
     DockWindowFocus m_windowFocus;
     LanxinTray m_lanxinTray;
     bool m_weChatForeground=false;
@@ -97,5 +112,5 @@ private:
     qreal m_target=0;
     QPoint m_pointer;
     quint64 m_batches=0,m_frames=0;
-    bool m_applying=false,m_managed=false;
+    bool m_applying=false,m_managed=false,m_hidingNativeTip=false;
 };

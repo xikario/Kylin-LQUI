@@ -107,6 +107,7 @@ void Composer::setColors(bool light,const QString &character) {
         "QPushButton#sendButton:hover{background:%2;} QPushButton#captureButton:hover{background:%3;}")
         .arg(c.accent,c.text,c.userBubble));
     capture->setIcon(stationIcon(QStringLiteral("capture"),QColor(c.text)));
+    if(!attached.isEmpty())rebuildStrip();
     update();
 }
 void Composer::paintEvent(QPaintEvent *) {
@@ -163,7 +164,9 @@ void Composer::rebuildStrip() {
         QImageReader reader(path);QSize size=reader.size();if(size.isValid()){size.scale(kChip-4,kChip-4,Qt::KeepAspectRatioByExpanding);reader.setScaledSize(size);}
         chip->setIcon(stationIcon(reader.read()));chip->setIconSize(QSize(kChip-4,kChip-4));
         chip->setToolTip("点击移除这张图片");chip->setCursor(Qt::PointingHandCursor);
-        chip->setStyleSheet("QToolButton{border:1px solid rgba(214,245,228,70);border-radius:9px;background:rgba(0,0,0,40);}QToolButton:hover{border-color:#f0a3a3;}");
+        chip->setStyleSheet(lightSurface
+            ?"QToolButton{border:1px solid rgba(20,38,58,42);border-radius:9px;background:rgba(255,255,255,180);}QToolButton:hover{border-color:#f0a3a3;}"
+            :"QToolButton{border:1px solid rgba(214,245,228,70);border-radius:9px;background:rgba(0,0,0,40);}QToolButton:hover{border-color:#f0a3a3;}");
         connect(chip,&QToolButton::clicked,this,[this,path]{attached.removeAll(path);rebuildStrip();});
         strip->addWidget(chip);
     }

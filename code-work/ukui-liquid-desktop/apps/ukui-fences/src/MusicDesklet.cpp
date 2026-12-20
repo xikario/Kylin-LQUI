@@ -161,10 +161,15 @@ void MusicDesklet::applyArtPalette(){
         accent=Palette::ensureContrast(accent,materialCells().isEmpty()?QVector<QColor>{QColor("#344257")}:materialCells(),3.0);
     }
     m_artAccent=accent;
-    const QColor handle=Palette::mix(accent,Qt::white,.7);
-    const QString sheet=QString("QSlider::groove:horizontal{height:4px;background:rgba(240,250,255,35);border-radius:2px;}QSlider::sub-page:horizontal{background:%1;border-radius:2px;}QSlider::handle:horizontal{background:%2;width:10px;margin:-3px 0;border-radius:5px;}QSlider:disabled{color:#718086;}")
-        .arg(accent.name(),handle.name());
+    const QColor handle=Palette::mix(accent,isLightGlass()?QColor("#142230"):Qt::white,.7);
+    const QString groove=isLightGlass()?QStringLiteral("rgba(20,38,58,36)"):QStringLiteral("rgba(240,250,255,35)");
+    const QString sheet=QString("QSlider::groove:horizontal{height:4px;background:%3;border-radius:2px;}QSlider::sub-page:horizontal{background:%1;border-radius:2px;}QSlider::handle:horizontal{background:%2;width:10px;margin:-3px 0;border-radius:5px;}QSlider:disabled{color:#718086;}")
+        .arg(accent.name(),handle.name(),groove);
     for(auto *slider:{m_seek,m_volume})slider->setStyleSheet(sheet);
+}
+void MusicDesklet::onMaterialPolarityChanged(){
+    m_artKey=-1;
+    applyArtPalette();
 }
 void MusicDesklet::updateControls(){
     m_updating=true;

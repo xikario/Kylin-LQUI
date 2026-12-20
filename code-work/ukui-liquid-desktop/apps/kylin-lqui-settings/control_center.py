@@ -3,6 +3,8 @@
 import datetime,json,sys,time
 from pathlib import Path
 from PyQt5 import QtCore,QtGui,QtWidgets,QtDBus
+try:from PyQt5 import sip
+except ImportError:import sip
 from system_backend import SystemBackend,calendar_data,service_error
 from audio_events import AudioEvents
 from wifi_dialog import WifiDialog
@@ -23,36 +25,49 @@ class Job(QtCore.QRunnable):
 
 class LunarCalendar(QtWidgets.QCalendarWidget):
     def __init__(self,parent=None):
-        super().__init__(parent);self.dates={};self.setLocale(QtCore.QLocale('zh_CN'));self.setFirstDayOfWeek(QtCore.Qt.Monday);self.setVerticalHeaderFormat(self.NoVerticalHeader);self.setGridVisible(False);self.setMinimumDate(QtCore.QDate(1901,1,1));self.setMaximumDate(QtCore.QDate(2099,12,31));self.setFixedHeight(285)
-        # Qt's default month header and weekday strip inherit the desktop
-        # light palette even on the dark quick panel. Paint both explicitly.
-        palette = self.palette()
-        for role in (QtGui.QPalette.Window, QtGui.QPalette.Base, QtGui.QPalette.Button,
-                     QtGui.QPalette.AlternateBase, QtGui.QPalette.Highlight):
-            palette.setColor(role, QtGui.QColor('#293c50'))
-        for role in (QtGui.QPalette.WindowText, QtGui.QPalette.Text, QtGui.QPalette.ButtonText):
-            palette.setColor(role, QtGui.QColor('#edf4fa'))
-        self.setPalette(palette)
-        header = QtGui.QTextCharFormat()
-        header.setForeground(QtGui.QColor('#d4e2ef'))
-        header.setBackground(QtGui.QColor('#293c50'))
-        self.setHeaderTextFormat(header)
+        super().__init__(parent);self.dates={};self._light_surface=False;self.setLocale(QtCore.QLocale('zh_CN'));self.setFirstDayOfWeek(QtCore.Qt.Monday);self.setVerticalHeaderFormat(self.NoVerticalHeader);self.setGridVisible(False);self.setMinimumDate(QtCore.QDate(1901,1,1));self.setMaximumDate(QtCore.QDate(2099,12,31));self.setFixedHeight(285)
         for name, tip, icon in [('prev', '上个月', 'back'), ('next', '下个月', 'chevron')]:
             button = self.findChild(QtWidgets.QToolButton, 'qt_calendar_' + name + 'month')
             if button:
                 button.setAccessibleName(tip)
                 button.setToolTip(tip)
-                button.setIcon(glyph(icon))
+                button.setProperty('glyphName', icon)
                 button.setIconSize(QtCore.QSize(18, 18))
-        weekend=QtGui.QTextCharFormat();weekend.setForeground(QtGui.QColor('#aacdea'));self.setWeekdayTextFormat(QtCore.Qt.Saturday,weekend);self.setWeekdayTextFormat(QtCore.Qt.Sunday,weekend)
+        self.apply_surface_tone(False)
+    def apply_surface_tone(self,light):
+        light=bool(light);self._light_surface=light
+        ink=QtGui.QColor('#142230' if light else '#edf4fa')
+        plate=QtGui.QColor('#e8eef4' if light else '#293c50')
+        palette=self.palette()
+        for role in (QtGui.QPalette.Window, QtGui.QPalette.Base, QtGui.QPalette.Button,
+                     QtGui.QPalette.AlternateBase):
+            palette.setColor(role, plate)
+        palette.setColor(QtGui.QPalette.Highlight, QtGui.QColor('#1d74d8' if light else '#4776a4'))
+        for role in (QtGui.QPalette.WindowText, QtGui.QPalette.Text, QtGui.QPalette.ButtonText):
+            palette.setColor(role, ink)
+        self.setPalette(palette)
+        header=QtGui.QTextCharFormat();header.setForeground(ink);header.setBackground(plate);self.setHeaderTextFormat(header)
+        weekend=QtGui.QTextCharFormat();weekend.setForeground(QtGui.QColor('#1d74d8' if light else '#aacdea'));self.setWeekdayTextFormat(QtCore.Qt.Saturday,weekend);self.setWeekdayTextFormat(QtCore.Qt.Sunday,weekend)
+        glyph_ink='#142230' if light else '#e6edf7'
+        for name, icon in (('prev','back'),('next','chevron')):
+            button=self.findChild(QtWidgets.QToolButton,'qt_calendar_'+name+'month')
+            if button:button.setIcon(glyph(icon,glyph_ink))
+        self.updateCells()
     def paintCell(self,painter,rect,date):
         painter.save();painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        light=self._light_surface
         current=date==self.selectedDate();today=date==QtCore.QDate.currentDate();area=QtCore.QRectF(rect).adjusted(1,1,-1,-1)
-        if current:painter.setPen(QtCore.Qt.NoPen);painter.setBrush(QtGui.QColor('#4776a4'));painter.drawRoundedRect(area,7,7)
-        elif today:painter.setPen(QtGui.QPen(QtGui.QColor('#8dbce9'),1));painter.setBrush(QtCore.Qt.NoBrush);painter.drawRoundedRect(area,7,7)
-        painter.setPen(QtGui.QColor('#edf4fd' if date.month()==self.monthShown() else '#73869a'));font=painter.font();font.setPixelSize(13);font.setBold(today);painter.setFont(font)
+        if current:painter.setPen(QtCore.Qt.NoPen);painter.setBrush(QtGui.QColor('#1d74d8' if light else '#4776a4'));painter.drawRoundedRect(area,7,7)
+        elif today:painter.setPen(QtGui.QPen(QtGui.QColor('#0f766e' if light else '#8dbce9'),1));painter.setBrush(QtCore.Qt.NoBrush);painter.drawRoundedRect(area,7,7)
+        in_month=date.month()==self.monthShown()
+        if light:day=QtGui.QColor('#ffffff' if current else '#142230' if in_month else '#3c5064')
+        else:day=QtGui.QColor('#edf4fd' if in_month else '#73869a')
+        painter.setPen(day);font=painter.font();font.setPixelSize(13);font.setBold(today);painter.setFont(font)
         painter.drawText(rect.adjusted(0,2,0,-rect.height()//2+2),QtCore.Qt.AlignCenter,str(date.day()))
-        info=self.dates.get(date.toString('yyyy-MM-dd'),{});font.setPixelSize(9);font.setBold(False);painter.setFont(font);painter.setPen(QtGui.QColor('#c1d5e8' if info.get('festival') else '#97b0c8'))
+        info=self.dates.get(date.toString('yyyy-MM-dd'),{});font.setPixelSize(9);font.setBold(False);painter.setFont(font)
+        if light:lunar=QtGui.QColor('#d7eef0' if current else '#0f766e' if info.get('festival') else '#3c5064')
+        else:lunar=QtGui.QColor('#c1d5e8' if info.get('festival') else '#97b0c8')
+        painter.setPen(lunar)
         painter.drawText(rect.adjusted(0,rect.height()//2-1,0,-2),QtCore.Qt.AlignCenter,painter.fontMetrics().elidedText(info.get('label',''),QtCore.Qt.ElideRight,rect.width()-2));painter.restore()
 
 class ControlCenter(FusionView,QtWidgets.QWidget):
@@ -70,7 +85,7 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
         QtWidgets.QApplication.instance().aboutToQuit.connect(self.audio_events.stop)
         self.volume_feedback=VolumeFeedback(self)
         QtWidgets.QApplication.instance().aboutToQuit.connect(self.volume_feedback.stop)
-        self.preloading=False;self.preload_ready=False;self.entry=None
+        self.preloading=False;self.preload_ready=False;self.entry=None;self._preload_tone=None
         self.preload_expiry=QtCore.QTimer(self);self.preload_expiry.setSingleShot(True);self.preload_expiry.timeout.connect(self.hide)
         self.material_loading=False;self.material_pending=None
         self.opening_pending=False;self.warmup_cards=[];self.snapshot_pending=False;self.auto_scan_pending=False
@@ -91,7 +106,8 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
         self.navigation_active=False;self.navigation_overlay=PageTransition(self)
         self.navigation_motion=QtCore.QVariantAnimation(self);self.navigation_motion.setDuration(round(190*effects_policy.motion_scale()));self.navigation_motion.setEasingCurve(QtCore.QEasingCurve.InOutCubic)
         self.navigation_motion.valueChanged.connect(self.navigation_overlay.set_progress);self.navigation_motion.finished.connect(self.finish_navigation)
-        self.setObjectName('lquiControlCenter');self.setWindowTitle('Kylin-LQUI 系统控制中心');self.setAttribute(QtCore.Qt.WA_TranslucentBackground);self.setStyleSheet(FUSION_STYLE);self.backdrop=QtGui.QImage();self.native_glass=None
+        self.setObjectName('lquiControlCenter');self.setWindowTitle('Kylin-LQUI 系统控制中心');self.setAttribute(QtCore.Qt.WA_TranslucentBackground);self.setStyleSheet(FUSION_STYLE);self.backdrop=QtGui.QImage();self.native_glass=None;self._last_capture=None
+        self._light_surface=False;self._last_light_surface=None;self._surface_tone_applied=False;self.setProperty('lightSurface',False)
         palette=self.palette()
         for role in (QtGui.QPalette.WindowText,QtGui.QPalette.Text,QtGui.QPalette.ButtonText):palette.setColor(role,QtGui.QColor('#edf3fa'))
         palette.setColor(QtGui.QPalette.Base,QtGui.QColor('#263a50'));self.setPalette(palette)
@@ -109,14 +125,94 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
         self.idle=QtCore.QTimer(self);self.idle.setSingleShot(True);self.idle.timeout.connect(self.quit_if_idle)
         QtWidgets.QApplication.instance().aboutToQuit.connect(self.release_material)
         self.tooltips=ReadableTooltips(self)
+        self._policy_watcher=QtCore.QFileSystemWatcher(self)
+        self._policy_debounce=QtCore.QTimer(self);self._policy_debounce.setSingleShot(True);self._policy_debounce.setInterval(60)
+        self._policy_watcher.fileChanged.connect(lambda _p:self._policy_debounce.start())
+        self._policy_watcher.directoryChanged.connect(lambda _p:self._policy_debounce.start())
+        self._policy_debounce.timeout.connect(self._on_policy_changed)
+        self._rewatch_policy()
         QtWidgets.QApplication.instance().installEventFilter(self)
         self.show_page('home')
+        self.apply_surface_tone(effects_policy.light_glass())
+    def _rewatch_policy(self):
+        files=self._policy_watcher.files()
+        if files:self._policy_watcher.removePaths(files)
+        dirs=self._policy_watcher.directories()
+        if dirs:self._policy_watcher.removePaths(dirs)
+        watched_dirs=set()
+        for target in (effects_policy.path(),effects_policy.health_path()):
+            p=Path(target)
+            if p.exists():self._policy_watcher.addPath(str(p))
+            parent=p.parent
+            while not parent.exists() and parent.parent!=parent:
+                parent=parent.parent
+            if parent.exists() and str(parent) not in watched_dirs:
+                watched_dirs.add(str(parent))
+                self._policy_watcher.addPath(str(parent))
+    def _on_policy_changed(self):
+        self._rewatch_policy()
+        forced=effects_policy.forced_tone()
+        current_tone=effects_policy.tone()
+        target_light=effects_policy.light_glass() if forced is None else forced
+        allow_glass=effects_policy.live_capture() and effects_policy.glass_material()
+        if not self.isVisible():
+            self._surface_tone_applied=False
+            return
+        if self.preloading:
+            if (current_tone!=self._preload_tone
+                    or not allow_glass
+                    or (forced is not None and (bool(getattr(self,'_light_surface',False))!=forced
+                        or (self.native_glass is not None and bool(getattr(self.native_glass,'light_surface',False))!=forced)))):
+                self.hide()
+            return
+        if not allow_glass:
+            if self.native_glass is not None:
+                self.release_material()
+            self.apply_surface_tone(target_light)
+            self.update()
+            return
+        if forced is not None and bool(getattr(self,'_light_surface',False))!=forced:
+            self.apply_surface_tone(forced)
+        if self._last_capture is not None:
+            # Rebuild from the original pre-open backdrop; never re-capture the visible window itself.
+            image,screen,region=self._last_capture
+            self.material_revision+=1
+            self.material_pending=(image,screen,region,self.material_revision)
+            self.start_material()
     def release_material(self):
         self.material_revision+=1
         self.material_pending=None
         material=self.native_glass;self.native_glass=None
         if material is not None:material.close()
+        self._surface_tone_applied=False
+    def sync_surface_tone(self):
+        material=self.native_glass
+        if material is None:
+            self.apply_surface_tone(effects_policy.light_glass())
+            return
+        if not getattr(material,'dual_tone',False) and not getattr(material,'render_count',0):return
+        light=bool(getattr(material,'light_surface',False))
+        if getattr(self,'_surface_tone_applied',False) and getattr(self,'_light_surface',False)==light:return
+        self._last_light_surface=light
+        self.apply_surface_tone(light)
+    def apply_surface_tone(self,light):
+        light=bool(light)
+        if getattr(self,'_light_surface',False)==light:
+            self._surface_tone_applied=True;return
+        self._light_surface=light;self._surface_tone_applied=True
+        self.setProperty('lightSurface',light)
+        self.style().unpolish(self);self.style().polish(self)
+        self.set_light_surface(light)
+        calendar=getattr(self,'calendar',None)
+        if calendar is not None and not sip.isdeleted(calendar) and hasattr(calendar,'apply_surface_tone'):
+            calendar.apply_surface_tone(light)
+        palette=self.palette()
+        ink=QtGui.QColor('#142230' if light else '#edf3fa')
+        for role in (QtGui.QPalette.WindowText,QtGui.QPalette.Text,QtGui.QPalette.ButtonText):palette.setColor(role,ink)
+        palette.setColor(QtGui.QPalette.Base,QtGui.QColor('#e8eef4' if light else '#263a50'));self.setPalette(palette)
+        self.update()
     def prepare_material(self,image,screen,region):
+        self._last_capture=(image,screen,region)
         self.material_pending=(image,screen,region,self.material_revision)
         self.start_material()
     def start_material(self):
@@ -126,17 +222,24 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
             from native_glass import NativeGlass
             if revision!=self.material_revision:return None
             if not (effects_policy.live_capture() and effects_policy.glass_material()):raise RuntimeError('glass material disabled by effects tier')
-            return NativeGlass(image,screen,region,adaptive_smoke=True)
+            return NativeGlass(image,screen,region,adaptive_smoke=True,dual_tone=True,previous_light=self._last_light_surface,forced_light=effects_policy.forced_tone())
         def ready(result):
             self.material_loading=False;material=result.get('data') if result['ok'] else None
             if revision==self.material_revision and self.isVisible():
                 if material is not None:
+                    old=self.native_glass
                     self.native_glass=material;self.backdrop=QtGui.QImage()
+                    if old is not None and old is not material:old.close()
+                    self._surface_tone_applied=False
+                    self.sync_surface_tone()
                 else:
                     from glass_widgets import diffuse_backdrop
                     self.backdrop=diffuse_backdrop(image,region.size())
+                    self.apply_surface_tone(effects_policy.light_glass())
                 if self.opening_pending:self.prepare_opening_frame()
-                else:self.update()
+                else:
+                    self.update()
+                    for card in self.findChildren((GlassCard,GlassStatusLabel)):card.update()
             elif material is not None:material.close()
             self.start_material()
         # One active decode and only the latest pending crop. Rapid toggles
@@ -158,12 +261,14 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
             card=self.warmup_cards.pop(0)
             origin=card.mapToGlobal(QtCore.QPoint())+self.material_origin-self.mapToGlobal(QtCore.QPoint())
             self.native_glass.render(QtCore.QRect(origin,card.size()),card.devicePixelRatioF(),card.radius)
+            self.sync_surface_tone()
             self.warmup_timer.start(0);return
         if not self.controls_ready and (self.preloading or self.opening_deadline.isActive()):return
         if self.preloading:self.preload_ready=True;return
         self.opening_deadline.stop()
         self.apply_snapshot(force=True);self.layout().activate()
         self.opening_pending=False
+        self.sync_surface_tone()
         # Repaint without the native clip while opacity is still zero. Painting
         # under the one-pixel mask leaves child backgrounds absent in motion.
         self.clearMask();self.repaint()
@@ -204,7 +309,7 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
         self.opening_deadline.stop()
         self.focus_loss_timer.stop()
         self.popup_motion.stop();self.popup_background=None;self.popup_progress=0.;self.closing=False;self.clearMask();self.setWindowOpacity(1)
-        self.release_material();self.backdrop=QtGui.QImage();self.poll.stop()
+        self.release_material();self._last_capture=None;self.backdrop=QtGui.QImage();self.poll.stop()
         if self.resident:self.idle.stop()
         else:self.idle.start(60000)
         super().hideEvent(event)
@@ -267,7 +372,11 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
             self.focus_loss_timer.stop()
             if self.isVisible() and self.anchor!=anchor:self.hide()
         if self.preloading and not preload:
-            if self.page==page and self.anchor==anchor and self.preload_expiry.isActive():
+            forced=effects_policy.forced_tone()
+            tone_matches=effects_policy.tone()==self._preload_tone
+            if forced is not None:
+                tone_matches=tone_matches and bool(getattr(self,'_light_surface',False))==forced and (self.native_glass is None or bool(getattr(self.native_glass,'light_surface',False))==forced)
+            if self.page==page and self.anchor==anchor and self.preload_expiry.isActive() and tone_matches:
                 self.preloading=False;self.preload_expiry.stop();self.entry=entry
                 self.opening_deadline.start()
                 if not self.controls_ready or time.monotonic()-self.controls_read_at>.75:
@@ -278,7 +387,7 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
             self.hide()
         if preload:
             if self.isVisible():return
-            self.preloading=True;self.preload_ready=False;self.preload_expiry.start(3000)
+            self.preloading=True;self.preload_ready=False;self._preload_tone=effects_policy.tone();self.preload_expiry.start(3000)
         if self.isVisible() and not self.opening_pending and self.anchor==anchor and self.page!=page:
             self.entry=entry;self.closing=False;self.navigate(page);self.raise_();self.activateWindow();self.poll.start()
             if self.backend_factory is SystemBackend:self.audio_events.start()
@@ -299,7 +408,10 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
         if self.page!=page:self.show_page(page)
         if not preload and effects_policy.live_capture():self.opening_deadline.start()
         self.controls_ready=False;self.refresh_controls()
-        self.set_position();self.release_material();self.opening_pending=True;self.capture_backdrop();self.popup_target=self.geometry();self.popup_progress=0.
+        self.set_position();self.release_material();self._last_capture=None
+        if not (effects_policy.live_capture() and effects_policy.glass_material()) or effects_policy.forced_tone() is not None:
+            self.apply_surface_tone(effects_policy.light_glass())
+        self.opening_pending=True;self.capture_backdrop();self.popup_target=self.geometry();self.popup_progress=0.
         # Map at its final geometry without exposing a temporary flat surface.
         # Real glass is prepared once before moving the cached window pixels.
         self.setWindowOpacity(0);self.setMask(QtGui.QRegion(QtCore.QRect(-2,-2,1,1)))
@@ -322,7 +434,7 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
             if viewport.isAncestorOf(card):p.setClipRect(clip)
             p.translate(card.mapTo(self,QtCore.QPoint()))
             if not GlassCard.paint_background(card,p,cached_only=True):
-                popup_style.paint_fallback(p,card.rect(),card.radius)
+                popup_style.paint_fallback(p,card.rect(),card.radius,light=bool(getattr(self,'_light_surface',False)))
             p.restore()
         p.end()
         return image
@@ -376,6 +488,7 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
         if old:old.deleteLater()
         content=QtWidgets.QWidget();content.setObjectName('content');layout=QtWidgets.QVBoxLayout(content);layout.setContentsMargins(0,0,0,0);layout.setSpacing(9)
         self.volume=None;self.output=None;self.mute=None;self.wifi_toggle=None;self.network_list=None;self.power_text=None;self.profile=None;self.summary=None;self.calendar=None
+        self.reset_home_widgets()
         self.reset_audio_details()
         if page=='sound':
             box=self.card(layout);layout.setStretch(0,1);self.build_sound_panel(box)
@@ -393,7 +506,7 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
                 button.clicked.connect(lambda checked=False,p=ident:self.choose_power_profile(p));box.addWidget(button);self.profile_buttons[ident]=(button,title)
             self.profile_note=self.label('',True);self.profile_note.setWordWrap(True);box.addWidget(self.profile_note)
         elif page=='calendar':
-            box=self.card(layout);self.calendar=LunarCalendar();box.addWidget(self.calendar);self.day_text=self.label('');box.addWidget(self.day_text);self.agenda=self.label('',True);box.addWidget(self.agenda)
+            box=self.card(layout);self.calendar=LunarCalendar();self.calendar.apply_surface_tone(getattr(self,'_light_surface',False));box.addWidget(self.calendar);self.day_text=self.label('');box.addWidget(self.day_text);self.agenda=self.label('',True);box.addWidget(self.agenda)
             row=QtWidgets.QHBoxLayout();today=QtWidgets.QPushButton('今天');today.clicked.connect(lambda:self.calendar.setSelectedDate(QtCore.QDate.currentDate()));row.addWidget(today);system=QtWidgets.QPushButton('管理系统日程');system.clicked.connect(self.open_system_calendar);row.addWidget(system);box.addLayout(row)
             self.calendar.currentPageChanged.connect(self.load_calendar);self.calendar.selectionChanged.connect(self.update_calendar_day);self.load_calendar(self.calendar.yearShown(),self.calendar.monthShown())
         if page not in ('wifi','sound'):layout.addStretch()

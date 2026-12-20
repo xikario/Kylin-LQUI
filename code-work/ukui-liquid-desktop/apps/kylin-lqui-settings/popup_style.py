@@ -71,8 +71,8 @@ def shape(rect, radius=RADIUS):
     return path
 
 
-@lru_cache(maxsize=4)
-def _layer(width, height, radius, dpr, flat):
+@lru_cache(maxsize=8)
+def _layer(width, height, radius, dpr, flat, light=False):
     image = G.QImage(math.ceil(width*dpr), math.ceil(height*dpr), G.QImage.Format_ARGB32_Premultiplied)
     image.setDevicePixelRatio(dpr)
     image.fill(C.Qt.transparent)
@@ -80,22 +80,32 @@ def _layer(width, height, radius, dpr, flat):
     painter = G.QPainter(image)
     painter.setRenderHint(G.QPainter.Antialiasing)
     if flat:
-        painter.fillPath(shape(rect, radius), fallback_fill())
-    rim = G.QLinearGradient(rect.topLeft(), rect.bottomRight())
-    rim.setColorAt(0., edge_color())
-    rim.setColorAt(.45, G.QColor(232, 244, 255, 28))
-    rim.setColorAt(1., G.QColor(220, 238, 255, 54))
+        painter.fillPath(shape(rect, radius), G.QColor(242, 247, 252, 238) if light else fallback_fill())
     painter.setBrush(C.Qt.NoBrush)
-    painter.setPen(G.QPen(G.QBrush(rim), EDGE_WIDTH, C.Qt.SolidLine, C.Qt.FlatCap, C.Qt.RoundJoin))
-    inset = EDGE_WIDTH / 2
-    painter.drawPath(shape(rect.adjusted(inset, inset, -inset, -inset), radius-inset))
+    if light:
+        painter.setPen(G.QPen(G.QColor(18, 32, 48, 38), EDGE_WIDTH, C.Qt.SolidLine, C.Qt.FlatCap, C.Qt.RoundJoin))
+        painter.drawPath(shape(rect, radius))
+        highlight = G.QLinearGradient(rect.topLeft(), C.QPointF(rect.left(), rect.top() + min(28.0, rect.height() * .35)))
+        highlight.setColorAt(0., G.QColor(255, 255, 255, 175))
+        highlight.setColorAt(1., G.QColor(255, 255, 255, 36))
+        inset = EDGE_WIDTH / 2
+        painter.setPen(G.QPen(G.QBrush(highlight), EDGE_WIDTH, C.Qt.SolidLine, C.Qt.FlatCap, C.Qt.RoundJoin))
+        painter.drawPath(shape(rect.adjusted(inset, inset, -inset, -inset), radius-inset))
+    else:
+        rim = G.QLinearGradient(rect.topLeft(), rect.bottomRight())
+        rim.setColorAt(0., edge_color())
+        rim.setColorAt(.45, G.QColor(232, 244, 255, 28))
+        rim.setColorAt(1., G.QColor(220, 238, 255, 54))
+        painter.setPen(G.QPen(G.QBrush(rim), EDGE_WIDTH, C.Qt.SolidLine, C.Qt.FlatCap, C.Qt.RoundJoin))
+        inset = EDGE_WIDTH / 2
+        painter.drawPath(shape(rect.adjusted(inset, inset, -inset, -inset), radius-inset))
     painter.end()
     return image
 
 
-def _paint_layer(painter, rect, radius, flat):
+def _paint_layer(painter, rect, radius, flat, light=False):
     device = painter.device()
-    key = (rect.width(), rect.height(), radius, device.devicePixelRatioF(), flat)
+    key = (rect.width(), rect.height(), radius, device.devicePixelRatioF(), flat, bool(light))
     # Each visible card retains its own surface even when neighbouring cards
     # have many different sizes. Temporary image painters use the small LRU.
     if isinstance(device, C.QObject):
@@ -108,19 +118,19 @@ def _paint_layer(painter, rect, radius, flat):
     painter.drawImage(rect.topLeft(), image)
 
 
-def paint_edge(painter, rect, radius=RADIUS):
+def paint_edge(painter, rect, radius=RADIUS, light=False):
     rect = C.QRectF(rect)
     if not rect.isEmpty():
         painter.save()
         painter.setCompositionMode(G.QPainter.CompositionMode_SourceOver)
-        _paint_layer(painter, rect, radius, False)
+        _paint_layer(painter, rect, radius, False, light)
         painter.restore()
 
 
-def paint_fallback(painter, rect, radius=RADIUS):
+def paint_fallback(painter, rect, radius=RADIUS, light=False):
     rect = C.QRectF(rect)
     if not rect.isEmpty():
-        _paint_layer(painter, rect, radius, True)
+        _paint_layer(painter, rect, radius, True, light)
 
 
 def apply_paint_transform(painter, rect, edge, progress):

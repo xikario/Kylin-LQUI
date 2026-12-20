@@ -258,6 +258,7 @@ private:
     QColor m_wallpaperThemeColor;
     QImage m_liquidGlassImage;
     QRect m_liquidGlassGeometry;
+    bool m_liquidLightGlass = false;
     PointerEffect *m_liquidPointerEffect = nullptr;
     QPointF m_liquidGlassPointer {-1000, -1000};
     bool m_compact = false;

@@ -1,5 +1,6 @@
 #include "PanelSystemControls.h"
 #include "ControlCenterLauncher.h"
+#include "../../../shared/effects/EffectsPolicy.h"
 #include <QAbstractButton>
 #include <QDynamicPropertyChangeEvent>
 #include <QKeyEvent>
@@ -23,12 +24,14 @@ void restoreGrid(QLayout *layout,int low,int high){
 }
 
 QPixmap readableIcon(QAbstractButton *button,int pixels){
-    const QString key=QString("lqui-system-%1-%2-%3").arg(button->icon().cacheKey()).arg(pixels).arg(button->isEnabled());QPixmap pixmap;
+    const bool light=LquiEffects::lightGlass();
+    const QString key=QString("lqui-system-%1-%2-%3-%4").arg(button->icon().cacheKey()).arg(pixels).arg(button->isEnabled()).arg(int(light));QPixmap pixmap;
     if(QPixmapCache::find(key,&pixmap))return pixmap;
     QImage image=button->icon().pixmap(pixels,pixels,button->isEnabled()?QIcon::Normal:QIcon::Disabled).toImage().convertToFormat(QImage::Format_ARGB32);
     // Symbolic icons may arrive black from a light UKUI icon theme. Brighten
     // only dark neutral pixels; retain battery and notification status colors.
-    for(int y=0;y<image.height();++y){auto *line=reinterpret_cast<QRgb*>(image.scanLine(y));for(int x=0;x<image.width();++x){const QRgb color=line[x];const int high=qMax(qRed(color),qMax(qGreen(color),qBlue(color))),low=qMin(qRed(color),qMin(qGreen(color),qBlue(color)));if(qAlpha(color)&&high<145&&high-low<45)line[x]=qRgba(217,228,239,qAlpha(color));}}
+    // Light glass rewrites bright neutral glyphs to dark ink; colored pixels stay.
+    for(int y=0;y<image.height();++y){auto *line=reinterpret_cast<QRgb*>(image.scanLine(y));for(int x=0;x<image.width();++x){const QRgb color=line[x];const int high=qMax(qRed(color),qMax(qGreen(color),qBlue(color))),low=qMin(qRed(color),qMin(qGreen(color),qBlue(color)));if(!qAlpha(color)||high-low>=45)continue;if(light){if(low>170)line[x]=qRgba(20,34,48,qAlpha(color));}else if(high<145)line[x]=qRgba(217,228,239,qAlpha(color));}}
     pixmap=QPixmap::fromImage(image);QPixmapCache::insert(key,pixmap);return pixmap;
 }
 QString role(QWidget *widget){
@@ -43,9 +46,13 @@ QString role(QWidget *widget){
 class Capsule:public QWidget {
 public:Capsule(QWidget *parent):QWidget(parent){setObjectName("liquidSystemCapsule");setAttribute(Qt::WA_TransparentForMouseEvents);setAttribute(Qt::WA_TranslucentBackground);}
 protected:void paintEvent(QPaintEvent*)override{
-    QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setPen(QPen(QColor(100,116,139,150),1));p.setBrush(QColor(10,16,23,135));p.drawRoundedRect(QRectF(rect()).adjusted(.5,.5,-.5,-.5),11,11);
+    const bool light=LquiEffects::lightGlass();
+    QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(light?QColor(20,38,58,38):QColor(100,116,139,150),1));
+    p.setBrush(light?QColor(255,255,255,165):QColor(10,16,23,135));
+    p.drawRoundedRect(QRectF(rect()).adjusted(.5,.5,-.5,-.5),11,11);
     const int separator=property("separatorX").toInt();
-    if(separator>0){p.setPen(QColor("#334155"));p.drawLine(separator,(height()-20)/2,separator,(height()+20)/2);}
+    if(separator>0){p.setPen(light?QColor(20,38,58,36):QColor("#334155"));p.drawLine(separator,(height()-20)/2,separator,(height()+20)/2);}
 }
 };
 }
@@ -136,9 +143,10 @@ bool PanelSystemControls::eventFilter(QObject *object,QEvent *event){
     // current native icon ourselves so compact geometry remains stable.
     if(event->type()==QEvent::Paint&&originals.contains(qobject_cast<QAbstractButton*>(object))&&qApp->property("liquidSystemControlsEnabled").toBool()){
         auto *button=qobject_cast<QAbstractButton*>(object);QPainter painter(button);painter.setRenderHints(QPainter::Antialiasing|QPainter::SmoothPixmapTransform);
-        if(button->isDown()){painter.setPen(Qt::NoPen);painter.setBrush(QColor(155,195,230,40));painter.drawRoundedRect(button->rect().adjusted(1,3,-1,-3),7,7);}
+        const bool light=LquiEffects::lightGlass();
+        if(button->isDown()){painter.setPen(Qt::NoPen);painter.setBrush(light?QColor(20,38,58,24):QColor(155,195,230,40));painter.drawRoundedRect(button->rect().adjusted(1,3,-1,-3),7,7);}
         const int size=qMin(20,qMax(16,button->iconSize().width()));const QPixmap icon=readableIcon(button,qCeil(size*button->devicePixelRatioF()));painter.drawPixmap(QRect((button->width()-size)/2,(button->height()-size)/2,size,size),icon);
-        if(button->hasFocus()){painter.setPen(QColor(160,215,245,140));painter.setBrush(Qt::NoBrush);painter.drawRoundedRect(button->rect().adjusted(1,3,-2,-4),6,6);}
+        if(button->hasFocus()){painter.setPen(light?QColor(29,116,216,150):QColor(160,215,245,140));painter.setBrush(Qt::NoBrush);painter.drawRoundedRect(button->rect().adjusted(1,3,-2,-4),6,6);}
         return true;
     }
     if(applying)return false;

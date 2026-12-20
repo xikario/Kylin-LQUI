@@ -242,6 +242,7 @@ QJsonObject Bridge::snapshot(const QString &page) {
         fields.append(field);
     }
     QJsonObject result{{"ok",true},{"module",module},{"page",page},{"fields",fields},{"dirty",dirty},{"modalActive",bool(QApplication::activeModalWidget())}};
+    if(root->property("lquiDiscardOnLeave").toBool()) result["discardOnLeave"]=true;
     if(root->property("settingsCommit").isValid()) {
         result["commitControl"]=root->property("settingsCommit").toString();
         bool applying=false;

@@ -33,7 +33,7 @@ QPainterPath squirclePath(const QRectF &rect, qreal radius);
 // analytic coverage yet. Pass `radius` > 0 for a superellipse card so the
 // highlight stays concentric; pass `radius` <= 0 for a shaped contour and
 // stroke `outline` itself instead of a rectangular corner.
-QImage withEdge(const QImage &image, const QPainterPath &outline, bool clip = true, qreal radius = -1);
+QImage withEdge(const QImage &image, const QPainterPath &outline, bool clip = true, qreal radius = -1, bool lightGlass = false);
 // Bake into the transparent margin outside the logical outline at the source DPR.
 QImage withElevation(const QImage &source, const QPainterPath &outline, qreal taper = 0);
 

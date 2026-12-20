@@ -72,6 +72,7 @@ QAction *execAt(QMenu &menu, QWidget *anchor);
 void showText(const QPoint &globalPos, const QString &text, QWidget *owner = nullptr,
               const QRect &ownerRect = QRect(), int duration = -1);
 void hideText();
+void hideTextImmediate();
 
 class Shell : public QWidget {
 public:
@@ -87,6 +88,7 @@ public:
     void dismiss();
     qreal progress() const { return m_progress; }
     bool isClosing() const { return m_closing; }
+    bool lightSurface() const { return m_lightSurface; }
 protected:
     void paintEvent(QPaintEvent *) override;
     void hideEvent(QHideEvent *) override;
@@ -113,5 +115,7 @@ private:
     QElapsedTimer m_primedAge;
     bool m_tooltip = false;
     bool m_closing = false;
+    bool m_lightSurface = false;
+    int m_lastPopupLight = -1;
 };
 }

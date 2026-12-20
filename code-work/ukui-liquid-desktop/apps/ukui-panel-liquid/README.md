@@ -78,6 +78,8 @@ python3 apps/ukui-panel-liquid/scripts/install.py
 
 自备 SDK 时在 CMake 配置中加 `-DCMAKE_PREFIX_PATH=/path/to/qt5/cmake`；缺少 GL 头文件时另设 `UKUI_LIQUID_GL_INCLUDE_DIR`。普通系统开发环境无需这两个路径。
 
+更新共享弹窗或重编译任务栏后也要运行安装器，不能只复制 `libukuiliquidpanel.so`。启动器内嵌了本次构建的插件校验值；两者不一致时，已运行的旧进程可能正常，但下次登录会以 `plugin-mismatch` 回退原版。注销前运行 `~/.local/bin/ukui-panel-liquid --check-compatibility`，退出码应为 0；不要跳过校验或手改摘要。
+
 安装写入用户级插件、包装器、恢复工具及两个用户自启动入口，**不会立即重启现有面板**。安装前读取全部输入并备份受管目标，备份目录为本模块 `releases/<时间>-<随机后缀>/`。暂存完成后逐文件替换；可捕获的安装异常逆序恢复旧文件、权限和符号链接，若回滚也失败会列出目标及备份位置。多文件替换不是整体原子事务；进程被强制终止时可能需按 `before.json` 手工恢复。
 
 ### 登录时先出现原版任务栏，再切换为液态版

@@ -410,6 +410,7 @@ void PanelLayoutCompat::apply() {
     const QRect target(bounds.x() + (bounds.width() - width) / 2, y, width, m_panel->height());
     if (m_panel->geometry() == target) {
         m_firstLayout = false;
+        m_immediateReady = true;
         m_applying = true; fitTaskbar(); m_applying = false;
         scheduleStrutRepair();
         return;
@@ -424,6 +425,7 @@ void PanelLayoutCompat::apply() {
     m_panel->setProperty("liquidPanelLayoutCorrections", QVariant::fromValue(++m_corrections));
     scheduleStrutRepair();
     m_firstLayout = false;
+    m_immediateReady = true;
     if (qEnvironmentVariableIsSet("UKUI_LIQUID_PANEL_LAYOUT_TRACE"))
         qInfo() << "[PanelLayoutCompat]" << m_name << m_panel->geometry()
                 << "batch" << m_batches << "correction" << m_corrections;
@@ -467,6 +469,13 @@ bool PanelLayoutCompat::eventFilter(QObject *object, QEvent *event) {
         }
         schedule(); break;
     case QEvent::Show:
+        if (widget == m_panel && m_enabled && backend() == Backend::Widget
+            && m_panel->height() > 4
+            && (!m_animationRunning || !m_animationRunning(m_panel))) {
+            apply();
+            break;
+        }
+        schedule(); break;
     case QEvent::LayoutRequest: case QEvent::ScreenChangeInternal:
         schedule(); break;
     default: break;

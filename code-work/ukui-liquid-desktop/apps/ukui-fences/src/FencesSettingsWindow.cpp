@@ -734,7 +734,7 @@ QWidget *FencesSettingsWindow::buildPage(const QString &id) {
         }else if(id=="monitor"){
             group("appearance","外观",10); group("font","字体与字号",20); group("sampling","进程与采样",30);
             group("options","显示选项",40); group("details","",50);
-            mark("monitorSkin","appearance",10);mark("monitorTitle","appearance",20);
+            mark("monitorTitle","appearance",20);
             mark("monitorOpacity","appearance",30);mark("monitorCardGlow","appearance",40);
             mark("monitorFont","font",10);mark("monitorFontSize","font",20);
             mark("monitorSampleInterval","sampling",10);mark("monitorSortBy","sampling",20);

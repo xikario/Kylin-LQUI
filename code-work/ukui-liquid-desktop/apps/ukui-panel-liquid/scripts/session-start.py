@@ -148,7 +148,7 @@ def ensure_panel(log):
     def launch(program):
         return subprocess.Popen([str(program)], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True)
+                                cwd=str(Path.home()), start_new_session=True)
     try:
         child = launch(launcher)
     except OSError:

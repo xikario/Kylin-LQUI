@@ -128,7 +128,7 @@ inline QColor emerald() { return QColor(52, 211, 153); }
 
 // ── 皮肤调色板（一对一参考 ukui-fences SystemMonitor::paletteForSkin） ──
 
-inline SkinPalette paletteForSkin(Skin skin, QColor wallpaperAccent = QColor())
+inline SkinPalette paletteForSkin(Skin skin, const QColor &wallpaperAccent = QColor(), bool lightGlass = false)
 {
     SkinPalette p;
     switch (skin) {
@@ -198,6 +198,29 @@ inline SkinPalette paletteForSkin(Skin skin, QColor wallpaperAccent = QColor())
         break;
 
     case Skin::EcoLiquid:
+        if (lightGlass) {
+            // Crisp light crystal-glass, matching Kylin-LQUI Control Center.
+            p.panelBg     = QColor(246, 250, 255, 224);
+            p.railBg      = QColor(236, 243, 250, 145);
+            p.panelBorder = QColor(20, 38, 58, 36);
+            p.railBorder  = QColor(20, 38, 58, 28);
+            p.separator   = QColor(20, 38, 58, 24);
+            p.textPrimary    = QColor(20, 34, 48, 248);
+            p.textSecondary  = QColor(56, 77, 97);
+            p.textMuted      = QColor(78, 98, 118);
+            p.hoverBg        = QColor(20, 38, 58, 18);
+            p.focusBorder    = QColor(29, 116, 216, 185);
+            p.searchBg       = QColor(255, 255, 255, 195);
+            p.searchBorder   = QColor(20, 38, 58, 34);
+            p.powerNormal    = QColor(205, 42, 62, 235);
+            p.powerHover     = QColor(205, 42, 62, 34);
+            p.avatarGrad1    = QColor(15, 118, 110);
+            p.avatarGrad2    = QColor(29, 116, 216);
+            p.iconPlaceholder = QColor(78, 98, 118);
+            p.accent         = QColor(29, 116, 216);
+            p.isLight = true;
+            break;
+        }
         // V2 snapshot glass: diffuse body plus upstream Snell/rim shader.
         p.panelBg     = QColor(15, 23, 42, 122);
         p.railBg      = QColor(8, 15, 25, 86);

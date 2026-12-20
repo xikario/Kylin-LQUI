@@ -28,6 +28,7 @@ from PyQt5 import QtCore
 
 MOTION_CHOICES = ('system', 'on', 'off')
 LEVEL_CHOICES = ('full', 'balanced', 'lite', 'off')
+TONE_CHOICES = ('auto', 'light', 'dark')
 FAILURE_WINDOW_SECS = 600
 FAILURES_TO_TRIP = 2
 _health_lock = threading.Lock()
@@ -184,6 +185,48 @@ def motion():
     return value if value in MOTION_CHOICES else 'system'
 
 
+def tone():
+    value = str(_settings().value('effects/tone', 'auto'))
+    return value if value in TONE_CHOICES else 'auto'
+
+
+def wallpaper_light():
+    return bool(_read_health().get('wallpaperLight', False))
+
+
+def wallpaper_light_known():
+    return 'wallpaperLight' in _read_health()
+
+
+def global_tone_known():
+    return tone() != 'auto' or wallpaper_light_known()
+
+
+def forced_tone():
+    """Return True/False when the user explicitly locked light/dark, else None."""
+    choice = tone()
+    if choice == 'light':
+        return True
+    if choice == 'dark':
+        return False
+    return None
+
+
+def light_glass():
+    choice = tone()
+    if choice == 'light':
+        return True
+    if choice == 'dark':
+        return False
+    return wallpaper_light()
+
+
+def set_wallpaper_light(light):
+    def edit(health):
+        health['wallpaperLight'] = bool(light)
+    return _edit_health(edit)
+
+
 def system_reduce():
     return _bool(QtCore.QSettings('org.ukui', 'style').value('reduceAnimation', False), False)
 
@@ -258,6 +301,12 @@ def set_motion(value):
     if value not in MOTION_CHOICES:
         raise ValueError('motion must be one of %s' % (MOTION_CHOICES,))
     return _write('effects/motion', value)
+
+
+def set_tone(value):
+    if value not in TONE_CHOICES:
+        raise ValueError('tone must be one of %s' % (TONE_CHOICES,))
+    return _write('effects/tone', value)
 
 
 def set_gpu_allowed(value):

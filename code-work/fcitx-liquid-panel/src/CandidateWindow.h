@@ -79,6 +79,10 @@ private:
     int m_captures=0, m_renders=0, m_pressed=-1, m_wheel=0;
     QColor backdropColor(const QRect &area, QColor overlay=Qt::transparent) const;
     LquiEffects::Level m_materialLevel = LquiEffects::Level::Full;
+    LquiEffects::Tone m_materialTone = LquiEffects::Tone::Auto;
+    int m_lastPopupLight = -1;
+    bool m_materialLight = false;
+    bool m_materialToneKnown = false;
     bool m_preview=false;
     int m_previewWidth=0;
     CandidateConfig m_config;

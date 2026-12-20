@@ -22,9 +22,119 @@
 #include <QDrag>
 #include <QMimeData>
 #include <QDropEvent>
+#include <QPainter>
+#include <QPixmapCache>
+#include <QtMath>
 #include <algorithm>
 #include <functional>
 #include <dlfcn.h>
+
+namespace {
+bool isSystemTrayRole(const QWidget *widget) {
+    if(!widget)return false;
+    const QString identity=widget->accessibleName();
+    return identity.endsWith("_ukui-sidebar")
+        || identity.endsWith("_kylin-nm")
+        || identity.endsWith("_ukui-volume-control-applet-qt")
+        || identity.endsWith("_ukui-power-manager-tray")
+        || identity.endsWith("_ukui-bluetooth")
+        || identity.endsWith("_ukui-search");
+}
+
+QPixmap readableOverflowIcon(QAbstractButton *button,int pixels,bool light) {
+    const bool sysRole=isSystemTrayRole(button);
+    const QString key=QStringLiteral("lqui-overflow-%1-%2-%3-%4-%5")
+        .arg(button->icon().cacheKey()).arg(pixels).arg(button->isEnabled()).arg(int(light)).arg(int(sysRole));
+    QPixmap cached;
+    if(QPixmapCache::find(key,&cached))return cached;
+    const QPixmap src=button->icon().pixmap(pixels,pixels,button->isEnabled()?QIcon::Normal:QIcon::Disabled);
+    if(src.isNull())return src;
+    QImage image=src.toImage().convertToFormat(QImage::Format_ARGB32);
+    int visibleCount=0,chromaCount=0,maxAlpha=0,opaqueNeutralCount=0;
+    int lumaHist[256]={};
+    qreal neutralAlphaSum=0.0,neutralLumaSum=0.0;
+    for(int y=0;y<image.height();++y){
+        const auto *line=reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        for(int x=0;x<image.width();++x){
+            const QRgb c=line[x];
+            const int a=qAlpha(c);
+            if(a<20)continue;
+            ++visibleCount;
+            if(a>maxAlpha)maxAlpha=a;
+            const int r=qRed(c),g=qGreen(c),b=qBlue(c);
+            const int high=qMax(r,qMax(g,b)),low=qMin(r,qMin(g,b));
+            if(high-low>=36){
+                ++chromaCount;
+            }else{
+                const qreal luma=0.2126*r+0.7152*g+0.0722*b;
+                neutralAlphaSum+=a;
+                neutralLumaSum+=a*luma;
+                if(a>=120){
+                    ++lumaHist[qBound(0,qRound(luma),255)];
+                    ++opaqueNeutralCount;
+                }
+            }
+        }
+    }
+    if(visibleCount==0){
+        QPixmapCache::insert(key,src);
+        return src;
+    }
+    const bool monochrome=(chromaCount*100<=visibleCount*12);
+    bool twoToneNeutral=false;
+    if(opaqueNeutralCount>0){
+        int minL=255,maxL=0;
+        for(int i=0;i<256;++i){
+            if(lumaHist[i]>0){
+                if(i<minL)minL=i;
+                if(i>maxL)maxL=i;
+            }
+        }
+        if(maxL-minL>=85){
+            const int mid=(minL+maxL)/2;
+            int lowBand=0,highBand=0;
+            for(int i=0;i<=mid-25;++i)lowBand+=lumaHist[i];
+            for(int i=mid+25;i<256;++i)highBand+=lumaHist[i];
+            twoToneNeutral=(lowBand*100>=opaqueNeutralCount*8
+                            && highBand*100>=opaqueNeutralCount*8);
+        }
+    }
+    if(twoToneNeutral || (!monochrome && !sysRole)){
+        QPixmapCache::insert(key,src);
+        return src;
+    }
+    const qreal avgLuma=neutralAlphaSum>0?(neutralLumaSum/neutralAlphaSum):0.0;
+    const qreal alphaBoost=(monochrome && maxAlpha>0 && maxAlpha<165)?qMin(2.4,165.0/qreal(maxAlpha)):1.0;
+    for(int y=0;y<image.height();++y){
+        auto *line=reinterpret_cast<QRgb *>(image.scanLine(y));
+        for(int x=0;x<image.width();++x){
+            const QRgb c=line[x];
+            const int a=qAlpha(c);
+            if(a==0)continue;
+            const int r=qRed(c),g=qGreen(c),b=qBlue(c);
+            const int high=qMax(r,qMax(g,b)),low=qMin(r,qMin(g,b));
+            if(high-low>=36)continue;
+            if(light){
+                const bool recolorAllNeutral=monochrome && avgLuma>120.0;
+                if(recolorAllNeutral || (!monochrome && low>155))
+                    line[x]=qRgba(20,34,48,qMin(255,qRound(a*alphaBoost)));
+                else if(alphaBoost>1.0)
+                    line[x]=qRgba(high>120?20:r,high>120?34:g,high>120?48:b,qMin(255,qRound(a*alphaBoost)));
+            }else{
+                const bool recolorAllNeutral=monochrome && avgLuma<145.0;
+                if(recolorAllNeutral || (!monochrome && high<145))
+                    line[x]=qRgba(232,240,249,qMin(255,qRound(a*alphaBoost)));
+                else if(alphaBoost>1.0)
+                    line[x]=qRgba(low<145?232:r,low<145?240:g,low<145?249:b,qMin(255,qRound(a*alphaBoost)));
+            }
+        }
+    }
+    QPixmap out=QPixmap::fromImage(image);
+    out.setDevicePixelRatio(src.devicePixelRatio());
+    QPixmapCache::insert(key,out);
+    return out;
+}
+}
 
 // GIO is already loaded by OEM QGSettings. Resolve its stable public C API so
 // the style also loads on Qt hosts without GSettings development packages.
@@ -299,6 +409,34 @@ protected:
             && static_cast<QKeyEvent *>(event)->key()==Qt::Key_Escape)cancelOpen();
         auto *button=qobject_cast<QWidget *>(object);
         if(button && button->inherits("StatusNotifierButton")) {
+            if(event->type()==QEvent::Paint && m_buttons.contains(button)) {
+                auto *abstract=qobject_cast<QAbstractButton *>(button);
+                if(!abstract || abstract->icon().isNull())return false;
+                QPainter painter(abstract);
+                painter.setRenderHints(QPainter::Antialiasing|QPainter::SmoothPixmapTransform);
+                const bool light=m_popup?m_popup->lightSurface():false;
+                if(abstract->isDown()){
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(light?QColor(20,38,58,34):QColor(155,195,230,44));
+                    painter.drawRoundedRect(abstract->rect().adjusted(2,2,-2,-2),8,8);
+                }else if(abstract->underMouse()){
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(light?QColor(20,38,58,18):QColor(255,255,255,24));
+                    painter.drawRoundedRect(abstract->rect().adjusted(2,2,-2,-2),8,8);
+                }
+                const QSize raw=abstract->iconSize();
+                const int base=(raw.isValid() && raw.width()>0 && raw.height()>0)?qMin(raw.width(),raw.height()):22;
+                const int avail=qMax(16,qMin(abstract->width(),abstract->height())-8);
+                const int size=qBound(16,base,avail);
+                const QPixmap icon=readableOverflowIcon(abstract,qCeil(size*abstract->devicePixelRatioF()),light);
+                painter.drawPixmap(QRect((abstract->width()-size)/2,(abstract->height()-size)/2,size,size),icon);
+                if(abstract->hasFocus()){
+                    painter.setPen(light?QColor(29,116,216,150):QColor(160,215,245,140));
+                    painter.setBrush(Qt::NoBrush);
+                    painter.drawRoundedRect(abstract->rect().adjusted(2,2,-2,-2),7,7);
+                }
+                return true;
+            }
             if(event->type()==QEvent::Enter && m_popup->isVisible() && !m_popup->isClosing() && m_buttons.contains(button)) {
                 if(m_hoverButton!=button)clearHoverTip();
                 m_hoverButton=button;
@@ -466,7 +604,7 @@ private:
         QPointer<TrayOverflow> guard(this);m_dragSource=button;m_suppressRelease=true;
         QPointer<QDrag> drag=new QDrag(button);auto *mime=new QMimeData;mime->setData(dragMime(),QByteArray("move"));drag->setMimeData(mime);
         if(auto *tool=qobject_cast<QAbstractButton *>(button)) {
-            drag->setPixmap(tool->icon().pixmap(QSize(32,32)));tool->setDown(false);
+            drag->setPixmap(readableOverflowIcon(tool,32,m_popup?m_popup->lightSurface():false));tool->setDown(false);
         }
         drag->exec(Qt::MoveAction);if(drag)drag->deleteLater();
         if(guard)m_dragSource.clear();

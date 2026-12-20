@@ -50,13 +50,19 @@ PanelAgent::PanelAgent(CandidateWindow &window,QObject *parent)
     m_submenu.setObjectName("liquidInputMethodMenu");
     // Only supply readable foreground colors. Material, corners, rim,
     // spacing and motion belong to the shared LiquidPopup module.
-    QPalette palette=m_menu.palette();
-    palette.setColor(QPalette::WindowText,QColor(241,245,252));
-    palette.setColor(QPalette::Text,QColor(241,245,252));
-    palette.setColor(QPalette::ButtonText,QColor(241,245,252));
-    palette.setColor(QPalette::HighlightedText,Qt::white);
-    m_menu.setPalette(palette); m_submenu.setPalette(palette);
-    const auto followPanelTheme=[] {
+    const auto applyMenuInk=[this] {
+        const QColor ink=LquiEffects::lightGlass()?QColor(20,34,48):QColor(241,245,252);
+        QPalette palette=m_menu.palette();
+        palette.setColor(QPalette::WindowText,ink);
+        palette.setColor(QPalette::Text,ink);
+        palette.setColor(QPalette::ButtonText,ink);
+        palette.setColor(QPalette::HighlightedText,Qt::white);
+        m_menu.setPalette(palette); m_submenu.setPalette(palette);
+    };
+    applyMenuInk();
+    LquiEffects::onChanged(this,applyMenuInk);
+    const auto followPanelTheme=[applyMenuInk] {
+        applyMenuInk();
         // Use the same saved menu preferences as the desktop panel host.
         QSettings settings(QDir::homePath()+"/.config/ukui/liquid-panel.ini",QSettings::IniFormat);
         LiquidPopup::theme().highlight=qBound(0.,settings.value("appearance/highlight",.55).toDouble(),1.);

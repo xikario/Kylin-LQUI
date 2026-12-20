@@ -93,9 +93,9 @@ private:
     void syncPanelEntry();
     void captureBackdrop();
     void rebuildGlass();
-    void startGlass(const QImage &capture,const QByteArray &signature,const QSize &physical,qreal dpr);
+    void startGlass(const QImage &capture,const QByteArray &signature,const QSize &physical,qreal dpr,int forcedLight=-1);
     void adoptGlass(const QByteArray &signature);
-    void refreshColors();
+    void refreshColors(int forcedLight=-1);
     QRect preferencesGeometry(QSize size) const;
     void scheduleHide();
     void setStatus(const QString &text);
@@ -134,7 +134,8 @@ private:
     QRect placementFor(const QSize &requested,const QRect &anchor) const;
     QRect panelAnchor;
     int popupEdge=3;
-    bool panelHosted=false,lightSurface=false;
+    bool panelHosted=false,lightSurface=false,materialLightSurface=false;
+    int lastPopupLight=-1;
     int answerIndex=-1,builds=0;
     qint64 compactDismissedAt=0;
     qreal shown=0;

@@ -27,6 +27,7 @@ protected:
     void showEvent(QShowEvent *) override;
     void hideEvent(QHideEvent *) override;
     void extendMenu(QMenu &) override;
+    void onMaterialPolarityChanged() override;
 private:
     void reload();
     void refreshIfNeeded();

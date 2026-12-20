@@ -16,6 +16,7 @@
 #include "DesktopCanvas.h"
 #include "FileClipboard.h"
 #include "MenuStyle.h"
+#include "Palette.h"
 #include "VideoWallpaperRegion.h"
 
 #include <QPainter>
@@ -268,6 +269,19 @@ void FenceWidget::invalidateGlassCache()
     update();
 }
 
+QColor FenceWidget::readableInk(const QColor &preferred) const
+{
+    if (!m_liquidGlassEnabled || m_glassImage.isNull()) return preferred;
+    // Older layouts persisted a near-white colour even when only the title
+    // size changed. Preserve the user's ink on disk and on compatible glass.
+    const bool light = LquiEffects::lightGlass();
+    const QColor body = light ? QColor(204, 206, 210) : QColor(68, 70, 73);
+    const QColor visible = Palette::mix(body, preferred, preferred.alphaF());
+    if (Palette::contrast(visible, body) >= Palette::SecondaryTextContrast)
+        return preferred;
+    return light ? QColor(20, 34, 48) : QColor(238, 243, 250);
+}
+
 // ── 属性设置 ─────────────────────────────────────────────
 
 void FenceWidget::setTitle(const QString &t)
@@ -480,14 +494,12 @@ void FenceWidget::setCollapsed(bool c)
     setGeometry(start);
     updateShapeMask();
     const int target = c ? TITLE_H : m_expandedH;
-    // Expanding settles with a small spring past the stop; collapsing glides
-    // in without one, so the title never dips below its own height.
-    QEasingCurve curve(c ? QEasingCurve::InOutCubic : QEasingCurve::OutBack);
-    if (!c) curve.setOvershoot(0.9);
-    m_collapseAnimation->setEasingCurve(curve);
+    // Smooth critically-damped glide without bottom-strip overshoot stretching.
+    // InOutCubic keeps gentle ease-in/out symmetry for both collapsing and expanding.
+    m_collapseAnimation->setEasingCurve(QEasingCurve::InOutCubic);
     const int span = qMax(1, m_expandedH - TITLE_H);
-    m_collapseAnimation->setDuration(LiquidPopup::Motion::duration(LiquidPopup::Motion::Slow,
-        qreal(qAbs(target - height())) / span, 120));
+    m_collapseAnimation->setDuration(LiquidPopup::Motion::duration(LiquidPopup::Motion::Normal,
+        qreal(qAbs(target - height())) / span, 140));
     m_collapseAnimation->setStartValue(start);
     m_collapseAnimation->setEndValue(QRect(x(), y(), width(), target));
     m_collapseAnimation->start();
@@ -1760,13 +1772,22 @@ void FenceWidget::prepareGlassCache()
             // Keep the analytic shader for ordinary fences. Magnetic contours use
             // their original mask and extend to the widget edge.
             const QRect body = shaped ? rect() : bgPath.boundingRect().toAlignedRect();
-            auto panel = canvas->renderLiquidGlass(body.translated(pos()),FenceMaterial::Radius,
-                                                   shaped ? bgPath : QPainterPath(),true);
+            const qreal effectiveRadius = qMin(FenceMaterial::Radius, qMin<qreal>(body.width(), body.height()) * 0.5);
+            auto panel = canvas->renderLiquidGlass(body.translated(pos()), effectiveRadius,
+                                                   shaped ? bgPath : QPainterPath(), true);
             if (panel.isNull()) return;
-            // GPU SDF and the CPU antialiased mask already own coverage.
-            panel = GlassFinish::withEdge(GlassFinish::withScrim(panel,GlassFinish::scrim()),
-                                          bgPath.translated(-body.topLeft()),
-                                          /*clip=*/false, shaped ? -1.0 : FenceMaterial::Radius);
+            const bool lightGlass = LquiEffects::lightGlass();
+            const QPainterPath localPath = bgPath.translated(-body.topLeft());
+            if (lightGlass) {
+                panel = LiquidMaterial::localReadabilityVeil(panel, localPath, true, 0.44, 8);
+                panel = GlassFinish::withEdge(panel, localPath, /*clip=*/false,
+                                              shaped ? -1.0 : effectiveRadius, true);
+            } else {
+                // GPU SDF and the CPU antialiased mask already own coverage.
+                panel = GlassFinish::withEdge(GlassFinish::withScrim(panel,GlassFinish::scrim()),
+                                              localPath,
+                                              /*clip=*/false, shaped ? -1.0 : effectiveRadius, false);
+            }
             if (shaped) {
                 m_glassImage = panel;
             } else {
@@ -1776,7 +1797,7 @@ void FenceWidget::prepareGlassCache()
                 padded.setDevicePixelRatio(dpr);
                 padded.fill(Qt::transparent);
                 { QPainter inset(&padded); inset.drawImage(body.topLeft(), panel); }
-                m_glassImage = GlassFinish::withElevation(padded, bgPath, FenceMaterial::Radius);
+                m_glassImage = GlassFinish::withElevation(padded, bgPath, effectiveRadius);
             }
             qInfo().noquote() << QStringLiteral("[glass] fence %1x%2 rebuilt in %3 ms")
                 .arg(width()).arg(height()).arg(timer.elapsed());
@@ -1791,54 +1812,47 @@ void FenceWidget::paintCollapseDrawer(QPainter &p)
 {
     const qreal dpr = m_collapseSnapshot.devicePixelRatio();
     const qreal fullH = m_collapseSnapshot.height() / dpr;
-    const qreal w = width(), h = height(), sw = m_collapseSnapshot.width();
-    constexpr qreal rim = 10;
-    p.setClipPath(fenceShapePath(m_liquidGlassEnabled), Qt::IntersectClip);
+    const qreal w = width(), h = height();
+    const QPainterPath clipPath = fenceShapePath(m_liquidGlassEnabled);
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
     p.setRenderHint(QPainter::SmoothPixmapTransform);
-    // Panel: keep glyphs at their size and carry the rounded lower rim with
-    // the edge. During the spring overshoot stretch a thin strip above it.
-    if (h <= fullH) {
-        p.drawPixmap(0, 0, m_collapseSnapshot);
-        if (h < fullH && h > TITLE_H + rim)
-            p.drawPixmap(QRectF(0, h - rim, w, rim), m_collapseSnapshot,
-                         QRectF(0, (fullH - rim) * dpr, sw, rim * dpr));
-    } else {
-        p.drawPixmap(QRectF(0, 0, w, fullH - rim), m_collapseSnapshot,
-                     QRectF(0, 0, sw, (fullH - rim) * dpr));
-        p.drawPixmap(QRectF(0, fullH - rim, w, h - fullH), m_collapseSnapshot,
-                     QRectF(0, (fullH - rim - 2) * dpr, sw, 2 * dpr));
-        p.drawPixmap(QRectF(0, h - rim, w, rim), m_collapseSnapshot,
-                     QRectF(0, (fullH - rim) * dpr, sw, rim * dpr));
-    }
+    p.setClipPath(clipPath, Qt::IntersectClip);
+    p.drawPixmap(0, 0, m_collapseSnapshot);
 
     const qreal t = qBound(0.0, (h - TITLE_H) / qMax(1.0, fullH - TITLE_H), 1.0);
-    const qreal motion = qSin(M_PI * t); // 0 at rest, strongest mid-pull
-    // Content rides on the drawer's lower edge and tucks under the title.
-    if (!m_collapseContent.isNull()) {
+    // Clear content cleanly before the drawer closes into the title bar.
+    const qreal c = qBound(0.0, (t - 0.20) / 0.65, 1.0);
+    const qreal contentAlpha = c * c;
+    const qreal slideY = -(1.0 - t) * 10.0;
+    if (!m_collapseContent.isNull() && contentAlpha > 0.01 && h > TITLE_H + 4) {
         p.save();
         p.setClipRect(QRectF(0, TITLE_H, w, qMax(0.0, h - TITLE_H)), Qt::IntersectClip);
-        p.setOpacity(qBound(0.0, t * 1.5 - 0.15, 1.0));
-        p.drawPixmap(QPointF(m_collapseContentPos) + QPointF(0, h - fullH), m_collapseContent);
+        p.setOpacity(contentAlpha);
+        p.drawPixmap(QPointF(m_collapseContentPos.x(), m_collapseContentPos.y() + slideY), m_collapseContent);
         p.restore();
     }
-    if (motion > 0.01 && h > TITLE_H + 2) {
-        // Shadow where content slides under the title, and a light lip on the
-        // edge being pulled.
-        QLinearGradient tuck(0, TITLE_H, 0, TITLE_H + 10);
-        tuck.setColorAt(0, QColor(0, 0, 0, qRound(70 * motion)));
-        tuck.setColorAt(1, Qt::transparent);
-        p.fillRect(QRectF(0, TITLE_H, w, qMin(10.0, h - TITLE_H)), tuck);
-        QLinearGradient lip(0, h - 9, 0, h);
-        lip.setColorAt(0, Qt::transparent);
-        lip.setColorAt(1, QColor(255, 255, 255, qRound(42 * motion)));
-        p.fillRect(QRectF(0, qMax<qreal>(TITLE_H, h - 9), w, 9), lip);
-        p.setPen(QPen(QColor(255, 255, 255, qRound(90 * motion)), 1));
-        p.drawLine(QLineF(rim, h - 0.5, w - rim, h - 0.5));
+    p.restore();
+
+    // Stroke a crisp continuous rim matching the resting glass card so the
+    // moving bottom edge and corners stay sealed at every height.
+    const bool lightGlass = m_liquidGlassEnabled && LquiEffects::lightGlass();
+    p.save();
+    p.setClipping(false);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(lightGlass ? QColor(20, 38, 58, 44) : QColor(255, 255, 255, 58), 1.0));
+    p.drawPath(clipPath);
+    const QRectF bounds = clipPath.boundingRect();
+    const qreal radius = qMin(FenceMaterial::Radius, qMin(bounds.width(), bounds.height()) * 0.5);
+    if (bounds.width() > 4 && bounds.height() > 4) {
+        p.setPen(QPen(lightGlass ? QColor(255, 255, 255, 170) : QColor(255, 255, 255, 36), 1.0));
+        p.drawPath(GlassFinish::squirclePath(bounds.adjusted(1., 1., -1., -1.), qMax<qreal>(0., radius - 1.)));
     }
     // The chevron turns with the drawer: down when shut, up when open.
-    p.setClipping(false);
     paintFold(p, QPointF(w-kFoldInset,TITLE_H/2.+(m_liquidGlassEnabled ? 5*t : 0)),
-              m_hasTitleFont ? m_titleFontColor : QColor(Qt::white), t, false);
+              readableInk(m_hasTitleFont ? m_titleFontColor : QColor(Qt::white)), t, false);
+    p.restore();
 }
 
 void FenceWidget::paintEvent(QPaintEvent *event)
@@ -1905,8 +1919,9 @@ void FenceWidget::paintEvent(QPaintEvent *event)
 
     // Keep the personal badge and typeface, with a small status dot only
     // when the user has cleared the badge. Count follows the actual text.
+    const bool lightGlass = glass && LquiEffects::lightGlass();
     int titleX = qMax(glass ? 18 : 14, magneticContentInset());
-    const QColor ink = m_hasTitleFont ? m_titleFontColor : QColor(Qt::white);
+    const QColor ink = readableInk(m_hasTitleFont ? m_titleFontColor : QColor(Qt::white));
     const int centerY = TITLE_H/2 + (glass && !m_collapsed ? 5 : 0);
     if (hasTitleIcon()) {
         const int side = 18;
@@ -1915,7 +1930,7 @@ void FenceWidget::paintEvent(QPaintEvent *event)
         titleX += side + 7;
     } else {
         p.setPen(Qt::NoPen);
-        p.setBrush(glass ? QColor(132,232,215) : ink);
+        p.setBrush(lightGlass ? QColor(15, 118, 110) : (glass ? QColor(132,232,215) : ink));
         p.drawEllipse(QPointF(titleX+9,centerY),3.5,3.5);
         titleX += 25;
     }
@@ -1946,7 +1961,7 @@ void FenceWidget::paintEvent(QPaintEvent *event)
     if (showCount) {
         const int x=titleX+qMin(textWidth,titleMetrics.horizontalAdvance(caption))+8;
         QColor secondary=ink;
-        secondary.setAlphaF(ink.alphaF()*.74);
+        secondary.setAlphaF(ink.alphaF()*(lightGlass ? .84 : .74));
         p.setPen(secondary);
         p.setFont(countFont);
         p.drawText(QRect(x,centerY-TITLE_H/2,countWidth,TITLE_H),flags,count);
@@ -1966,7 +1981,7 @@ void FenceWidget::paintEvent(QPaintEvent *event)
         const int thumbY = contentTop()
             + (trackH - thumbH) * m_scrollOffset / maxOffset;
         p.setPen(Qt::NoPen);
-        p.setBrush(QColor(255, 255, 255, 80));
+        p.setBrush(lightGlass ? QColor(20, 38, 58, 72) : QColor(255, 255, 255, 80));
         p.drawRoundedRect(width() - 8, thumbY, 4, thumbH, 2, 2);
     }
 

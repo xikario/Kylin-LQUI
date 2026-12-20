@@ -50,6 +50,7 @@ public:
     void applyX11Immunity();
     bool isMenuVisible() const { return m_visible; }
     bool isLiquidTheme() const { return m_skin == Skin::EcoLiquid; }
+    const SkinPalette &activePalette() const { return m_palette; }
     qreal glassLuminanceAt(const QRectF &menuRect) const;
     bool paintGlassControl(QPainter &p,const QWidget *owner,const QRectF &rect,
                            qreal radius,qreal hover,bool pressed=false);
@@ -163,6 +164,9 @@ private:
         const std::shared_ptr<AppRemovalTarget> &target);
     bool m_palettePending = false;
     bool m_paletteApplying = false;
+    bool m_adaptiveLightSurface = false;
+    int m_lastPopupLight = -1;
+    bool effectiveLightSurface() const;
     QColor m_wallpaperAccent;
     void showAppContextMenu(const AppEntry &app, const QPoint &globalPos);
     void movePinnedApp(int fromIndex, int toIndex);

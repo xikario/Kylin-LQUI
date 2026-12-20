@@ -127,6 +127,25 @@ def record(state):
         pass
 
 
+def check_panel_install(state):
+    # A running panel may still map the previous (unlinked) plugin. Verify the
+    # next launch once per health report, not on every live window sample.
+    launcher = Path.home()/'.local/bin/ukui-panel-liquid'
+    try:
+        result = subprocess.run([str(launcher), '--check-compatibility'],
+                                capture_output=True, timeout=5)
+        reason = result.stderr.strip() if result.returncode else b''
+        state['panelLaunchReady'] = result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        reason = b''
+        state['panelLaunchReady'] = False
+    if not state['panelLaunchReady']:
+        state['ok'] = False
+        state['errors'].append('液态任务栏插件与启动器校验不一致，请成套重新安装后再登录。'
+                               if reason == b'plugin-mismatch' else
+                               '液态任务栏启动检查未通过，请检查安装、兼容性或崩溃保护状态。')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--wait', type=int, default=0)
@@ -152,6 +171,7 @@ def main():
                 state['errors'].append('状态稳定不足 2 秒')
             break
         time.sleep(.5)
+    check_panel_install(state)
     print(json.dumps(state,ensure_ascii=False,indent=2))
     if args.record:
         record(state)

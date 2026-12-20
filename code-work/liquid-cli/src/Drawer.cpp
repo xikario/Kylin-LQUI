@@ -4,6 +4,7 @@
 #include "PetEntry.h"
 #include <QDBusConnection>
 #include "DockPopupMotion.h"
+#include "../../ukui-liquid-desktop/shared/effects/EffectsPolicy.h"
 #include "PopupStyle.h"
 #include "LiquidPopup.h"
 #include "StationDrop.h"
@@ -15,6 +16,7 @@
 #include "DropActions.h"
 #include <QMimeDatabase>
 #include "NextKdeGlassView.h"
+#include "LiquidMaterial.h"
 #include "LiquidOpticsRenderer.h"
 #include <QApplication>
 #include <QClipboard>
@@ -186,6 +188,22 @@ Drawer::Drawer(Settings config,QString conversationFolder):QWidget(nullptr,Qt::T
     connect(&fadeAnimation,&QVariantAnimation::valueChanged,this,[this](const QVariant &v){fade=v.toReal();update();});
     connect(&fadeAnimation,&QVariantAnimation::finished,this,[this]{fade=1;previousMaterial=QImage();update();});
     qApp->installEventFilter(this);
+    LquiEffects::onChanged(this, [this]{
+        if (isVisible() && !lastCapture.isNull()) {
+            rebuildGlass();
+        } else {
+            const bool targetLight = LquiEffects::lightGlass();
+            refreshColors(targetLight ? 1 : 0);
+            if (materialLightSurface != targetLight || LquiEffects::tone() == LquiEffects::Tone::Auto) {
+                ++openSerial;
+                fadeAnimation.stop(); fade = 1;
+                material = QImage(); previousMaterial = QImage();
+                lastSignature.clear();
+                materialSize = QSize();
+            }
+        }
+        update();
+    });
 }
 Drawer::~Drawer(){quitting=true;delete preferences.data();backend->disconnect(this);backend->stop();persist();delete edge;}
 
@@ -383,7 +401,7 @@ void Drawer::updateContext() {
     const qint64 limit=qint64(limitK)*1000;const qint64 tokens=history.contextTokens;
     contextButton->setText("上下文 "+kilo(tokens)+" / "+QString::number(limitK)+"K");
     contextButton->setToolTip(contextButton->text()+" · 点击压缩");
-    contextButton->setStyleSheet(tokens>=limit?"color:#ffd59a;":"");
+    contextButton->setStyleSheet(tokens>=limit?(lightSurface?"color:#b45309;":"color:#ffd59a;"):"");
     if(tokens>=limit&&tokens>=compactDismissedAt+kDismissStepTokens&&!backend->compacting())showCompactNotice();
 }
 void Drawer::showCompactNotice() {
@@ -511,7 +529,8 @@ void Drawer::positionEdge() {
 void Drawer::captureBackdrop() {
     if(!chatCharacter.isEmpty())return;
     if(!(LquiEffects::liveCapture()&&LquiEffects::glassMaterial())){
-        ++openSerial;fadeAnimation.stop();fade=1;material=QImage();previousMaterial=QImage();lastCapture=QImage();lastSignature.clear();return;
+        ++openSerial;fadeAnimation.stop();fade=1;material=QImage();previousMaterial=QImage();lastCapture=QImage();lastSignature.clear();
+        refreshColors(LquiEffects::lightGlass()?1:0);return;
     }
     const QRect target=targetGeometry();
     QScreen *screen=QGuiApplication::screenAt(target.center());if(!screen)screen=currentScreen(this);
@@ -520,12 +539,15 @@ void Drawer::captureBackdrop() {
     const qreal dpr=qMin(2.,devicePixelRatioF());
     const QSize physical(qRound(target.width()*dpr),qRound(target.height()*dpr));
     QImage capture=screen->grabWindow(0,target.x()-screenGeo.x(),target.y()-screenGeo.y(),target.width(),target.height()).toImage();
-    if(capture.isNull()){material=QImage();previousMaterial=QImage();lastCapture=QImage();lastSignature.clear();update();return;}
+    if(capture.isNull()){material=QImage();previousMaterial=QImage();lastCapture=QImage();lastSignature.clear();refreshColors(LquiEffects::lightGlass()?1:0);update();return;}
     if(capture.size()!=physical)capture=capture.scaled(physical,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
     capture.setDevicePixelRatio(dpr);lastCapture=capture;
     const QByteArray sig=PopupStyle::backdropSignature(capture);
-    if(!material.isNull()&&materialSize==physical&&PopupStyle::signatureClose(sig,lastSignature)){update();return;}
-    startGlass(capture,sig,physical,dpr);
+    const bool targetLight=LquiEffects::resolvePopupLight(LiquidMaterial::sampleImageLuminance(capture),lastPopupLight);
+    lastPopupLight=targetLight?1:0;
+    if(lightSurface!=targetLight)refreshColors(targetLight?1:0);
+    if(!material.isNull()&&materialSize==physical&&materialLightSurface==targetLight&&PopupStyle::signatureClose(sig,lastSignature)){update();return;}
+    startGlass(capture,sig,physical,dpr,targetLight?1:0);
 }
 void Drawer::rebuildGlass() {
     if(lastCapture.isNull())return;
@@ -533,14 +555,21 @@ void Drawer::rebuildGlass() {
     const QSize physical(qRound(target.width()*dpr),qRound(target.height()*dpr));
     QImage capture=lastCapture.size()==physical?lastCapture:lastCapture.scaled(physical,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
     capture.setDevicePixelRatio(dpr);lastSignature.clear();
-    startGlass(capture,PopupStyle::backdropSignature(capture),physical,dpr);
+    const bool targetLight=LquiEffects::resolvePopupLight(LiquidMaterial::sampleImageLuminance(capture),lastPopupLight);
+    lastPopupLight=targetLight?1:0;
+    if(lightSurface!=targetLight)refreshColors(targetLight?1:0);
+    startGlass(capture,PopupStyle::backdropSignature(capture),physical,dpr,targetLight?1:0);
 }
-void Drawer::startGlass(const QImage &capture,const QByteArray &signature,const QSize &physical,qreal dpr) {
+void Drawer::startGlass(const QImage &capture,const QByteArray &signature,const QSize &physical,qreal dpr,int forcedLight) {
     const quint64 serial=++openSerial;
+    const bool targetLight=forcedLight>=0?(forcedLight!=0):LquiEffects::resolvePopupLight(LiquidMaterial::sampleImageLuminance(capture),lastPopupLight);
+    lastPopupLight=targetLight?1:0;
     fadeAnimation.stop();fade=1;previousMaterial=QImage();
-    material=PopupStyle::standIn(capture,physical,dpr,PopupStyle::Radius);materialSize=physical;
+    materialLightSurface=targetLight;
+    material=PopupStyle::standIn(capture,physical,dpr,PopupStyle::Radius,targetLight);materialSize=physical;
     if(!launcherMaterial)launcherMaterial=std::make_unique<NextKdeGlassView>(this);
     launcherMaterial->setRadius(PopupStyle::Radius);++builds;
+    launcherMaterial->setLightSurface(targetLight);
     launcherMaterial->setBackdropAsync(capture,false,[owner=QPointer<Drawer>(this),serial,signature]{
         if(owner&&owner->openSerial==serial)owner->adoptGlass(signature);
     });
@@ -553,24 +582,28 @@ void Drawer::adoptGlass(const QByteArray &signature) {
     if(!opened||duration<=0||previousMaterial.isNull()){previousMaterial=QImage();fade=1;update();return;}
     fadeAnimation.stop();fadeAnimation.setDuration(duration);fadeAnimation.setStartValue(0.);fadeAnimation.setEndValue(1.);fade=0;fadeAnimation.start();update();
 }
-void Drawer::refreshColors() {
-    lightSurface=false;   // the popup glass is always dark-toned
+void Drawer::refreshColors(int forcedLight) {
+    lightSurface=forcedLight>=0?(forcedLight!=0):LquiEffects::lightGlass();
     const bool pet=!chatCharacter.isEmpty();
     const auto c=UiColors::chat(lightSurface,chatCharacter);setPalette(c.palette(palette()));
+    const QString hover=lightSurface?QStringLiteral("rgba(15,118,110,26)"):QStringLiteral("rgba(130,190,170,35)");
+    const QString pressed=lightSurface?QStringLiteral("rgba(15,118,110,40)"):QStringLiteral("rgba(130,190,170,65)");
+    const QString noticeBtn=lightSurface?QStringLiteral("rgba(15,118,110,26)"):QStringLiteral("rgba(130,190,170,45)");
+    const QString scroll=lightSurface?QStringLiteral("rgba(20,38,58,85)"):QStringLiteral("rgba(145,175,185,100)");
     setStyleSheet(QString(
         "QWidget#liquidCliDrawer{color:%1;} QLabel{background:transparent;color:%1;}"
         "QLabel#folderCliLink{color:%2;font-size:12px;} QLabel#drawerTitle{font-size:17px;font-weight:600;} QLabel#cliStatus{color:%2;font-size:11px;padding-top:3px;}"
         "QPushButton{background:transparent;border:0;border-radius:9px;padding:4px 8px;color:%1;}"
-        "QPushButton:hover{background:rgba(130,190,170,35);} QPushButton:pressed,QPushButton:checked{background:rgba(130,190,170,65);}"
+        "QPushButton:hover{background:%6;} QPushButton:pressed,QPushButton:checked{background:%7;}"
         "QPushButton:disabled{color:%2;background:transparent;}"
         "QPushButton:focus{border:1px solid %3;} QPushButton#earlierMessages{color:%2;font-size:12px;}"
         "QPushButton#contextButton{color:%2;font-size:11px;padding:3px 8px;border-radius:10px;}"
         "QFrame#notice{background:%4;border:1px solid %5;border-radius:14px;}"
-        "QFrame#notice QPushButton{background:rgba(130,190,170,45);border-radius:9px;padding:5px 10px;}"
+        "QFrame#notice QPushButton{background:%8;border-radius:9px;padding:5px 10px;}"
         "QScrollArea,QWidget#chatViewport,QWidget#chatContent{background:transparent;border:0;}"
-        "QScrollBar:vertical{background:transparent;width:7px;} QScrollBar::handle:vertical{background:rgba(145,175,185,100);min-height:24px;border-radius:3px;}"
+        "QScrollBar:vertical{background:transparent;width:7px;} QScrollBar::handle:vertical{background:%9;min-height:24px;border-radius:3px;}"
         "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;} QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:transparent;}")
-        .arg(c.text,c.muted,c.accent,c.field,c.border));
+        .arg(c.text,c.muted,c.accent,c.field,c.border,hover,pressed,noticeBtn,scroll));
     if(pet)setStyleSheet(styleSheet()+QString(
         "QLabel#drawerTitle{color:%1;font-weight:700;font-size:18px;}"
         "QLabel#cliStatus{color:%2;font-size:11px;padding:0;}"
@@ -625,8 +658,8 @@ void Drawer::paintEvent(QPaintEvent *) {
     if(!material.isNull()) {
         if(fade<1&&!previousMaterial.isNull())p.drawImage(rect(),previousMaterial);
         p.setOpacity(previousMaterial.isNull()?1.:fade);p.drawImage(rect(),material);p.setOpacity(1);
-        PopupStyle::paintEdge(p,QRectF(rect()),PopupStyle::Radius);
-    } else PopupStyle::paintFallback(p,QRectF(rect()),PopupStyle::Radius);
+        PopupStyle::paintEdge(p,QRectF(rect()),PopupStyle::Radius,LquiEffects::lightGlass());
+    } else PopupStyle::paintFallback(p,QRectF(rect()),PopupStyle::Radius,LquiEffects::lightGlass());
 }
 
 QRect Drawer::openingAnchor(const QRect &supplied) const {

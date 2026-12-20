@@ -55,6 +55,7 @@ public:
     void setFenceColor(const QColor &c);
     void setLiquidGlassEnabled(bool enabled);
     bool liquidGlassEnabled() const { return m_liquidGlassEnabled; }
+    QColor readableInk(const QColor &preferred) const;
     void invalidateGlassCache();
     void setEditMode(bool edit);
     void setCollapsed(bool c);

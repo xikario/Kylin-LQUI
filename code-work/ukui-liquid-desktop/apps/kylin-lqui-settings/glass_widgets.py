@@ -2,12 +2,21 @@
 from PyQt5 import QtCore,QtGui,QtWidgets
 import effects_policy,popup_style
 
-def glyph(name,color='#e6edf7',size=22):
+def surface_ink(widget=None,light='#142230',dark='#e6edf7'):
+    """Ink for glyphs on dual-tone glass; reads the window `lightSurface` property."""
+    if widget is not None:
+        window=widget.window() if hasattr(widget,'window') else None
+        if bool(widget.property('lightSurface')) or (window is not None and bool(window.property('lightSurface'))):
+            return light
+    return dark
+
+def glyph(name,color=None,size=22,widget=None):
     """Line icon drawn as a vector at whatever device size Qt asks for.
 
     `size` is kept for callers; it no longer fixes a bitmap. A fixed 2x bitmap
     was resampled on 125%/150% screens and looked soft and stepped.
     """
+    if color is None:color=surface_ink(widget)
     return QtGui.QIcon(_GlyphEngine(name,color))
 
 def _draw_glyph(p,name,color):
@@ -78,10 +87,20 @@ class AudioDeviceButton(QtWidgets.QPushButton):
         self.name_label=QtWidgets.QLabel();self.name_label.setWordWrap(True);self.name_label.setTextFormat(QtCore.Qt.PlainText);self.name_label.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents);text.addWidget(self.name_label)
         self.detail_label=QtWidgets.QLabel();self.detail_label.setWordWrap(True);self.detail_label.setTextFormat(QtCore.Qt.PlainText);self.detail_label.setProperty('muted',True);self.detail_label.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents);text.addWidget(self.detail_label);self.detail_label.hide()
         self.current_label=QtWidgets.QLabel();self.current_label.setFixedWidth(30);self.current_label.setAlignment(QtCore.Qt.AlignCenter);self.current_label.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents);row.addWidget(self.current_label)
+        self.apply_surface_ink()
+    def apply_surface_ink(self):
+        ink=surface_ink(self)
+        if ink=='#142230':
+            self.name_label.setStyleSheet('color:#142230;background:transparent;')
+            self.detail_label.setStyleSheet('color:#3c5064;background:transparent;')
+            self.current_label.setStyleSheet('color:#0f766e;background:transparent;')
+        else:
+            self.name_label.setStyleSheet('');self.detail_label.setStyleSheet('');self.current_label.setStyleSheet('')
     def set_device(self,name,current,detail='',description=''):
         import re
         self.name_label.setText(re.sub(r' \(echo cancelled with .+\)$','（回声消除）',name));self.detail_label.setText(detail);self.detail_label.setVisible(bool(detail));self.setToolTip('\n'.join(filter(None,(description or name,detail))))
         self.current_label.setText('当前' if current else '');self.setAccessibleName(name+('，'+detail if detail else '')+('，当前设备' if current else '，选择设备'))
+        self.apply_surface_ink()
         self.setMinimumHeight(self.heightForWidth(self.width()));self.updateGeometry()
         if self.property('current')!=current:
             self.setProperty('current',current);self.style().unpolish(self);self.style().polish(self);self.update()
@@ -128,7 +147,7 @@ class GlassCard(QtWidgets.QFrame):
             cached=getattr(native,'cached',lambda *args:None)(QtCore.QRect(origin,self.size()),self.devicePixelRatioF(),self.radius)
             return None if cached is None or cached.isNull() else ('native',cached.cacheKey())
         image=getattr(self.owner,'backdrop',QtGui.QImage());start=getattr(self.owner,'backdrop_origin',QtCore.QPoint())
-        return ('fallback',image.cacheKey(),origin.x()-start.x(),origin.y()-start.y(),self.width(),self.height())
+        return ('fallback',image.cacheKey(),origin.x()-start.x(),origin.y()-start.y(),self.width(),self.height(),bool(getattr(self.owner,'_light_surface',False)))
     def paintEvent(self,event):
         if getattr(self.owner,'popup_background',None) is not None:return
         painter=QtGui.QPainter(self)
@@ -143,9 +162,12 @@ class GlassCard(QtWidgets.QFrame):
         if native:
             image=(getattr(native,'cached',lambda *args:None) if cached_only else native.render)(QtCore.QRect(origin,self.size()),self.devicePixelRatioF(),self.radius)
             if image is not None and not image.isNull():
-                p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform);p.drawImage(self.rect(),image);popup_style.paint_edge(p,self.rect(),self.radius);return True
+                sync=getattr(self.owner,'sync_surface_tone',None)
+                if callable(sync):sync()
+                light=bool(getattr(self.owner,'_light_surface',False))
+                p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform);p.drawImage(self.rect(),image);popup_style.paint_edge(p,self.rect(),self.radius,light=light);return True
             if cached_only:return False
-        popup_style.paint_fallback(p,self.rect(),self.radius)
+        popup_style.paint_fallback(p,self.rect(),self.radius,light=bool(getattr(self.owner,'_light_surface',False)))
         return True
     def set_active(self,value):
         if self.accent!=value:self.accent=value;self.update()
@@ -175,7 +197,11 @@ def diffuse_backdrop(full, size):
     return image.scaled(size,QtCore.Qt.IgnoreAspectRatio,QtCore.Qt.SmoothTransformation)
 
 def blurred_capture(owner,async_native=False):
-    if not (effects_policy.live_capture() and effects_policy.glass_material()):return QtGui.QImage()
+    allow_glass=effects_policy.live_capture() and effects_policy.glass_material()
+    forced=effects_policy.forced_tone()
+    if hasattr(owner,'apply_surface_tone') and (not allow_glass or forced is not None):
+        owner.apply_surface_tone(effects_policy.light_glass())
+    if not allow_glass:return QtGui.QImage()
     screen=QtWidgets.QApplication.screenAt(owner.geometry().center()) or QtWidgets.QApplication.primaryScreen()
     area=screen.geometry();region=getattr(owner,'backdrop_region',owner.geometry()).intersected(area);offset=region.topLeft()-area.topLeft()
     full=screen.grabWindow(0,offset.x(),offset.y(),region.width(),region.height())
@@ -188,7 +214,7 @@ def blurred_capture(owner,async_native=False):
         return QtGui.QImage()
     try:
         from native_glass import NativeGlass
-        owner.native_glass=NativeGlass(full.toImage(),area,region)
+        owner.native_glass=NativeGlass(full.toImage(),area,region,dual_tone=True,forced_light=forced)
     except (OSError,RuntimeError,AttributeError):owner.native_glass=None
     return QtGui.QImage() if owner.native_glass else diffuse_backdrop(full,region.size())
 
@@ -201,7 +227,9 @@ class CardChevron(QtWidgets.QAbstractButton):
     def leaveEvent(self,event):self.update();super().leaveEvent(event)
     def paintEvent(self,event):
         p=QtGui.QPainter(self);p.setRenderHint(QtGui.QPainter.Antialiasing)
-        color=QtGui.QColor('#b7dcfa' if self.hasFocus() else '#f1f6fc' if self.underMouse() or self.isDown() else '#bfccd9')
+        light=surface_ink(self)=='#142230'
+        if light:color=QtGui.QColor('#0f766e' if self.hasFocus() else '#142230' if self.underMouse() or self.isDown() else '#3c5064')
+        else:color=QtGui.QColor('#b7dcfa' if self.hasFocus() else '#f1f6fc' if self.underMouse() or self.isDown() else '#bfccd9')
         p.setPen(QtGui.QPen(color,1.7,QtCore.Qt.SolidLine,QtCore.Qt.RoundCap,QtCore.Qt.RoundJoin));p.setBrush(QtCore.Qt.NoBrush)
         center=QtCore.QPointF(self.width()/2+(1 if self.isDown() else 0),self.height()/2)
         p.drawPolyline(QtGui.QPolygonF([center+QtCore.QPointF(-2.5,-4.5),center+QtCore.QPointF(2,0),center+QtCore.QPointF(-2.5,4.5)]))

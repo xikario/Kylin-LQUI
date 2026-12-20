@@ -40,6 +40,7 @@ private:
     bool effectiveEnabled() const { return m_enabled && LquiEffects::glassMaterial(); }
     bool m_enabled=true, m_reducedMotion=false, m_followWallpaper=true;
     bool m_dockAdaptive=true,m_dockClickFeedback=true,m_dockMagnification=false;
+    bool m_dockHoverBubble=true;
     LiquidPopup::SurfaceStyle m_surface;
     qreal m_refraction=3.5;
     qreal m_clarity=0, m_liquidStrength=1, m_transparency=.35;

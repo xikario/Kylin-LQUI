@@ -5,8 +5,8 @@ from PyQt5 import QtCore,QtGui
 _libraries={}
 
 class NativeGlass:
-    def __init__(self,image,screen,region=None,adaptive_smoke=False):
-        self.handle=None;self.cache={};self.render_count=0;self.adaptive_smoke=False
+    def __init__(self,image,screen,region=None,adaptive_smoke=False,dual_tone=False,previous_light=None,forced_light=None):
+        self.handle=None;self.cache={};self.render_count=0;self.adaptive_smoke=False;self.dual_tone=False;self.light_surface=False
         candidate=Path(os.environ['LQUI_NATIVE_GLASS_LIBRARY']) if os.environ.get('LQUI_NATIVE_GLASS_LIBRARY') else Path(__file__).with_name('liblqui-glass-bridge.so')
         if not candidate.is_file() and not os.environ.get('LQUI_NATIVE_GLASS_LIBRARY'):candidate=Path(__file__).resolve().parents[1]/'ukui-panel-liquid/build/liblqui-glass-bridge.so'
         key=str(candidate)
@@ -24,6 +24,20 @@ class NativeGlass:
         if adaptive_smoke and hasattr(self.library,'lqui_glass_set_adaptive_smoke'):
             setter=self.library.lqui_glass_set_adaptive_smoke;setter.argtypes=[ctypes.c_void_p,ctypes.c_int];setter.restype=None
             setter(self.handle,1);self.adaptive_smoke=True
+        if hasattr(self.library,'lqui_glass_is_light_surface'):
+            probe=self.library.lqui_glass_is_light_surface;probe.argtypes=[ctypes.c_void_p];probe.restype=ctypes.c_int
+        if forced_light is not None and hasattr(self.library,'lqui_glass_set_forced_light'):
+            setter=self.library.lqui_glass_set_forced_light;setter.argtypes=[ctypes.c_void_p,ctypes.c_int];setter.restype=None
+            setter(self.handle,1 if forced_light else 0);self.dual_tone=True
+        elif dual_tone and hasattr(self.library,'lqui_glass_set_dual_tone_hint'):
+            setter=self.library.lqui_glass_set_dual_tone_hint;setter.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_int];setter.restype=None
+            hint=-1 if previous_light is None else (1 if previous_light else 0)
+            setter(self.handle,1,hint);self.dual_tone=True
+        elif dual_tone and hasattr(self.library,'lqui_glass_set_dual_tone'):
+            setter=self.library.lqui_glass_set_dual_tone;setter.argtypes=[ctypes.c_void_p,ctypes.c_int];setter.restype=None
+            setter(self.handle,1);self.dual_tone=True
+        if self.dual_tone and hasattr(self.library,'lqui_glass_is_light_surface'):
+            self.light_surface=bool(self.library.lqui_glass_is_light_surface(self.handle))
     def render(self,rect,dpr,radius,*,fence_preset=None):
         key=(rect.x(),rect.y(),rect.width(),rect.height(),dpr,radius)
         render=self.library.lqui_glass_render
@@ -43,6 +57,8 @@ class NativeGlass:
             output.setDevicePixelRatio(dpr)
             if len(self.cache)>=32:self.cache.clear()
             self.cache[key]=output;self.render_count+=1
+            if self.dual_tone and hasattr(self.library,'lqui_glass_is_light_surface'):
+                self.light_surface=bool(self.library.lqui_glass_is_light_surface(self.handle))
         return self.cache[key]
     def cached(self,rect,dpr,radius):
         """Return an already baked surface without capture, shader or cache work."""

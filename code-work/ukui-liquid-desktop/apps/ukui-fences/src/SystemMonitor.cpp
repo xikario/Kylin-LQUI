@@ -169,7 +169,14 @@ SystemMonitor::SystemMonitor(QWidget *parent)
         return false;
     }, 16);
     m_liquidPointerEffect->setEnabled(m_skin == Skin::Liquid && LquiEffects::pointerLight());
-    LquiEffects::onChanged(this,[this]{ m_liquidPointerEffect->setEnabled(m_skin == Skin::Liquid && LquiEffects::pointerLight()); });
+    LquiEffects::onChanged(this,[this]{
+        m_liquidPointerEffect->setEnabled(m_skin == Skin::Liquid && LquiEffects::pointerLight());
+        if (m_skin == Skin::Liquid) {
+            m_liquidGlassImage = {};
+            m_liquidGlassGeometry = {};
+            update();
+        }
+    });
     refreshStats();
 
     m_timer.setTimerType(Qt::VeryCoarseTimer);
@@ -755,12 +762,20 @@ SystemMonitor::Palette SystemMonitor::paletteForSkin() const
     }
     case Skin::Liquid:
         // The Snell material is sampled once from the desktop wallpaper;
-        // these light cards preserve contrast for live metrics and labels.
-        palette = { QColor(14, 22, 34, 82), QColor(23, 31, 43, 68),
-                    QColor(232, 244, 255, 46), QColor(250, 252, 255),
-                    QColor(206, 219, 234), QColor(139, 190, 255),
-                    QColor(101, 226, 176), QColor(255, 207, 120),
-                    QColor(235, 246, 255, 24) };
+        // dual-state polarity switches between clear light glass and dark glass.
+        if (m_liquidLightGlass) {
+            palette = { QColor(246, 250, 255, 178), QColor(255, 255, 255, 128),
+                        QColor(20, 38, 58, 36), QColor(20, 34, 48),
+                        QColor(60, 80, 100), QColor(29, 99, 184),
+                        QColor(15, 138, 95), QColor(184, 107, 8),
+                        QColor(20, 38, 58, 32) };
+        } else {
+            palette = { QColor(14, 22, 34, 82), QColor(23, 31, 43, 68),
+                        QColor(232, 244, 255, 46), QColor(250, 252, 255),
+                        QColor(206, 219, 234), QColor(139, 190, 255),
+                        QColor(101, 226, 176), QColor(255, 207, 120),
+                        QColor(235, 246, 255, 24) };
+        }
         break;
     case Skin::Dark:
     default:
@@ -798,7 +813,7 @@ void SystemMonitor::refreshWallpaperTheme()
     const QColor sampled = wallpaperSampleColor();
     if (sampled.isValid())
         m_wallpaperThemeColor = sampled;
-    if (m_skin == Skin::Wallpaper)
+    if (m_skin == Skin::Wallpaper || m_skin == Skin::Liquid)
         update();
     emit appearanceChanged();
 }
@@ -854,7 +869,7 @@ void SystemMonitor::drawMetricCard(QPainter &p, const QRect &rect,
                                    const QColor &accent,
                                    const QVector<double> &history, bool hasCoreBars)
 {
-    const Palette colors = paletteForSkin();
+    Palette colors = paletteForSkin();
     if (m_premiumAesthetics) {
         QLinearGradient grad(rect.topLeft(), rect.bottomRight());
         QColor cStart = colors.card;
@@ -963,8 +978,8 @@ void SystemMonitor::updateHitRects()
     const int y = 12;
     const int h = 30;
     m_settingsRect = QRect(logicalWidth() - 46, y, 30, h);
-    m_skinRect = QRect(m_settingsRect.left() - 38, y, 30, h);
-    m_toggleRect = QRect(m_skinRect.left() - 92, y, 84, h);
+    m_skinRect = QRect();
+    m_toggleRect = QRect(m_settingsRect.left() - 92, y, 84, h);
     m_optimizeRect = QRect(m_toggleRect.left() - 98, y, 90, h);
 
     if(!m_compact) {
@@ -1009,8 +1024,6 @@ void SystemMonitor::drawHeader(QPainter &p, const Palette &colors)
     drawButton(p, m_toggleRect,
                m_compact ? QStringLiteral("展开视图")
                          : QStringLiteral("紧凑模式"),
-               colors.text, colors.card, colors.border);
-    drawButton(p, m_skinRect, QStringLiteral("◈"),
                colors.text, colors.card, colors.border);
     drawButton(p, m_settingsRect, QStringLiteral("⚙"),
                colors.cpu, QColor(colors.cpu.red(), colors.cpu.green(),
@@ -1166,24 +1179,36 @@ void SystemMonitor::paintEvent(QPaintEvent *event)
     painter.setClipRegion(event->region());
     painter.setRenderHint(QPainter::Antialiasing);
     painter.scale(m_scale, m_scale);
-    const Palette colors = paletteForSkin();
+    Palette colors = paletteForSkin();
 
     if (m_skin == Skin::Liquid) {
         if (m_liquidGlassImage.isNull() || m_liquidGlassGeometry != geometry()) {
             if (auto *canvas = qobject_cast<DesktopCanvas *>(parentWidget())) {
                 const qreal inset=CohesiveGlass::DesktopInset;
                 const auto outline=GlassFinish::squirclePath(QRectF(rect()).adjusted(inset,inset,-inset,-inset),CohesiveGlass::CardRadius);
-                m_liquidGlassImage=GlassFinish::withEdge(GlassFinish::withScrim(canvas->renderLiquidGlass(geometry(),CohesiveGlass::CardRadius,outline),GlassFinish::scrim()),outline,false,CohesiveGlass::CardRadius);
-                QVector<QColor> cells;const auto sample=m_liquidGlassImage.scaled(12,8,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_ARGB32);
-                for(int y=1;y<sample.height()-1;++y)for(int x=1;x<sample.width()-1;++x)if(sample.pixelColor(x,y).alpha()>200)cells.append(sample.pixelColor(x,y));
-                const qreal lift=::Palette::toneLift(cells,::Palette::SecondaryTextContrast+.05,Qt::white);
-                if(lift>0)m_liquidGlassImage=LiquidMaterial::bodyTone(m_liquidGlassImage,qMin(1.,lift+.004),outline);
+                m_liquidLightGlass = LquiEffects::lightGlass();
+                QImage base = canvas->renderLiquidGlass(geometry(), CohesiveGlass::CardRadius, outline);
+                if (m_liquidLightGlass) {
+                    base = LiquidMaterial::localReadabilityVeil(base, outline, true, 0.38, 8);
+                    m_liquidGlassImage = GlassFinish::withEdge(base, outline, false, CohesiveGlass::CardRadius, true);
+                    QVector<QColor> cells;const auto sample=m_liquidGlassImage.scaled(12,8,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_ARGB32);
+                    for(int y=1;y<sample.height()-1;++y)for(int x=1;x<sample.width()-1;++x)if(sample.pixelColor(x,y).alpha()>200)cells.append(sample.pixelColor(x,y));
+                    const qreal lift=::Palette::toneLift(cells,::Palette::SecondaryTextContrast+.05,QColor(20,34,48));
+                    if(lift>0)m_liquidGlassImage=LiquidMaterial::bodyTone(m_liquidGlassImage,qMin(1.,lift+.004),outline,8,QColor(248,251,255));
+                } else {
+                    m_liquidGlassImage=GlassFinish::withEdge(GlassFinish::withScrim(base,GlassFinish::scrim()),outline,false,CohesiveGlass::CardRadius,false);
+                    QVector<QColor> cells;const auto sample=m_liquidGlassImage.scaled(12,8,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_ARGB32);
+                    for(int y=1;y<sample.height()-1;++y)for(int x=1;x<sample.width()-1;++x)if(sample.pixelColor(x,y).alpha()>200)cells.append(sample.pixelColor(x,y));
+                    const qreal lift=::Palette::toneLift(cells,::Palette::SecondaryTextContrast+.05,Qt::white);
+                    if(lift>0)m_liquidGlassImage=LiquidMaterial::bodyTone(m_liquidGlassImage,qMin(1.,lift+.004),outline);
+                }
                 m_liquidGlassGeometry = geometry();
                 if (!m_liquidGlassImage.isNull())
                     VideoWallpaperRegion::publish(
                         this, VideoWallpaperRegion::coverage(m_liquidGlassImage, devicePixelRatioF()));
             }
         }
+        colors = paletteForSkin();
         if (!m_liquidGlassImage.isNull()) {
             painter.setRenderHint(QPainter::SmoothPixmapTransform);
             painter.drawImage(QRectF(0, 0, logicalWidth(), logicalHeight()),
@@ -1389,7 +1414,8 @@ void SystemMonitor::setSkin(Skin skin)
 void SystemMonitor::resetVisualDefaults(QWidget *settingsPage)
 {
     if (settingsPage) {
-        settingsPage->findChild<QComboBox*>("monitorSkin")->setCurrentIndex(int(Skin::Liquid));
+        if (auto *skinCombo = settingsPage->findChild<QComboBox*>("monitorSkin"))
+            skinCombo->setCurrentIndex(int(Skin::Liquid));
         settingsPage->findChild<QLineEdit*>("monitorTitle")->setText(defaultWidgetTitle());
         settingsPage->findChild<QComboBox*>("monitorFont")->setCurrentIndex(0);
         settingsPage->findChild<QSpinBox*>("monitorFontSize")->setValue(9);
@@ -1675,12 +1701,6 @@ QWidget *SystemMonitor::createSettingsPage(QWidget *parent)
     dialog.setMinimumWidth(500);
     auto *layout = new QFormLayout(&dialog);
 
-    auto *skinChoice=new QComboBox(&dialog);
-    skinChoice->setObjectName("monitorSkin");
-    skinChoice->addItems({"深色","浅色","赛博","毛玻璃","壁纸取色","液态玻璃"});
-    skinChoice->setCurrentIndex(static_cast<int>(m_skin));
-    layout->addRow("外观皮肤：",skinChoice);
-
     auto *titleEdit = new QLineEdit(m_widgetTitle, &dialog);
     titleEdit->setObjectName("monitorTitle");
     titleEdit->setMaxLength(40);
@@ -1760,14 +1780,14 @@ QWidget *SystemMonitor::createSettingsPage(QWidget *parent)
     resourceHint->setProperty("settingsUiCollapsible",true);
     dialog.setProperty("settingsManagesDraft",true);
     auto values=[=] {return QVariantList{titleEdit->text(),fontCombo->currentIndex(),fontSize->value(),
-        skinChoice->currentIndex(),opacitySlider->value(),intervalSpin->value(),sort->currentIndex(),
+        opacitySlider->value(),intervalSpin->value(),sort->currentIndex(),
         compact->isChecked(),framework->isChecked(),premiumCheck->isChecked()};};
     const auto stored=[this] {return QVariantList{m_widgetTitle,m_widgetFontFamily,m_widgetFontSize,m_windowOpacity,
         int(m_skin),m_compact,m_premiumAesthetics,m_statIntervalSec,m_sortByMemory,m_showFramework};};
     auto initialState=std::make_shared<QVariantList>(stored());
     auto baseline=std::make_shared<QVariantList>(values());
     auto dirty=[=,&dialog] {dialog.setProperty("settingsDirty", values()!=*baseline || dialog.property("resetVisualScale").toBool());};
-    for(auto *combo:{skinChoice,fontCombo,sort})connect(combo,QOverload<int>::of(&QComboBox::currentIndexChanged),&dialog,dirty);
+    for(auto *combo:{fontCombo,sort})connect(combo,QOverload<int>::of(&QComboBox::currentIndexChanged),&dialog,dirty);
     for(auto *spin:{intervalSpin,fontSize})connect(spin,QOverload<int>::of(&QSpinBox::valueChanged),&dialog,dirty);
     for(auto *check:{compact,framework,premiumCheck})connect(check,&QCheckBox::toggled,&dialog,dirty);
     connect(opacitySlider,&QSlider::valueChanged,&dialog,dirty);
@@ -1794,9 +1814,9 @@ QWidget *SystemMonitor::createSettingsPage(QWidget *parent)
             dialog.setProperty("resetVisualScale",false);
         }
         setCompact(compact->isChecked());
-        // 应用新的采样周期
+        // 应用新的采样周期，外观统一归口全局液态玻璃
         m_timer.setInterval(statIntervalMs());
-        setSkin(static_cast<Skin>(skinChoice->currentIndex()));
+        setSkin(Skin::Liquid);
         saveSettings();
         refreshStats();
         update();
@@ -1831,32 +1851,6 @@ void SystemMonitor::mousePressEvent(QMouseEvent *event)
         }
         if (m_toggleRect.contains(logicalPos)) {
             setCompact(!m_compact);
-            event->accept();
-            return;
-        }
-        if (m_skinRect.contains(logicalPos)) {
-            QMenu menu(this);
-            MenuStyle::applyVenturaContextMenu(&menu);
-            QAction *dark = menu.addAction(QStringLiteral("极客碳黑"));
-            QAction *light = menu.addAction(QStringLiteral("优雅亮白"));
-            QAction *cyber = menu.addAction(QStringLiteral("赛博霓虹"));
-            QAction *glass = menu.addAction(QStringLiteral("晶莹玻璃"));
-            QAction *wallpaper =
-                menu.addAction(QStringLiteral("壁纸自动取色"));
-            QAction *liquid = menu.addAction(QStringLiteral("NextKDE 液态玻璃"));
-            const QRect anchor(mapToGlobal(QPoint(qRound(m_skinRect.left()*m_scale),
-                                                  qRound(m_skinRect.top()*m_scale))),
-                               QSize(qRound(m_skinRect.width()*m_scale),qRound(m_skinRect.height()*m_scale)));
-            QAction *chosen = LiquidPopup::execAt(menu,anchor);
-            if (chosen == dark) setSkin(Skin::Dark);
-            else if (chosen == light) setSkin(Skin::Light);
-            else if (chosen == cyber) setSkin(Skin::Cyber);
-            else if (chosen == glass) setSkin(Skin::Glass);
-            else if (chosen == liquid) setSkin(Skin::Liquid);
-            else if (chosen == wallpaper) {
-                refreshWallpaperTheme();
-                setSkin(Skin::Wallpaper);
-            }
             event->accept();
             return;
         }
@@ -1997,14 +1991,6 @@ void SystemMonitor::contextMenuEvent(QContextMenuEvent *event)
     QAction *sort=menu.addAction(m_sortByMemory?QStringLiteral("按 CPU 排序"):QStringLiteral("按内存排序"));
     QAction *settings =
         menu.addAction(QStringLiteral("小组件设置"));
-    QMenu *skins = menu.addMenu(QStringLiteral("窗口皮肤"));
-    MenuStyle::applyVenturaContextMenu(skins);
-    QAction *dark = skins->addAction(QStringLiteral("极客碳黑"));
-    QAction *light = skins->addAction(QStringLiteral("优雅亮白"));
-    QAction *cyber = skins->addAction(QStringLiteral("赛博霓虹"));
-    QAction *glass = skins->addAction(QStringLiteral("晶莹玻璃"));
-    QAction *wallpaper = skins->addAction(QStringLiteral("壁纸自动取色"));
-    QAction *liquid = skins->addAction(QStringLiteral("NextKDE 液态玻璃"));
     menu.addSeparator();
     QAction *close = menu.addAction(QStringLiteral("隐藏小组件"));
 
@@ -2017,20 +2003,6 @@ void SystemMonitor::contextMenuEvent(QContextMenuEvent *event)
     else if(chosen==sort){m_sortByMemory=!m_sortByMemory;saveSettings();refreshStats();}
     else if (chosen == settings)
         showSettingsDialog();
-    else if (chosen == dark)
-        setSkin(Skin::Dark);
-    else if (chosen == light)
-        setSkin(Skin::Light);
-    else if (chosen == cyber)
-        setSkin(Skin::Cyber);
-    else if (chosen == glass)
-        setSkin(Skin::Glass);
-    else if (chosen == liquid)
-        setSkin(Skin::Liquid);
-    else if (chosen == wallpaper) {
-        refreshWallpaperTheme();
-        setSkin(Skin::Wallpaper);
-    }
     else if (chosen == close)
         emit closeRequested();
 }

@@ -642,11 +642,13 @@ DesktopCanvas::DesktopCanvas(QWidget *parent)
     LquiEffects::onChanged(this,[this]{
         const bool glass=effectiveFenceLiquidGlass();
         if(!glass){m_fenceGlassRenderer.reset();m_fenceGlassWallpaperKey=-1;}
-        for(auto *fence:m_fences)fence->setLiquidGlassEnabled(glass);
+        for(auto *fence:m_fences){fence->setLiquidGlassEnabled(glass);fence->invalidateGlassCache();}
         if(glass&&!m_fences.isEmpty())prepareFenceGlass();
+        if(m_monitor)m_monitor->refreshWallpaperTheme();
+        emit glassFinishChanged();
         const bool reduce=effectiveReduceMotion();
         if(LiquidPopup::theme().reducedMotion!=reduce){LiquidPopup::theme().reducedMotion=reduce;emit reduceMotionChanged(reduce);}
-        for(auto *fence:findChildren<FenceWidget*>())fence->update();
+        for(auto *fence:findChildren<FenceWidget*>()){fence->update();for(auto *icon:fence->findChildren<DesktopIcon*>())icon->update();}
     });
     setWindowFlags(Qt::FramelessWindowHint | Qt::Window);
     // UKUI's style treats the top 48 logical pixels of a window as a drag
@@ -803,6 +805,8 @@ DesktopCanvas::DesktopCanvas(QWidget *parent)
     setFocus(Qt::OtherFocusReason);
 
     connect(this, &DesktopCanvas::initialWallpaperReady, this, [this] {
+        if (m_wallpaperMode != WallpaperMode::System && !m_wallpaperPath.isEmpty())
+            syncNativeWallpaper(m_wallpaperPath, m_wallpaperMode);
         // Restore the light widgets before mapping the prepared desktop.
         traceStartup("widgets-start");
         if (LiquidDesklet::autoStartEnabled("clock")) setClockWidgetVisible(true);
@@ -1350,6 +1354,55 @@ void DesktopCanvas::lockToDesktopGeometry()
     m_lockingDesktopGeometry = false;
 }
 
+void DesktopCanvas::syncNativeWallpaper(const QString &imagePath, WallpaperMode mode)
+{
+    if (mode == WallpaperMode::System || imagePath.isEmpty())
+        return;
+    if (qEnvironmentVariable("GSETTINGS_BACKEND") == QLatin1String("memory")
+        || qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("offscreen"))
+        return;
+    QString canonical = QFileInfo(imagePath).canonicalFilePath();
+    if (canonical.isEmpty())
+        canonical = imagePath;
+    if (!QFileInfo::exists(canonical))
+        return;
+    if (m_lastSyncedNativeWallpaper == canonical && m_lastSyncedNativeMode == static_cast<int>(mode))
+        return;
+    m_lastSyncedNativeWallpaper = canonical;
+    m_lastSyncedNativeMode = static_cast<int>(mode);
+    QString option = QStringLiteral("zoom");
+    switch (mode) {
+    case WallpaperMode::Fill:    option = QStringLiteral("zoom"); break;
+    case WallpaperMode::Fit:     option = QStringLiteral("scaled"); break;
+    case WallpaperMode::Stretch: option = QStringLiteral("stretched"); break;
+    case WallpaperMode::Tile:    option = QStringLiteral("wallpaper"); break;
+    case WallpaperMode::Center:  option = QStringLiteral("centered"); break;
+    case WallpaperMode::System:  return;
+    }
+    const QString uri = QUrl::fromLocalFile(canonical).toString();
+    BackgroundTask::run(this, [canonical, uri, option] {
+        auto syncKey = [](const QString &schema, const QString &key, const QString &value) {
+            QProcess getProc;
+            getProc.start(QStringLiteral("gsettings"), {QStringLiteral("get"), schema, key});
+            if (getProc.waitForFinished(1500)) {
+                QString cur = QString::fromUtf8(getProc.readAllStandardOutput()).trimmed();
+                if (cur.startsWith('\'')) cur = cur.mid(1);
+                if (cur.endsWith('\'')) cur.chop(1);
+                if (cur == value)
+                    return true;
+            }
+            QProcess setProc;
+            setProc.start(QStringLiteral("gsettings"), {QStringLiteral("set"), schema, key, value});
+            return setProc.waitForFinished(1500) && setProc.exitCode() == 0;
+        };
+        const bool okMate = syncKey(QStringLiteral("org.mate.background"), QStringLiteral("picture-filename"), canonical)
+            && syncKey(QStringLiteral("org.mate.background"), QStringLiteral("picture-options"), option);
+        const bool okGnome = syncKey(QStringLiteral("org.gnome.desktop.background"), QStringLiteral("picture-uri"), uri)
+            && syncKey(QStringLiteral("org.gnome.desktop.background"), QStringLiteral("picture-options"), option);
+        return okMate || okGnome;
+    }, [](bool) {});
+}
+
 // ── 壁纸加载 ─────────────────────────────────────────────
 
 bool DesktopCanvas::setVideoWallpaper(const QString &path)
@@ -1558,6 +1611,20 @@ void DesktopCanvas::rebuildWallpaperCache()
     m_wallpaperCache.setDevicePixelRatio(dpr);
     m_wallpaperCacheLogicalSize = size();m_wallpaperScreenAreas=wallpaperAreas;
     m_wallpaperCacheDpr = dpr;
+    {
+        const QImage sample = result.scaled(32, 18, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_ARGB32);
+        qreal sum = 0.0;
+        const int total = sample.width() * sample.height();
+        for (int y = 0; y < sample.height(); ++y) {
+            const auto *row = reinterpret_cast<const QRgb *>(sample.constScanLine(y));
+            for (int x = 0; x < sample.width(); ++x)
+                sum += (0.299 * qRed(row[x]) + 0.587 * qGreen(row[x]) + 0.114 * qBlue(row[x])) / 255.0;
+        }
+        const qreal luma = total > 0 ? sum / total : 0.0;
+        const bool wpLight = LquiEffects::resolveWallpaperLight(luma, m_lastWallpaperLight);
+        m_lastWallpaperLight = wpLight ? 1 : 0;
+        LquiEffects::setWallpaperLight(wpLight);
+    }
     for (auto *fence : m_fences) fence->invalidateGlassCache();
     emit wallpaperChanged();
 }
@@ -2601,7 +2668,7 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
     });
 
     auto *hint = new QLabel(
-        "Fences 壁纸只影响 Fences 桌面层，不会修改系统桌面壁纸。",
+        "Fences 自定义壁纸会自动同步到系统原生壁纸，确保开机与登录界面无缝一致。",
         &dlg);
     hint->setObjectName("wallpaperScopeNotice");
     hint->setWordWrap(true);
@@ -2623,6 +2690,8 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
         m_wallpaperPath = *chosenPath;
         m_wallpaperMode = kindCombo->currentIndex()==2 || chosenPath->isEmpty() ? WallpaperMode::System : mode;
         saveLayout();
+        if (m_wallpaperMode != WallpaperMode::System && !m_wallpaperPath.isEmpty())
+            syncNativeWallpaper(m_wallpaperPath, m_wallpaperMode);
     };
     auto finish = [=,&dlg](bool success, const QString &message) {
         *applying = false;*awaitingPlayback = false;dlg.setProperty("settingsApplyBusy",false);dlg.setEnabled(true);
@@ -2649,8 +2718,12 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
         if (status.value("state")=="error")
             finish(false, "视频应用失败，已恢复图片；草稿未保存：" + status.value("reason").toString());
         else if (status.value("active").toBool() && status.value("hardwareReady").toBool() && status.value("currentIsSaved").toBool()
-                 && status.value("source").toString()==QFileInfo(videoPath->text()).canonicalFilePath())
+                 && status.value("source").toString()==QFileInfo(videoPath->text()).canonicalFilePath()) {
+            const QString posterFile = VideoWallpaperCache::directory(status.value("source").toString()) + QStringLiteral("/poster.png");
+            if (QFileInfo::exists(posterFile))
+                syncNativeWallpaper(posterFile, WallpaperMode::Fill);
             finish(true, "视频壁纸已应用并保存，随 Fences 启动恢复。");
+        }
     });
     connect(apply, &QPushButton::clicked, &dlg, [=,&dlg] {
         if (*applying) return;

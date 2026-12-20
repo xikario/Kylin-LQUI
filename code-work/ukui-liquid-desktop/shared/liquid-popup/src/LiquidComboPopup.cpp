@@ -1,4 +1,5 @@
 #include "LiquidPopup.h"
+#include "../../effects/EffectsPolicy.h"
 #include <QComboBox>
 #include <QFontComboBox>
 #include <QAbstractItemView>
@@ -93,7 +94,7 @@ private:
     }
     void chevron(QPainter &painter,const QRect &button,bool up,bool enabled,bool plusMinus=false) {
         if(button.isEmpty())return;
-        QColor color=m_control->palette().color(QPalette::ButtonText);
+        QColor color=LquiEffects::lightGlass()?QColor(QStringLiteral("#142230")):m_control->palette().color(QPalette::ButtonText);
         if(!enabled)color.setAlphaF(.36);
         painter.setPen(QPen(color,1.5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
         const QPointF center=QRectF(button).center();
@@ -155,7 +156,7 @@ public:
     Skin(QComboBox *combo,BackdropProvider provider):QObject(combo),m_provider(std::move(provider)),m_combo(combo),m_popup(combo->view()->window()) {
         combo->setProperty("settingsComboPopup",true);combo->setMaxVisibleItems(10);
         auto *view=combo->view();
-        view->setStyleSheet("QAbstractItemView {background:transparent;color:#edf5ff;border:0;padding:0;outline:0;} QAbstractItemView::item {min-height:28px;padding:3px 10px;border-radius:6px;} QAbstractItemView::item:selected {background:rgba(100,202,194,90);color:white;}");
+        applyViewTone(view);
         view->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
         view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         view->verticalScrollBar()->setStyleSheet("QScrollBar:vertical{background:transparent;width:8px;margin:0;border:0;}QScrollBar::handle:vertical{background:rgba(155,190,195,140);border-radius:3px;min-height:24px;}QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;width:0;}QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:transparent;}");
@@ -224,15 +225,23 @@ private:
         if(ensureCurrent&&view->currentIndex().isValid())view->scrollTo(view->currentIndex(),QAbstractItemView::EnsureVisible);
         m_fitting=false;
     }
+    static void applyViewTone(QAbstractItemView *view){
+        const bool light=LquiEffects::lightGlass();
+        view->setStyleSheet(light
+            ?QStringLiteral("QAbstractItemView {background:transparent;color:#142230;border:0;padding:0;outline:0;} QAbstractItemView::item {min-height:28px;padding:3px 10px;border-radius:6px;} QAbstractItemView::item:selected {background:rgba(29,116,216,90);color:#142230;}")
+            :QStringLiteral("QAbstractItemView {background:transparent;color:#edf5ff;border:0;padding:0;outline:0;} QAbstractItemView::item {min-height:28px;padding:3px 10px;border-radius:6px;} QAbstractItemView::item:selected {background:rgba(100,202,194,90);color:white;}"));
+    }
     void rebuild() {
         const qreal dpr=m_popup->devicePixelRatioF();
-        if(!m_material.isNull()&&m_renderedSize==m_popup->size()&&qFuzzyCompare(m_renderedDpr,dpr))return;
-        m_material=renderMenuMaterial(m_backdrop,m_popup->size(),dpr,false);m_renderedSize=m_popup->size();m_renderedDpr=dpr;
+        const bool light=LquiEffects::lightGlass();
+        if(!m_material.isNull()&&m_renderedSize==m_popup->size()&&qFuzzyCompare(m_renderedDpr,dpr)&&m_renderedLight==light)return;
+        applyViewTone(m_combo->view());
+        m_material=renderMenuMaterial(m_backdrop,m_popup->size(),dpr,light);m_renderedSize=m_popup->size();m_renderedDpr=dpr;m_renderedLight=light;
         m_popup->setProperty("liquidComboMaterialBuilds",m_popup->property("liquidComboMaterialBuilds").toInt()+1);
         m_popup->setProperty("liquidComboMaterialBytes",m_material.sizeInBytes());
     }
     BackdropProvider m_provider;QComboBox *m_combo;QWidget *m_popup;QImage m_material,m_backdrop;
-    QTimer m_settle;QSize m_renderedSize;qreal m_renderedDpr=0;bool m_fitting=false,m_firstFrame=false;
+    QTimer m_settle;QSize m_renderedSize;qreal m_renderedDpr=0;bool m_fitting=false,m_firstFrame=false,m_renderedLight=false;
 };
 }
 void installControls(QWidget *form){

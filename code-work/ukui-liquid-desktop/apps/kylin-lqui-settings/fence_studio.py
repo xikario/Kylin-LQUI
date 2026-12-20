@@ -5,6 +5,7 @@ activation of the existing combo is forwarded by SettingsWindow.
 """
 from pathlib import Path
 from PyQt5 import QtCore as C, QtGui as G, QtWidgets as W
+import effects_policy
 from native_glass import NativeGlass
 from popup_style import shape
 from ui_components import DownwardCombo, SettingRow
@@ -137,6 +138,7 @@ class MaterialPicker(DownwardCombo):
     def __init__(self):
         super().__init__()
         self.samples = []
+        self.light_samples = False
         self.hover = self.pressed = -1
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
@@ -221,9 +223,9 @@ class MaterialPicker(DownwardCombo):
             if self.samples:
                 p.drawImage(r, self.samples[i])
             else:
-                p.fillRect(r, G.QColor('#38587a'))
+                p.fillRect(r, G.QColor('#d8e6f2') if self.light_samples else G.QColor('#38587a'))
             p.restore()
-            p.setPen(Qt.white)
+            p.setPen(G.QColor('#142230') if self.light_samples else Qt.white)
             p.setFont(text_font(self.font(), 21, G.QFont.Medium))
             p.drawText(r, Qt.AlignCenter, 'Aa')
             if selected or i == self.hover:
@@ -289,6 +291,16 @@ class FenceScene(W.QWidget):
         self.bakes = 0
         self.frames = []
         self.baked_key = None
+        self._light_glass = effects_policy.light_glass()
+        self.picker.light_samples = self._light_glass
+        self._policy_watcher = C.QFileSystemWatcher(self)
+        self._policy_debounce = C.QTimer(self)
+        self._policy_debounce.setSingleShot(True)
+        self._policy_debounce.setInterval(60)
+        self._policy_watcher.fileChanged.connect(lambda _p: self._policy_debounce.start())
+        self._policy_watcher.directoryChanged.connect(lambda _p: self._policy_debounce.start())
+        self._policy_debounce.timeout.connect(self._on_policy_changed)
+        self._rewatch_policy()
         self.background = G.QImage()
         self.icons = [self.fileIcon(name) for _, name in FILES]
         self.picker.currentIndexChanged[int].connect(self.updatePreview)
@@ -365,13 +377,44 @@ class FenceScene(W.QWidget):
         super().resizeEvent(event)
         self.schedule()
 
+    def _rewatch_policy(self):
+        files = self._policy_watcher.files()
+        if files:
+            self._policy_watcher.removePaths(files)
+        dirs = self._policy_watcher.directories()
+        if dirs:
+            self._policy_watcher.removePaths(dirs)
+        watched_dirs = set()
+        for target in (effects_policy.path(), effects_policy.health_path()):
+            p = Path(target)
+            if p.exists():
+                self._policy_watcher.addPath(str(p))
+            parent = p.parent
+            while not parent.exists() and parent.parent != parent:
+                parent = parent.parent
+            if parent.exists() and str(parent) not in watched_dirs:
+                watched_dirs.add(str(parent))
+                self._policy_watcher.addPath(str(parent))
+
+    def _on_policy_changed(self):
+        self._rewatch_policy()
+        light = effects_policy.light_glass()
+        if light != self._light_glass:
+            self._light_glass = light
+            self.picker.light_samples = light
+            self.picker.samples = []
+            self.schedule()
+
     def sceneKey(self):
-        return (self.scenes.images[self.index].cacheKey(),self.size(),self.panel(),self.devicePixelRatioF())
+        return (self.scenes.images[self.index].cacheKey(),self.size(),self.panel(),self.devicePixelRatioF(),effects_policy.light_glass())
 
     def bake(self):
         if not self.isVisible() or self.width()<300 or self.baked_key == self.sceneKey():
             return
         self.baked_key = self.sceneKey()
+        light = effects_policy.light_glass()
+        self._light_glass = light
+        self.picker.light_samples = light
         self.bakes += 1
         dpr = min(2., self.devicePixelRatioF())
         size = C.QSize(int(self.width()*dpr+.5),int(self.height()*dpr+.5))
@@ -380,7 +423,7 @@ class FenceScene(W.QWidget):
         panel = self.panel()
         self.frames = []
         try:
-            glass = NativeGlass(self.background,self.rect())
+            glass = NativeGlass(self.background,self.rect(),dual_tone=True,forced_light=light)
             try:
                 frames = [glass.render(panel,dpr,FENCE_RADIUS,fence_preset=i) for i in range(4)]
                 if all(not frame.isNull() for frame in frames):
@@ -393,11 +436,13 @@ class FenceScene(W.QWidget):
         if not self.frames:
             raw = self.background.copy(C.QRect(panel.topLeft()*dpr,panel.size()*dpr))
             blurred = raw.scaled(max(1,raw.width()//12),max(1,raw.height()//12),Qt.IgnoreAspectRatio,Qt.SmoothTransformation)
-            for opacity in (152,122,92,70):
+            opacities = (210, 184, 154, 128) if light else (152, 122, 92, 70)
+            tint = (242, 247, 252) if light else (5, 24, 42)
+            for opacity in opacities:
                 img = blurred.scaled(raw.size(),Qt.IgnoreAspectRatio,Qt.SmoothTransformation).convertToFormat(G.QImage.Format_RGB32)
                 img.setDevicePixelRatio(dpr)
                 p = G.QPainter(img)
-                p.fillRect(C.QRect(C.QPoint(),panel.size()),G.QColor(5,24,42,opacity))
+                p.fillRect(C.QRect(C.QPoint(),panel.size()),G.QColor(tint[0],tint[1],tint[2],opacity))
                 p.end()
                 self.frames.append(img)
         # All four samples use the same crop and the editor's current wallpaper.
@@ -417,6 +462,7 @@ class FenceScene(W.QWidget):
         fade.setColorAt(1,G.QColor(5,16,33,134))
         p.fillRect(self.rect(),fade)
         r = self.panel()
+        light = bool(getattr(self, '_light_glass', effects_policy.light_glass()))
         p.save()
         i = self.picker.currentIndex()
         glass = self.switch.isChecked() and 0 <= i < len(self.frames)
@@ -428,22 +474,22 @@ class FenceScene(W.QWidget):
         if glass:
             p.drawImage(r,self.frames[i])
         else:
-            p.fillRect(r,G.QColor(25,44,66,207))
+            p.fillRect(r,G.QColor(240,246,252,224) if light else G.QColor(25,44,66,207))
         p.restore()
         if not native:
-            p.setPen(G.QPen(G.QColor(255,255,255,52),1))
+            p.setPen(G.QPen(G.QColor(20,34,48,36) if light else G.QColor(255,255,255,52),1))
             p.drawPath(shape(C.QRectF(r).adjusted(.5,.5,-.5,-.5),radius-.5))
         p.setFont(text_font(self.font(),14,G.QFont.DemiBold))
         p.setPen(Qt.NoPen)
-        p.setBrush(G.QColor('#84e8d7'))
+        p.setBrush(G.QColor('#0f766e') if light else G.QColor('#84e8d7'))
         p.drawEllipse(C.QPointF(r.x()+21,r.y()+19),3.5,3.5)
-        p.setPen(Qt.white)
+        p.setPen(G.QColor('#142230') if light else Qt.white)
         p.drawText(r.adjusted(34,0,-30,38-r.height()), Qt.AlignVCenter | Qt.AlignLeft,'项目与素材')
         x = r.x()+34+p.fontMetrics().horizontalAdvance('项目与素材')+8
         p.setFont(text_font(self.font(),12))
-        p.setPen(G.QColor(255,255,255,202))
+        p.setPen(G.QColor(20,34,48,178) if light else G.QColor(255,255,255,202))
         p.drawText(C.QRect(x,r.y(),28,38),Qt.AlignVCenter | Qt.AlignLeft,'6' if self.expand.isChecked() else '4')
-        p.setPen(G.QPen(Qt.white,1.5,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
+        p.setPen(G.QPen(G.QColor('#142230') if light else Qt.white,1.5,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
         x,y = r.right()-21,r.top()+19
         sign = -1 if self.fold.isChecked() else 1
         p.drawPolyline(G.QPolygonF([C.QPointF(x-4.5,y+2*sign),C.QPointF(x,y-2*sign),C.QPointF(x+4.5,y+2*sign)]))
@@ -454,9 +500,9 @@ class FenceScene(W.QWidget):
                 side = 34 if self.compact else 44
                 p.drawPixmap(C.QRect(cx-side//2,top,side,side), self.icons[k])
                 label = C.QRect(cx-40,top+side+4,80,20)
-                p.setPen(G.QColor(2,12,27,160))
+                p.setPen(G.QColor(255,255,255,195) if light else G.QColor(2,12,27,160))
                 p.drawText(label.translated(0,1),Qt.AlignCenter,name)
-                p.setPen(Qt.white)
+                p.setPen(G.QColor('#142230') if light else Qt.white)
                 p.drawText(label,Qt.AlignCenter,name)
         p.setPen(Qt.white)
         if self.compact:

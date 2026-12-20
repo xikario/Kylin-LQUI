@@ -3,6 +3,7 @@
 #include "LiquidDialog.h"
 #include "../../../shared/icon-style/IconPolicy.h"
 #include "../../../shared/effects/EffectsPolicy.h"
+#include "LiquidMaterial.h"
 #include <QImageReader>
 #include <QtMath>
 #include "../../../shared/async-work/BackgroundTask.h"
@@ -869,7 +870,12 @@ protected:
         if(glass) {
             QPainter p(this);
             p.setRenderHint(QPainter::Antialiasing);
-            p.setPen(QPen(QColor(220,232,247,190),1.2));
+            QColor iconColor(220,232,247,190);
+            if (auto *menu = qobject_cast<StartMenu *>(window())) {
+                if (menu->activePalette().isLight)
+                    iconColor = menu->activePalette().textMuted;
+            }
+            p.setPen(QPen(iconColor,1.2));
             const int y=height()/2-8;
             p.drawEllipse(QRectF(17,y,13,13));
             p.drawLine(QPointF(27,y+11),QPointF(34,y+18));
@@ -940,10 +946,17 @@ protected:
             btnBg.addRoundedRect(rect().adjusted(2, 2, -2, -2), 10, 10);
             p.fillPath(btnBg, m_palette->hoverBg);
             QLinearGradient sheen(0, 0, width(), height());
-            sheen.setColorAt(0, QColor(255, 255, 255, 26));
-            sheen.setColorAt(1, QColor(255, 255, 255, 2));
-            p.fillPath(btnBg, sheen);
-            p.setPen(QPen(QColor(255, 255, 255, 38), 0.7));
+            if (m_palette->isLight) {
+                sheen.setColorAt(0, QColor(255, 255, 255, 110));
+                sheen.setColorAt(1, QColor(255, 255, 255, 8));
+                p.fillPath(btnBg, sheen);
+                p.setPen(QPen(QColor(20, 38, 58, 28), 0.7));
+            } else {
+                sheen.setColorAt(0, QColor(255, 255, 255, 26));
+                sheen.setColorAt(1, QColor(255, 255, 255, 2));
+                p.fillPath(btnBg, sheen);
+                p.setPen(QPen(QColor(255, 255, 255, 38), 0.7));
+            }
             p.drawPath(btnBg);
             p.restore();
         }
@@ -984,19 +997,21 @@ protected:
         };
         const QRect labelRect(m_isRecent ? 2 : 0, labelY, width()-(m_isRecent ? 4 : 0), m_isRecent ? 12 : 16);
         const QRect timeRect(2, labelRect.bottom()+2, width()-4, 11);
-        const int halo = haloAt(labelRect), timeHalo = m_isRecent ? haloAt(timeRect) : 0;
+        const int halo = m_palette->isLight ? 0 : haloAt(labelRect);
+        const int timeHalo = m_isRecent && !m_palette->isLight ? haloAt(timeRect) : 0;
         const QString key = font().toString() + '/' + m_app.name + '/' + time
             + '/' + m_palette->textSecondary.name(QColor::HexArgb)
             + '/' + m_palette->textMuted.name(QColor::HexArgb)
-            + QString("/%1/%2/%3/%4").arg(dpr).arg(width()).arg(halo).arg(timeHalo);
+            + QString("/%1/%2/%3/%4/%5").arg(dpr).arg(width()).arg(halo).arg(timeHalo).arg(int(m_palette->isLight));
         if (m_labelSprite.isNull() || m_labelKey != key) {
             m_labelKey = key;
             m_labelSprite = QPixmap(QSize(qCeil(width()*dpr), qCeil(34*dpr)));
             m_labelSprite.setDevicePixelRatio(dpr); m_labelSprite.fill(Qt::transparent);
             QPainter lp(&m_labelSprite); lp.setRenderHint(QPainter::Antialiasing);
             QFont labelFont = font(); labelFont.setPixelSize(m_isRecent ? 10 : 11); lp.setFont(labelFont);
-            const auto drawLine = [&lp](QRect rect, const QString &text, QColor foreground, int alpha) {
-                if (alpha > 0) {
+            const bool lightText = m_palette->isLight;
+            const auto drawLine = [&lp, lightText](QRect rect, const QString &text, QColor foreground, int alpha) {
+                if (!lightText && alpha > 0) {
                     QPainterPath glyph;
                     const auto metrics = lp.fontMetrics();
                     glyph.addText(QPointF(rect.left()+(rect.width()-metrics.horizontalAdvance(text))*0.5,
@@ -1004,8 +1019,13 @@ protected:
                     lp.setPen(QPen(QColor(0,0,0,alpha),1.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
                     lp.setBrush(QColor(0,0,0,alpha)); lp.drawPath(glyph);
                 }
-                lp.setPen(QColor(0,0,0,185));
-                lp.drawText(rect.translated(0,1),Qt::AlignHCenter|Qt::AlignTop,text);
+                if (lightText) {
+                    lp.setPen(QColor(255,255,255,110));
+                    lp.drawText(rect.translated(0,1),Qt::AlignHCenter|Qt::AlignTop,text);
+                } else {
+                    lp.setPen(QColor(0,0,0,185));
+                    lp.drawText(rect.translated(0,1),Qt::AlignHCenter|Qt::AlignTop,text);
+                }
                 lp.setPen(foreground); lp.drawText(rect,Qt::AlignHCenter|Qt::AlignTop,text);
             };
             const QString elided = lp.fontMetrics().elidedText(m_app.name,Qt::ElideRight,width()-8);
@@ -1212,7 +1232,7 @@ protected:
             QPainterPath bgPath;
             bgPath.addRoundedRect(rect(), 8, 8);
             p.fillPath(bgPath, m_palette->hoverBg);
-            p.setPen(QPen(QColor(255, 255, 255, 12), 1));
+            p.setPen(QPen(m_palette->isLight ? QColor(20, 38, 58, 18) : QColor(255, 255, 255, 12), 1));
             p.drawPath(bgPath);
         }
 
@@ -1222,7 +1242,7 @@ protected:
 
         QPainterPath iconBg;
         iconBg.addRoundedRect(iconRect, 8, 8);
-        p.fillPath(iconBg, QColor(255, 255, 255, 13));
+        p.fillPath(iconBg, m_palette->isLight ? QColor(255, 255, 255, 150) : QColor(255, 255, 255, 13));
 
         static QIcon fileIcon = QIcon::fromTheme(
             QStringLiteral("text-x-generic"),
@@ -1293,13 +1313,18 @@ protected:
             QPainterPath bgPath;
             bgPath.addRoundedRect(rect(), 8, 8);
             p.fillPath(bgPath, m_palette->hoverBg);
-            p.setPen(QPen(QColor(255, 255, 255, 12), 1));
+            p.setPen(QPen(m_palette->isLight ? QColor(20, 38, 58, 18) : QColor(255, 255, 255, 12), 1));
             p.drawPath(bgPath);
         }
 
         const int iconX = 8;
         const int iconY = (height() - 40) / 2;
         const QRect iconRect(iconX, iconY, 40, 40);
+        if (m_palette->isLight) {
+            QPainterPath iconBg;
+            iconBg.addRoundedRect(iconRect, 8, 8);
+            p.fillPath(iconBg, QColor(255, 255, 255, 150));
+        }
         if (!m_icon.isNull()) {
             const auto *menu=qobject_cast<StartMenu *>(window());
             drawLauncherIcon(p,m_icon,iconRect.adjusted(7,7,-7,-7),devicePixelRatioF(),
@@ -1532,6 +1557,7 @@ StartMenu::StartMenu(QWidget *parent)
 
     // 读取保存的皮肤/字体配置，立刻生效
     applyConfig();
+    m_adaptiveLightSurface = LquiEffects::lightGlass();
     refreshPalette();
 
     QTimer::singleShot(0, this, &StartMenu::applyX11Immunity);
@@ -1545,6 +1571,7 @@ StartMenu::StartMenu(QWidget *parent)
     });
     m_nextKdeGlassView = new NextKdeGlassView(this);
     m_nextKdeGlassView->setRadius(PopupStyle::Radius);
+    m_nextKdeGlassView->setLightSurface(effectiveLightSurface());
     QTimer::singleShot(0, this, [this] {
         if (m_skin == Skin::EcoLiquid) m_nextKdeGlassView->prepareGpu();
     });
@@ -1554,8 +1581,36 @@ StartMenu::StartMenu(QWidget *parent)
     // Observe, but never consume, pointer events delivered to our descendants.
     // The timer animates towards an event-provided target; it does not poll X11.
     qApp->installEventFilter(this);
-    // Global effects (settings overview) changed: drop the pointer light at once.
-    LquiEffects::onChanged(this,[this]{if(!LquiEffects::pointerLight()&&m_glassLightTimer){m_glassLightTimer->stop();update();}update();});
+    // Global effects (settings overview) changed: drop the pointer light at once
+    // and follow the session Light/Dark liquid-glass polarity.
+    LquiEffects::onChanged(this,[this]{
+        if(!LquiEffects::pointerLight()&&m_glassLightTimer){m_glassLightTimer->stop();update();}
+        const bool light = (LquiEffects::tone() == LquiEffects::Tone::Auto && !m_lastBackdrop.isNull())
+            ? LquiEffects::resolvePopupLight(LiquidMaterial::sampleImageLuminance(m_lastBackdrop), m_lastPopupLight)
+            : LquiEffects::lightGlass();
+        if (LquiEffects::tone() == LquiEffects::Tone::Auto && !m_lastBackdrop.isNull())
+            m_lastPopupLight = light ? 1 : 0;
+        const bool lightChanged = m_adaptiveLightSurface != light
+            || !m_nextKdeGlassView || m_nextKdeGlassView->lightSurface() != light
+            || (m_skin == Skin::EcoLiquid && m_palette.isLight != light);
+        m_adaptiveLightSurface = light;
+        if (lightChanged) {
+            if (m_nextKdeGlassView)
+                m_nextKdeGlassView->setLightSurface(light);
+            refreshPalette();
+            applySearchStyle();
+            rebuildAppList();
+            const QImage cached = m_lastBackdrop;
+            m_lastBackdrop = {};
+            if (m_nextKdeGlassView && !cached.isNull()) {
+                m_nextKdeGlassView->setLightSurface(light);
+                m_nextKdeGlassView->setBackdropAsync(cached,
+                    qEnvironmentVariableIsSet("KAISHICAIDAN_GLASS_FAST"),
+                    [this, cached]{ m_lastBackdrop = cached; update(); });
+            }
+        }
+        update();
+    });
     m_clipboard = new ClipboardHistory(this);
     applyFontToChildren();
     setupAppWatcher();
@@ -1703,7 +1758,9 @@ void StartMenu::refreshPalette()
                 if (m_skin == Skin::Wallpaper) { m_paletteApplying=true; applySkin(m_skin); m_paletteApplying=false; update(); }
             });
     }
-    m_palette = StartMenuTheme::paletteForSkin(m_skin, m_wallpaperAccent);
+    m_palette = StartMenuTheme::paletteForSkin(
+        m_skin, m_wallpaperAccent,
+        effectiveLightSurface());
     const int opacity = StartMenuConfig::instance().panelOpacity();
     applyAlpha(m_palette.panelBg, opacity);
     applyAlpha(m_palette.railBg, opacity);
@@ -1759,8 +1816,13 @@ void StartMenu::applySearchStyle()
     if (m_skin == Skin::EcoLiquid) {
         const QString style = QStringLiteral(
             "QLineEdit { background: transparent; border: none; border-radius: 21px;"
-            "padding: 10px 16px 10px 48px; color: rgba(248,250,252,248); font-size: 14px;"
-            "selection-background-color: rgba(56,189,248,190); selection-color: #08101c; }");
+            "padding: 10px 16px 10px 48px; color: %1; font-size: 14px;"
+            "selection-background-color: %2; selection-color: %3; }")
+            .arg(rgbaCss(m_palette.textPrimary),
+                 m_palette.isLight ? QStringLiteral("rgba(29,116,216,185)")
+                                   : QStringLiteral("rgba(56,189,248,190)"),
+                 m_palette.isLight ? QStringLiteral("white")
+                                   : QStringLiteral("#08101c"));
         m_searchEdit->setStyleSheet(style);
 
         QPalette pal = m_searchEdit->palette();
@@ -1877,7 +1939,8 @@ bool StartMenu::paintGlassControl(QPainter &p,const QWidget *owner,const QRectF 
     QPainterPath shape;
     shape.addRoundedRect(dest,radius,radius);
     p.setPen(Qt::NoPen);
-    p.setBrush(QColor(0,0,0,pressed ? 12 : 28));
+    p.setBrush(m_palette.isLight ? QColor(20,38,58,pressed ? 10 : 18)
+                                 : QColor(0,0,0,pressed ? 12 : 28));
     p.drawRoundedRect(dest.translated(0,1.3),radius,radius);
     p.setOpacity(0.58+active*0.42);
     p.drawImage(dest,glass);
@@ -1885,9 +1948,15 @@ bool StartMenu::paintGlassControl(QPainter &p,const QWidget *owner,const QRectF 
     p.setClipPath(shape,Qt::IntersectClip);
     const QPointF cursor = m_glassLightTarget - origin;
     QRadialGradient glint(cursor,qMax(40.0,target.width()*0.9));
-    glint.setColorAt(0,QColor(255,255,255,qRound(80+active*100)));
-    glint.setColorAt(0.42,QColor(207,236,255,qRound(20+active*30)));
-    glint.setColorAt(1,QColor(255,255,255,0));
+    if (m_palette.isLight) {
+        glint.setColorAt(0,QColor(255,255,255,qRound(50+active*70)));
+        glint.setColorAt(0.42,QColor(29,116,216,qRound(14+active*22)));
+        glint.setColorAt(1,QColor(255,255,255,0));
+    } else {
+        glint.setColorAt(0,QColor(255,255,255,qRound(80+active*100)));
+        glint.setColorAt(0.42,QColor(207,236,255,qRound(20+active*30)));
+        glint.setColorAt(1,QColor(255,255,255,0));
+    }
     p.setBrush(Qt::NoBrush);
     p.setPen(QPen(QBrush(glint),pressed ? 1.5 : 1.0));
     p.drawPath(shape);
@@ -1938,12 +2007,27 @@ bool StartMenu::captureNextKdeBackdrop(std::function<void()> ready)
     }
 
     const QImage backdrop = snapshot.toImage();
+    const bool lightSurface = LquiEffects::resolvePopupLight(
+        LiquidMaterial::sampleImageLuminance(backdrop), m_lastPopupLight);
+    m_lastPopupLight = lightSurface ? 1 : 0;
+    const bool prevAdaptive = m_adaptiveLightSurface;
+    m_adaptiveLightSurface = lightSurface;
+    const bool targetLight = effectiveLightSurface();
+    if (prevAdaptive != lightSurface || (m_skin == Skin::EcoLiquid && m_palette.isLight != targetLight)) {
+        refreshPalette();
+        applySearchStyle();
+        rebuildAppList();
+        if (m_pinnedHeader) m_pinnedHeader->update();
+        if (m_recentHeader) m_recentHeader->update();
+    }
     // Compare actual pixels and DPR, not a timer: identical backgrounds reuse
     // the material; moved windows, wallpaper and screen changes refresh it.
     if (!m_nextKdeGlassView->image().isNull()
+        && m_nextKdeGlassView->lightSurface() == targetLight
         && backdrop.devicePixelRatio() == m_lastBackdrop.devicePixelRatio()
         && backdrop == m_lastBackdrop)
         return false;
+    m_nextKdeGlassView->setLightSurface(targetLight);
     m_nextKdeGlassView->setBackdropAsync(backdrop,qEnvironmentVariableIsSet("KAISHICAIDAN_GLASS_FAST"),
         [this,backdrop,ready=std::move(ready)] {
             m_lastBackdrop=backdrop;
@@ -1954,6 +2038,15 @@ bool StartMenu::captureNextKdeBackdrop(std::function<void()> ready)
              << "mode" << (qEnvironmentVariableIsSet("KAISHICAIDAN_GLASS_FAST") ? "fast" : "shared-optics")
              << "for menu" << size();
     return true;
+}
+
+bool StartMenu::effectiveLightSurface() const
+{
+    if (m_skin != Skin::EcoLiquid)
+        return false;
+    return LquiEffects::tone() != LquiEffects::Tone::Auto
+        ? LquiEffects::lightGlass()
+        : m_adaptiveLightSurface;
 }
 
 void StartMenu::changeEvent(QEvent *e)
@@ -2632,18 +2725,24 @@ void StartMenu::paintEvent(QPaintEvent *event)
                     p.save();
                     p.setClipPath(m_popupOutline, Qt::IntersectClip);
                     QRadialGradient reflection(m_glassLightPos,180);
-                    reflection.setColorAt(0,QColor(255,255,255,66));
-                    reflection.setColorAt(0.4,QColor(230,245,255,22));
-                    reflection.setColorAt(1,QColor(255,255,255,0));
+                    if (m_palette.isLight) {
+                        reflection.setColorAt(0,QColor(255,255,255,150));
+                        reflection.setColorAt(0.4,QColor(29,116,216,45));
+                        reflection.setColorAt(1,QColor(255,255,255,0));
+                    } else {
+                        reflection.setColorAt(0,QColor(255,255,255,66));
+                        reflection.setColorAt(0.4,QColor(230,245,255,22));
+                        reflection.setColorAt(1,QColor(255,255,255,0));
+                    }
                     p.setBrush(Qt::NoBrush);
                     p.setPen(QPen(QBrush(reflection),.9));
                     p.drawPath(m_popupOutline);
                     p.restore();
                 }
-                PopupStyle::paintEdge(p, QRectF(rect()), PopupStyle::Radius);
+                PopupStyle::paintEdge(p, QRectF(rect()), PopupStyle::Radius, m_palette.isLight);
             } else {
                 // Readable fallback when capture is unavailable (e.g. Wayland).
-                PopupStyle::paintFallback(p, QRectF(rect()), PopupStyle::Radius);
+                PopupStyle::paintFallback(p, QRectF(rect()), PopupStyle::Radius, m_palette.isLight);
             }
             p.restore();
         } else {
@@ -2710,8 +2809,13 @@ void StartMenu::drawLeftRail(QPainter &p)
 
     if (m_skin == Skin::EcoLiquid) {
         // A subtle shade on the same material, no separately opaque capsule.
-        p.fillRect(QRectF(0.5, 0.5, railW, height()-1), QColor(0, 0, 0, 16));
-        p.setPen(QPen(QColor(255, 255, 255, 18), 1));
+        if (m_palette.isLight) {
+            p.fillRect(QRectF(0.5, 0.5, railW, height()-1), QColor(20, 38, 58, 12));
+            p.setPen(QPen(QColor(20, 38, 58, 26), 1));
+        } else {
+            p.fillRect(QRectF(0.5, 0.5, railW, height()-1), QColor(0, 0, 0, 16));
+            p.setPen(QPen(QColor(255, 255, 255, 18), 1));
+        }
         p.drawLine(QPointF(railW, 28), QPointF(railW, height()-28));
     } else {
         p.fillPath(railPath, m_palette.railBg);
@@ -3653,7 +3757,7 @@ void StartMenu::hybridSleepSystem()
 void StartMenu::logoutSession()
 {
     startFirstAvailable({
-        {"ukui-session", QStringList() << "--logout"},
+        {"ukui-session-tools", QStringList() << "--logout"},
         {"mate-session-save", QStringList() << "--logout-dialog"},
     });
     hideMenu();

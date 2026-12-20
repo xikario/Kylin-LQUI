@@ -1,5 +1,6 @@
 #include "FenceGlassRenderer.h"
 #include "FenceMaterial.h"
+#include "../../../shared/effects/EffectsPolicy.h"
 #include "../../../shared/liquid-glass/src/CohesiveGlass.h"
 FenceGlassRenderer::FenceGlassRenderer(){CohesiveGlass::configure(m_renderer);}
 FenceGlassRenderer::~FenceGlassRenderer()=default;
@@ -9,6 +10,10 @@ QImage FenceGlassRenderer::renderPanel(const QRect &rect,qreal radius,const QPai
 
 void FenceGlassRenderer::setReadingSurface(bool enabled, const QColor &wallpaperColor)
 {
-    if (enabled) FenceMaterial::configure(m_renderer, GlassFinish::scrim(), wallpaperColor);
-    else CohesiveGlass::configure(m_renderer); // the monitor shares this renderer
+    const bool light = LquiEffects::lightGlass();
+    if (enabled) FenceMaterial::configure(m_renderer, GlassFinish::scrim(), wallpaperColor, light);
+    else {
+        CohesiveGlass::configure(m_renderer); // the monitor shares this renderer
+        m_renderer.setLightSurface(light ? 1.0 : 0.0);
+    }
 }

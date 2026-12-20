@@ -88,7 +88,7 @@ void NextKdeGlassView::setBackdrop(const QImage &source)
     // explicit opening; the resident renderer retains its program and FBO.
     CohesiveGlass::configure(*m_optics);
     m_optics->setWallpaper(source);
-    m_image=CohesiveGlass::renderPopup(*m_optics,QRect(QPoint(),logical),m_radius);
+    m_image=CohesiveGlass::renderDualPopup(*m_optics,QRect(QPoint(),logical),m_radius,nullptr,m_lightSurface?1:0);
     m_usedGpu=m_optics->usedGpu();
     if(!m_usedGpu) {
         setBackdropFast(source);
@@ -102,7 +102,7 @@ void NextKdeGlassView::setBackdrop(const QImage &source)
 }
 
 namespace {
-QImage fastBackdrop(const QImage &source, qreal radiusValue)
+QImage fastBackdrop(const QImage &source, qreal radiusValue, bool lightSurface=false)
 {
     if(source.isNull())return {};
     QElapsedTimer timer;
@@ -145,12 +145,20 @@ QImage fastBackdrop(const QImage &source, qreal radiusValue)
                 blue+=(qBlue(refracted)-blue)*edge;
             }
             const qreal lum=(0.299*red+0.587*green+0.114*blue)/255;
-            const qreal t=qBound(qreal(0),(lum-0.25)/0.70,qreal(1));
-            const qreal scrim=(0.16+0.27*t*t*(3-2*t))*(1-edge)+0.12*edge;
-            const qreal light=qMax(qreal(0),-0.65*nx-0.76*ny)*edge*edge*8;
-            out[x]=qRgb(qBound(0,qRound(red*(1-scrim)+light),255),
-                        qBound(0,qRound(green*(1-scrim)+light),255),
-                        qBound(0,qRound(blue*(1-scrim)+light),255));
+            if (lightSurface) {
+                const qreal veil=qBound(qreal(0.52),qreal(0.84-lum*0.40),qreal(0.84))*(1-edge)+0.16*edge;
+                const qreal light=qMax(qreal(0),-0.65*nx-0.76*ny)*edge*edge*14;
+                out[x]=qRgb(qBound(0,qRound(red*(1-veil)+246*veil+light),255),
+                            qBound(0,qRound(green*(1-veil)+250*veil+light),255),
+                            qBound(0,qRound(blue*(1-veil)+255*veil+light),255));
+            } else {
+                const qreal t=qBound(qreal(0),(lum-0.25)/0.70,qreal(1));
+                const qreal scrim=(0.16+0.27*t*t*(3-2*t))*(1-edge)+0.12*edge;
+                const qreal light=qMax(qreal(0),-0.65*nx-0.76*ny)*edge*edge*8;
+                out[x]=qRgb(qBound(0,qRound(red*(1-scrim)+light),255),
+                            qBound(0,qRound(green*(1-scrim)+light),255),
+                            qBound(0,qRound(blue*(1-scrim)+light),255));
+            }
         }
     }
     QImage image(source.size(),QImage::Format_ARGB32_Premultiplied);
@@ -162,7 +170,7 @@ QImage fastBackdrop(const QImage &source, qreal radiusValue)
         p.setClipPath(shape);
         p.drawImage(0,0,material);
         p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(QColor(255,255,255,42),.8*dpr));
+        p.setPen(QPen(lightSurface ? QColor(20,38,58,34) : QColor(255,255,255,42),.8*dpr));
         p.drawPath(shape);
     }
     image.setDevicePixelRatio(dpr);
@@ -178,7 +186,7 @@ void NextKdeGlassView::setBackdropFast(const QImage &source)
     m_controls.clear();m_controlRenderCount=0;m_usedGpu=false;
     m_controlOptics.setWallpaper({});
     QElapsedTimer timer;timer.start();
-    m_image=fastBackdrop(source,m_radius);m_lastRenderMs=timer.elapsed();
+    m_image=fastBackdrop(source,m_radius,m_lightSurface);m_lastRenderMs=timer.elapsed();
 }
 
 void NextKdeGlassView::setBackdropAsync(const QImage &source, bool fast, std::function<void()> ready)
@@ -208,14 +216,15 @@ void NextKdeGlassView::startBackdropPreparation()
     const QImage source=m_requestedBackdrop;
     const bool fast=m_requestedFast;
     const qreal radius=m_radius;
+    const bool lightSurface=m_lightSurface;
     const auto revision=m_backdropRevision;
     struct Result { LiquidMaterial::Prepared material; QImage image; };
-    BackgroundTask::run(this,[source,fast,radius]{
+    BackgroundTask::run(this,[source,fast,radius,lightSurface]{
         Result result;
-        if(fast)result.image=fastBackdrop(source,radius);
+        if(fast)result.image=fastBackdrop(source,radius,lightSurface);
         else result.material=LiquidMaterial::prepare(source);
         return result;
-    },[this,revision,fast,source,radius](const Result &result){
+    },[this,revision,fast,source,radius,lightSurface](const Result &result){
         m_backdropPending=false;
         if(revision!=m_backdropRevision){startBackdropPreparation();return;}
         QElapsedTimer timer;timer.start();
@@ -227,7 +236,7 @@ void NextKdeGlassView::startBackdropPreparation()
             m_optics->setPreparedWallpaper(result.material);
             const qreal dpr=source.devicePixelRatio();
             const QSize logical(qMax(1,qRound(source.width()/dpr)),qMax(1,qRound(source.height()/dpr)));
-            m_image=CohesiveGlass::renderPopup(*m_optics,QRect(QPoint(),logical),radius);
+            m_image=CohesiveGlass::renderDualPopup(*m_optics,QRect(QPoint(),logical),radius,nullptr,lightSurface?1:0);
             m_usedGpu=m_optics->usedGpu();
             if(!m_usedGpu){m_requestedFast=true;startBackdropPreparation();return;}
         }
@@ -254,7 +263,7 @@ QImage NextKdeGlassView::controlImage(const QRectF &rect, qreal radius, bool pre
         .arg(radius).arg(pressed);
     if(auto *cached=m_controls.object(key)) return *cached;
     QImage result;
-    if(m_usedGpu && !glassGpuDisabled())
+    if(m_usedGpu && !glassGpuDisabled() && !m_lightSurface)
         result=m_controlOptics.renderControl(rect.toRect(),radius,pressed);
     if(result.isNull()) {
         QImage crop=m_image.copy(pixels);
@@ -267,9 +276,15 @@ QImage NextKdeGlassView::controlImage(const QRectF &rect, qreal radius, bool pre
         shape.addRoundedRect(QRectF(QPointF(),QSizeF(pixels.size())),radius*dpr,radius*dpr);
         p.setClipPath(shape);
         p.drawImage(0,0,crop);
-        p.fillPath(shape,pressed ? QColor(0,0,0,20) : QColor(255,255,255,20));
-        p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(QColor(255,255,255,95),dpr));
+        if (m_lightSurface) {
+            p.fillPath(shape,pressed ? QColor(20,38,58,28) : QColor(255,255,255,130));
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(QColor(20,38,58,36),dpr));
+        } else {
+            p.fillPath(shape,pressed ? QColor(0,0,0,20) : QColor(255,255,255,20));
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(QColor(255,255,255,95),dpr));
+        }
         p.drawPath(shape);
     }
     result.setDevicePixelRatio(dpr);

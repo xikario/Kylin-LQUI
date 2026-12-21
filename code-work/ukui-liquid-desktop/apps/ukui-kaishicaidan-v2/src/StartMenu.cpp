@@ -3230,6 +3230,62 @@ void StartMenu::showClipboardHistoryMenu()
     else openClipboardList();
 }
 
+namespace {
+QString clipboardListStyleSheet(bool light)
+{
+    return QStringLiteral(
+        "QListWidget { color: %1; background: transparent; border: 0; outline: 0; }"
+        "QListWidget::item { color: %1; padding: 0 8px; border-radius: 6px; }"
+        "QListWidget::item:hover, QListWidget::item:selected { background: %2; color: white; }"
+        "QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }"
+        "QScrollBar::handle:vertical { background: %3; border-radius: 5px; min-height: 24px; }"
+        "QScrollBar::handle:vertical:hover { background: %4; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
+        "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }")
+        .arg(light ? QStringLiteral("#142230") : QStringLiteral("#eef3fa"),
+             light ? QStringLiteral("#116b65") : QStringLiteral("#276397"),
+             light ? QStringLiteral("rgba(20,38,58,84)") : QStringLiteral("rgba(182,215,233,160)"),
+             light ? QStringLiteral("rgba(20,38,58,136)") : QStringLiteral("rgba(182,215,233,215)"));
+}
+
+class ClipboardListThemeSync final : public QObject {
+public:
+    ClipboardListThemeSync(QMenu *menu, QListWidget *list, bool initialLight)
+        : QObject(list), m_menu(menu), m_list(list)
+    {
+        apply(initialLight);
+        if (m_menu) m_menu->installEventFilter(this);
+        if (m_list) m_list->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (m_menu && m_list
+            && ((watched == m_menu && event->type() == QEvent::PaletteChange)
+                || (watched == m_list && event->type() == QEvent::Show))) {
+            const bool light = LiquidPopup::isEnabled()
+                && m_menu->palette().color(QPalette::WindowText).lightness() < 128;
+            apply(light);
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    void apply(bool light)
+    {
+        const int key = light ? 1 : 0;
+        if (!m_list || m_applied == key) return;
+        m_applied = key;
+        m_list->setStyleSheet(clipboardListStyleSheet(light));
+    }
+
+    QPointer<QMenu> m_menu;
+    QPointer<QListWidget> m_list;
+    int m_applied = -1;
+};
+} // namespace
+
 void StartMenu::openClipboardList()
 {
     QMenu menu(this);
@@ -3255,14 +3311,11 @@ void StartMenu::openClipboardList()
         list->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
         list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         list->viewport()->setCursor(Qt::PointingHandCursor);
-        list->setStyleSheet(QStringLiteral(
-            "QListWidget { color: rgb(241,245,249); background: transparent; border: 0; }"
-            "QListWidget::item { padding: 0 8px; border-radius: 6px; }"
-            "QListWidget::item:hover, QListWidget::item:selected { background: rgb(55,105,190); color: white; }"
-            "QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }"
-            "QScrollBar::handle:vertical { background: rgba(182,215,233,160); border-radius: 5px; min-height: 24px; }"
-            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
-            "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }"));
+        const bool initialLight = LiquidPopup::isEnabled()
+            && (LquiEffects::globalToneKnown()
+                    ? (LquiEffects::tone() == LquiEffects::Tone::Auto ? m_palette.isLight : LquiEffects::lightGlass())
+                    : menu.palette().color(QPalette::WindowText).lightness() < 128);
+        new ClipboardListThemeSync(&menu, list, initialLight);
 
         const QPixmap textIcon = themedIcon({"edit-paste", "edit-copy"}).pixmap(20, 20);
         int contentHeight = 0;

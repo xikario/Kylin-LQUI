@@ -35,6 +35,7 @@ private:
     void syncOutline(QWidget *);
     void updatePointer(QWidget *,const QPointF &);
     void invalidateMaterial(QWidget *);
+    void setMetricVisible(const char *property, const QString &key, bool show);
     QString configFile() const;
     bool effectiveReducedMotion() const { return LquiEffects::reducedMotion(m_reducedMotion); }
     bool effectiveEnabled() const { return m_enabled && LquiEffects::glassMaterial(); }

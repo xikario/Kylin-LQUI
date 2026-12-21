@@ -150,7 +150,7 @@ bool PanelSystemControls::eventFilter(QObject *object,QEvent *event){
         return true;
     }
     if(applying)return false;
-    if(object==qApp&&event->type()==QEvent::DynamicPropertyChange&&static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName()=="liquidSystemControlsEnabled"){schedule();return false;}
+    if(object==qApp&&event->type()==QEvent::DynamicPropertyChange){const auto name=static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName();if(name=="liquidSystemControlsEnabled"||name=="liquidDockTemperature"||name=="liquidDockBandwidth")schedule();return false;}
     auto *widget=qobject_cast<QWidget*>(object);if(!widget)return false;
     QString page=widget->property("liquidSystemPage").toString();
     // Overflow items keep their OEM geometry and are not in the main-window

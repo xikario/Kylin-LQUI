@@ -6,6 +6,7 @@
 #include "../../../shared/icon-style/IconPolicy.h"
 #include "../../../shared/effects/EffectsPolicy.h"
 #include "ControlCenterLauncher.h"
+#include "SettingsBridge.h"
 #include <QKeyEvent>
 #include <QBuffer>
 #include "StationMetrics.h"
@@ -775,6 +776,15 @@ private:
     QElapsedTimer lastCalendarOpen;
     QPointer<QWidget> calendar,button;QSize calendarMin,calendarMax,buttonMin,buttonMax;QString time,dateText;
 };
+namespace {
+void setDockMetricVisible(const char *property, const QString &key, bool show) {
+    QSettings settings(QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
+                       + QStringLiteral("/ukui/liquid-panel.ini"), QSettings::IniFormat);
+    settings.setValue(key, show);
+    settings.sync();
+    qApp->setProperty(property, show);
+}
+}
 class Readout final : public QWidget {
 public:
     explicit Readout(QWidget *parent):QWidget(parent) {
@@ -804,6 +814,38 @@ public:
         if(next!=lines){lines=next;update();}
     }
 protected:
+    void contextMenuEvent(QContextMenuEvent *e) override {
+        auto *m = new QMenu(this);
+        m->setAttribute(Qt::WA_DeleteOnClose);
+        auto *temp = m->addAction(QStringLiteral("显示温度与近 5 分钟峰值"));
+        temp->setObjectName(QStringLiteral("liquidDockTemperatureAction"));
+        temp->setCheckable(true);
+        temp->setChecked(showHeat);
+        connect(temp, &QAction::triggered, this, [](bool on) {
+            setDockMetricVisible("liquidDockTemperature", QStringLiteral("controls/showTemperature"), on);
+        });
+        auto *net = m->addAction(QStringLiteral("显示实时上下行网速"));
+        net->setObjectName(QStringLiteral("liquidDockBandwidthAction"));
+        net->setCheckable(true);
+        net->setChecked(showNet);
+        connect(net, &QAction::triggered, this, [](bool on) {
+            setDockMetricVisible("liquidDockBandwidth", QStringLiteral("controls/showBandwidth"), on);
+        });
+        m->addSeparator();
+        auto *hideAll = m->addAction(QStringLiteral("隐藏温度与网速"));
+        hideAll->setObjectName(QStringLiteral("liquidDockHideMetricsAction"));
+        connect(hideAll, &QAction::triggered, this, [] {
+            setDockMetricVisible("liquidDockTemperature", QStringLiteral("controls/showTemperature"), false);
+            setDockMetricVisible("liquidDockBandwidth", QStringLiteral("controls/showBandwidth"), false);
+        });
+        auto *settings = m->addAction(QStringLiteral("任务栏布局设置…"));
+        settings->setObjectName(QStringLiteral("liquidDockLayoutSettingsAction"));
+        connect(settings, &QAction::triggered, this, [] {
+            LquiSettings::open(QStringLiteral("panel:layout"));
+        });
+        m->popup(e->globalPos());
+        e->accept();
+    }
     void paintEvent(QPaintEvent *) override {
         if(lines.size()!=4)return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
         const int top=(height()-28)/2;
@@ -846,13 +888,23 @@ public:
             StationMetrics::Rates net;net.down=v["down"].toDouble(-1);net.up=v["up"].toDouble(-1);net.valid=net.down>=0&&net.up>=0;
             readout->setValues(heat,net);++samples;
         });
+        syncChannels();
     }
     void syncChannels(){
         auto enabled=[](const char *key){const auto v=qApp->property(key);return !v.isValid()||v.toBool();};
         const bool heat=enabled("liquidDockTemperature"),net=enabled("liquidDockBandwidth");
         readout->setChannels(heat,net);
         ResourceHub::instance()->demand(this,isVisible()?((heat?ResourceHub::Thermal:0)|(net?ResourceHub::Network:0)):0);
+        if (auto *l = layout()) l->activate();
         updateGeometry();
+        if (auto *p = parentWidget()) {
+            if (auto *pl = p->layout()) pl->activate();
+            p->updateGeometry();
+        }
+        if (auto *win = window()) {
+            if (auto *wl = win->layout()) wl->activate();
+            win->update();
+        }
     }
     void refreshClock(){
         face->refresh();

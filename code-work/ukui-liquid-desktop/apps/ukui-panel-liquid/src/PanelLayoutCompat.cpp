@@ -1,6 +1,7 @@
 #include "PanelLayoutCompat.h"
 #include <QApplication>
 #include <QAbstractButton>
+#include <QDynamicPropertyChangeEvent>
 #include <QEvent>
 #include <QMouseEvent>
 #include <QGuiApplication>
@@ -431,6 +432,11 @@ void PanelLayoutCompat::apply() {
                 << "batch" << m_batches << "correction" << m_corrections;
 }
 bool PanelLayoutCompat::eventFilter(QObject *object, QEvent *event) {
+    if(object==qApp&&event->type()==QEvent::DynamicPropertyChange){
+        const auto name=static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName();
+        if(name=="liquidDockTemperature"||name=="liquidDockBandwidth")schedule();
+        return false;
+    }
     auto *widget = qobject_cast<QWidget *>(object);
     if (!widget || !m_panel || m_applying) return false;
     if (widget != m_panel && !m_panel->isAncestorOf(widget)) return false;

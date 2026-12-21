@@ -209,6 +209,9 @@ if(NOT TARGET lqui-settings-bridge)
   add_subdirectory(../../shared/settings lqui-settings)
 endif()
 target_link_libraries(ukuiliquidpanel PRIVATE lqui-settings-bridge)
+if(TARGET liquid-ai-station-test)
+  target_link_libraries(liquid-ai-station-test PRIVATE lqui-settings-bridge)
+endif()
 
 # Legacy UI fixtures must never launch the installed central application.
 foreach(APPDB_STYLE liquid native)

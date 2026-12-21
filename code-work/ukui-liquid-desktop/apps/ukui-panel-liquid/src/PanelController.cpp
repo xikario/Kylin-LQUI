@@ -328,6 +328,12 @@ void PanelController::saveConfiguration() {
     s.setValue("dock/adaptive",m_dockAdaptive);s.setValue("dock/clickFeedback",m_dockClickFeedback);s.setValue("dock/hoverMagnification",m_dockMagnification);s.setValue("dock/hoverBubble",m_dockHoverBubble);s.sync();
     qApp->setProperty("liquidPanelConfigWrites",qApp->property("liquidPanelConfigWrites").toInt()+1);
 }
+void PanelController::setMetricVisible(const char *property, const QString &key, bool show) {
+    QSettings settings(configFile(), QSettings::IniFormat);
+    settings.setValue(key, show);
+    settings.sync();
+    qApp->setProperty(property, show);
+}
 void PanelController::addMenu(QMenu *menu) {
     if (!menu || menu->property("liquidPanelMenu").toBool()) return;
     auto *owner=menu->parentWidget();
@@ -343,6 +349,23 @@ void PanelController::addMenu(QMenu *menu) {
     });
     auto *refresh=appearance->addAction("刷新背景材质");
     connect(refresh,&QAction::triggered,this,[this]{refreshBackdrop();});
+    appearance->addSeparator();
+    auto metricEnabled=[](const char *key){const auto v=qApp->property(key);return !v.isValid()||v.toBool();};
+    auto *showTemp=appearance->addAction("显示温度与峰值");
+    showTemp->setObjectName("liquidPanelShowTemperatureAction");showTemp->setCheckable(true);showTemp->setChecked(metricEnabled("liquidDockTemperature"));
+    connect(showTemp,&QAction::triggered,this,[this](bool on){
+        setMetricVisible("liquidDockTemperature",QStringLiteral("controls/showTemperature"),on);
+    });
+    auto *showNet=appearance->addAction("显示实时网速");
+    showNet->setObjectName("liquidPanelShowBandwidthAction");showNet->setCheckable(true);showNet->setChecked(metricEnabled("liquidDockBandwidth"));
+    connect(showNet,&QAction::triggered,this,[this](bool on){
+        setMetricVisible("liquidDockBandwidth",QStringLiteral("controls/showBandwidth"),on);
+    });
+    connect(appearance,&QMenu::aboutToShow,this,[showTemp,showNet,metricEnabled]{
+        showTemp->setChecked(metricEnabled("liquidDockTemperature"));
+        showNet->setChecked(metricEnabled("liquidDockBandwidth"));
+    });
+    appearance->addSeparator();
     auto *settings=appearance->addAction("液态外观设置…");settings->setObjectName("liquidPanelSettingsAction");
     connect(settings,&QAction::triggered,this,[this,owner]{settingsDialog(owner);});
 }
@@ -553,17 +576,19 @@ void PanelController::settingsDialog(QWidget *owner) {
     heading(layoutForm,"系统控制区");
     auto *systemControls=new QCheckBox("紧凑系统控制区（网络、声音、电源和日历）",layoutForm->parentWidget());systemControls->setObjectName("liquidSystemControlsEnabled");systemControls->setChecked(qApp->property("liquidSystemControlsEnabled").toBool());layoutForm->addRow(systemControls);
     connect(systemControls,&QCheckBox::toggled,dialog,[this](bool on){qApp->setProperty("liquidSystemControlsEnabled",on);QSettings s(configFile(),QSettings::IniFormat);s.setValue("controls/compact",on);s.sync();});
-    auto metricToggle=[=](const QString &label,const char *property,const QString &key){
+    auto metricToggle=[=](const QString &label,const char *property,const QString &key,const QString &tip){
         auto *check=new QCheckBox(label,layoutForm->parentWidget());
         check->setObjectName(property);check->setChecked(qApp->property(property).toBool());
+        check->setToolTip(tip);
         layoutForm->addRow(check);
         connect(check,&QCheckBox::toggled,dialog,[this,property,key](bool show){
-            QSettings settings(configFile(),QSettings::IniFormat);
-            settings.setValue(key,show);settings.sync();qApp->setProperty(property,show);
+            setMetricVisible(property,key,show);
         });
     };
-    metricToggle("显示温度与近 5 分钟峰值","liquidDockTemperature","controls/showTemperature");
-    metricToggle("显示实时上下行网速","liquidDockBandwidth","controls/showBandwidth");
+    metricToggle("显示温度与近 5 分钟峰值","liquidDockTemperature","controls/showTemperature",
+                 "关闭后立即回收任务栏宽度并停止温度采样，适合任务栏较拥挤或小屏设备。");
+    metricToggle("显示实时上下行网速","liquidDockBandwidth","controls/showBandwidth",
+                 "关闭后立即回收任务栏宽度并停止网速采样，适合任务栏较拥挤或小屏设备。");
     auto *history=new QCheckBox("保留最近通知（最多 200 条）",layoutForm->parentWidget());history->setObjectName("liquidNotificationHistory");history->setChecked(qApp->property("liquidNotificationHistory").toBool());history->setToolTip("用于控制中心的通知历史；关闭后不再记录新通知，已有记录可在控制中心清空。");layoutForm->addRow(history);
     connect(history,&QCheckBox::toggled,dialog,[this](bool on){qApp->setProperty("liquidNotificationHistory",on);QSettings s(configFile(),QSettings::IniFormat);s.setValue("controls/notificationHistory",on);s.sync();});
     heading(layoutForm,"应用图标");
@@ -610,6 +635,22 @@ void PanelController::settingsDialog(QWidget *owner) {
     if(!LquiSettings::buildingForm()){dialog->show();dialog->raise();dialog->activateWindow();}
 }
 bool PanelController::eventFilter(QObject *obj,QEvent *e) {
+    if(obj==qApp&&e->type()==QEvent::DynamicPropertyChange){
+        const auto name=static_cast<QDynamicPropertyChangeEvent*>(e)->propertyName();
+        if(name=="liquidDockTemperature"||name=="liquidDockBandwidth"){
+            if(m_dialog){
+                if(auto *check=m_dialog->findChild<QCheckBox*>(QString::fromLatin1(name))){
+                    const QSignalBlocker block(check);
+                    const auto v=qApp->property(name.constData());
+                    check->setChecked(!v.isValid()||v.toBool());
+                }
+            }
+            for(auto it=m_cache.begin();it!=m_cache.end();++it){
+                if(QWidget *panel=it.key()){m_materialDirty.insert(panel);panel->update();}
+            }
+        }
+        return false;
+    }
     auto *w=qobject_cast<QWidget *>(obj);if(!w)return false;
     if(effectiveEnabled()&&m_dockAdaptive&&w->window()->property("liquidPanelAttached").toBool()
         &&(e->type()==QEvent::MouseButtonPress||e->type()==QEvent::MouseButtonDblClick||e->type()==QEvent::MouseButtonRelease)

@@ -827,6 +827,11 @@ void PanelDockCompat::frame() {
 }
 bool PanelDockCompat::eventFilter(QObject *object,QEvent *event) {
     if(!m_panel)return false;
+    if(object==qApp&&event->type()==QEvent::DynamicPropertyChange){
+        const auto name=static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName();
+        if(name=="liquidDockTemperature"||name=="liquidDockBandwidth")schedule();
+        return false;
+    }
     if(object==m_panel&&event->type()==QEvent::DynamicPropertyChange){
         const auto name=static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName();
         if(name=="liquidDockReducedMotion"){

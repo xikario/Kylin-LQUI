@@ -40,6 +40,8 @@
 #include <QApplication>
 #include <QDateTime>
 #include <QFileDialog>
+#include <QFocusEvent>
+#include <QHideEvent>
 #include <QPainter>
 #include <QLinearGradient>
 #include <QScreen>
@@ -844,6 +846,8 @@ void DesktopCanvas::traceStartup(const char *phase) const
 
 DesktopCanvas::~DesktopCanvas()
 {
+    if (mouseGrabber() == this)
+        releaseMouse();
     delete m_videoTrial;m_videoTrial=nullptr;
     delete m_settingsWindow.data();
     // Persist these before QObject destroys children in construction order.
@@ -1969,6 +1973,7 @@ void DesktopCanvas::clearLooseIcons()
     m_looseIcons.clear();
     m_selectedIcons.clear();
     m_selectionAnchor = nullptr;
+    clearLooseIconGroupDrag();
 }
 
 void DesktopCanvas::addSystemIcons()
@@ -2879,8 +2884,7 @@ void DesktopCanvas::beginWallpaperFenceCapture()
 {
     setGlobalEditMode(true);
     m_wallpaperFenceCapture = true;
-    m_rubberBanding = false;
-    m_rubberRect = QRect();
+    cancelRubberBanding();
     setCursor(Qt::CrossCursor);
     update();
 }
@@ -3372,6 +3376,7 @@ void DesktopCanvas::syncDesktopIcons(bool force)
         if (m_looseIcons[i]->item().isSystemIcon)
             continue;
         if (!currentPaths.contains(m_looseIcons[i]->item().filePath)) {
+            forgetLooseDragIcon(m_looseIcons[i]);
             m_selectedIcons.remove(m_looseIcons[i]);
             if (m_selectionAnchor == m_looseIcons[i])
                 m_selectionAnchor = nullptr;
@@ -3424,6 +3429,7 @@ void DesktopCanvas::syncDesktopIcons(bool force)
         const QString path = icon->item().filePath;
         if (force && !icon->item().isSystemIcon &&
             existingLoose.contains(path)) {
+            forgetLooseDragIcon(icon);
             m_selectedIcons.remove(icon);
             if (m_selectionAnchor == icon)
                 m_selectionAnchor = nullptr;
@@ -3948,9 +3954,83 @@ void DesktopCanvas::revealLooseIcons()
     update();
 }
 
+QList<DesktopIcon*> DesktopCanvas::looseIconDragGroup(DesktopIcon *icon) const
+{
+    QList<DesktopIcon*> group;
+    if (!icon || !m_looseIcons.contains(icon)) return group;
+    if (m_selectedIcons.contains(icon) && m_selectedIcons.size() > 1) {
+        for (auto *member : m_looseIcons)
+            if (member && m_selectedIcons.contains(member))
+                group.append(member);
+        return group;
+    }
+    group.append(icon);
+    return group;
+}
+
+void DesktopCanvas::clearLooseIconGroupDrag()
+{
+    m_looseDragStarts.clear();
+    m_looseDragAnchor = nullptr;
+}
+
+void DesktopCanvas::forgetLooseDragIcon(DesktopIcon *icon)
+{
+    if (!icon) return;
+    m_looseDragStarts.remove(icon);
+    if (m_looseDragAnchor == icon)
+        m_looseDragAnchor = nullptr;
+}
+
+void DesktopCanvas::cancelRubberBanding()
+{
+    const QRect prev = m_rubberRect;
+    const bool wasBanding = m_rubberBanding;
+    m_rubberBanding = false;
+    m_rubberRect = QRect();
+    if (mouseGrabber() == this)
+        releaseMouse();
+    if (wasBanding && !prev.isNull())
+        update(rubberBandDamage(prev, QRect()));
+}
+
+void DesktopCanvas::abandonLooseIconGroupDrag()
+{
+    clearLooseIconGroupDrag();
+}
+
+void DesktopCanvas::prepareLooseIconGroupDrag(DesktopIcon *icon)
+{
+    clearLooseIconGroupDrag();
+    if (!icon || !m_looseIcons.contains(icon)) return;
+    m_looseDragAnchor = icon;
+    for (auto *member : looseIconDragGroup(icon))
+        if (member) m_looseDragStarts.insert(member, member->pos());
+}
+
+void DesktopCanvas::beginLooseIconGroupDrag(DesktopIcon *icon)
+{
+    if (m_looseDragStarts.isEmpty() || m_looseDragAnchor != icon)
+        prepareLooseIconGroupDrag(icon);
+    for (auto it = m_looseDragStarts.cbegin(); it != m_looseDragStarts.cend(); ++it)
+        if (it.key() && m_looseIcons.contains(it.key())) it.key()->raise();
+}
+
+void DesktopCanvas::moveLooseIconGroup(DesktopIcon *icon, const QPoint &anchorPosition)
+{
+    if (!icon) return;
+    if (m_looseDragStarts.isEmpty() || m_looseDragAnchor != icon)
+        beginLooseIconGroupDrag(icon);
+    const QPoint start = m_looseDragStarts.value(icon, icon->pos());
+    const QPoint delta = anchorPosition - start;
+    for (auto it = m_looseDragStarts.cbegin(); it != m_looseDragStarts.cend(); ++it)
+        if (it.key() && m_looseIcons.contains(it.key())) it.key()->move(it.value() + delta);
+}
+
 bool DesktopCanvas::canDragLooseIcon(DesktopIcon *icon, const QPoint &globalPosition) const
 {
-    if (!icon || !m_looseIcons.contains(icon) || m_selectedIcons.size()>1) return false;
+    if (!icon || !m_looseIcons.contains(icon)) return false;
+    if (m_selectedIcons.size()>1 && !m_selectedIcons.contains(icon)) return false;
     QWidget *under=QApplication::widgetAt(globalPosition);
     if (!under || under->window()!=this) return false;
     const QPoint point=mapFromGlobal(globalPosition);
@@ -3960,20 +4040,23 @@ bool DesktopCanvas::canDragLooseIcon(DesktopIcon *icon, const QPoint &globalPosi
         if (widget && widget->isVisible() && widget->geometry().contains(point)) return false;
     // Hand off real folder/trash drops to Xdnd instead of treating them as
     // layout moves. Other occupied icon cells simply remain unavailable.
+    // Selected companions move with the group, so they are not drop targets.
     for (auto *other:m_looseIcons)
         if (other && other!=icon && other->isVisible() && other->geometry().contains(point)
+            && !m_selectedIcons.contains(other)
             && ((!other->item().isSystemIcon && other->item().isDir)
                 || other->item().filePath=="trash:///")) return false;
     return true;
 }
 
-QPoint DesktopCanvas::nearestLooseIconCell(DesktopIcon *icon, const QPoint &position) const
+QPoint DesktopCanvas::nearestLooseIconCell(DesktopIcon *icon, const QPoint &position,
+                                          const QSet<DesktopIcon*> &ignore) const
 {
     const QRect area=desktopIconArea(position+QPoint(icon->width()/2,icon->height()/2));
     const int columns=qMax(1,qMin(m_gridColumns,area.width()/qMax(1,icon->width()))),rows=qMax(1,qMin(m_gridRows,area.height()/qMax(1,icon->height())));
     const qreal cellW=area.width()/qreal(columns),cellH=area.height()/qreal(rows);
     QSet<int> occupied;
-    for (auto *other:m_looseIcons) if(other && other!=icon) {
+    for (auto *other:m_looseIcons) if(other && other!=icon && !ignore.contains(other)) {
         const QPoint p=other->pos();
         if(!area.contains(p+QPoint(other->width()/2,other->height()/2)))continue;
         const int col=qBound(0,qRound((p.x()+other->width()/2-area.left())/cellW-.5),columns-1);
@@ -3998,25 +4081,182 @@ QPoint DesktopCanvas::nearestLooseIconCell(DesktopIcon *icon, const QPoint &posi
     return best;
 }
 
+bool DesktopCanvas::looseIconGroupFits(const QHash<DesktopIcon*, QPoint> &targets,
+                                       const QList<QRect> *precomputedReserved) const
+{
+    QList<QRect> localReserved;
+    const QList<QRect> *reservedPtr = precomputedReserved;
+    if (!reservedPtr) {
+        localReserved = desktopWidgetReservedGeometries();
+        for (auto *fence : m_fences)
+            if (fence) localReserved.append(fence->geometry());
+        reservedPtr = &localReserved;
+    }
+    const QList<QRect> &reserved = *reservedPtr;
+    QSet<DesktopIcon*> moving;
+    for (auto it = targets.cbegin(); it != targets.cend(); ++it)
+        if (it.key()) moving.insert(it.key());
+    for (auto it = targets.cbegin(); it != targets.cend(); ++it) {
+        DesktopIcon *icon = it.key();
+        if (!icon) return false;
+        const QRect placed(it.value(), icon->size());
+        const QRect area=desktopIconArea(it.value()+QPoint(icon->width()/2,icon->height()/2));
+        if (!area.contains(placed)) return false;
+        for (const QRect &block : reserved)
+            if (block.intersects(placed)) return false;
+        for (auto *other : m_looseIcons) {
+            if (!other || moving.contains(other) || !other->isVisible()) continue;
+            if (QRect(other->pos(), other->size()).intersects(placed)) return false;
+        }
+    }
+    const auto members = targets.keys();
+    for (int i = 0; i < members.size(); ++i) {
+        DesktopIcon *a = members[i];
+        if (!a) continue;
+        const QRect ra(targets.value(a), a->size());
+        for (int j = i + 1; j < members.size(); ++j) {
+            DesktopIcon *b = members[j];
+            if (!b) continue;
+            if (ra.intersects(QRect(targets.value(b), b->size()))) return false;
+        }
+    }
+    return true;
+}
+
+QHash<DesktopIcon*, QPoint> DesktopCanvas::snappedLooseIconGroup(DesktopIcon *anchor) const
+{
+    QHash<DesktopIcon*, QPoint> targets;
+    const auto group = looseIconDragGroup(anchor);
+    if (!anchor || group.isEmpty()) return targets;
+    if (group.size() == 1) {
+        targets.insert(anchor, nearestLooseIconCell(anchor, anchor->pos()));
+        return targets;
+    }
+
+    QSet<DesktopIcon*> ignore;
+    for (auto *member : group) ignore.insert(member);
+
+    const QPoint current = anchor->pos();
+    const QRect area=desktopIconArea(current+QPoint(anchor->width()/2,anchor->height()/2));
+    const int columns=qMax(1,qMin(m_gridColumns,area.width()/qMax(1,anchor->width())));
+    const int rows=qMax(1,qMin(m_gridRows,area.height()/qMax(1,anchor->height())));
+    const qreal cellW=area.width()/qreal(columns),cellH=area.height()/qreal(rows);
+
+    QList<QPoint> candidates;
+    QSet<qint64> seen;
+    auto addCandidate = [&](const QPoint &p) {
+        const qint64 key = (qint64(p.x()) << 32) | quint32(p.y());
+        if (!seen.contains(key)) {
+            seen.insert(key);
+            candidates.append(p);
+        }
+    };
+    addCandidate(nearestLooseIconCell(anchor, current, ignore));
+    for(int row=0;row<rows;++row)for(int col=0;col<columns;++col) {
+        QPoint p(qRound(area.left()+(col+.5)*cellW)-anchor->width()/2,
+                 qRound(area.top()+(row+.5)*cellH)-anchor->height()/2);
+        p.setX(qBound(area.left(),p.x(),qMax(area.left(),area.right()-anchor->width())));
+        p.setY(qBound(area.top(),p.y(),qMax(area.top(),area.bottom()-anchor->height())));
+        addCandidate(p);
+    }
+
+    QList<QRect> reserved = desktopWidgetReservedGeometries();
+    for (auto *fence : m_fences)
+        if (fence) reserved.append(fence->geometry());
+
+    QPoint bestAnchor = current;
+    qint64 bestDistance = std::numeric_limits<qint64>::max();
+    bool found = false;
+    for (const QPoint &candidate : candidates) {
+        const QPoint delta = candidate - current;
+        QHash<DesktopIcon*, QPoint> trial;
+        for (auto *member : group)
+            trial.insert(member, member->pos() + delta);
+        if (!looseIconGroupFits(trial, &reserved)) continue;
+        const qint64 d = qint64(delta.x())*delta.x()+qint64(delta.y())*delta.y();
+        if (d < bestDistance) {
+            bestDistance = d;
+            bestAnchor = candidate;
+            targets = trial;
+            found = true;
+        }
+    }
+    if (found) return targets;
+
+    for (auto *member : group)
+        targets.insert(member, m_looseDragStarts.value(member, member->pos()));
+    return targets;
+}
+
 void DesktopCanvas::previewLooseIconDrop(DesktopIcon *icon, const QPoint &position)
 {
     const QRect previous=m_iconDropPreview;
-    m_iconDropPreview=icon?icon->plateRect().translated(nearestLooseIconCell(icon,position)).toAlignedRect().adjusted(-3,-3,3,3):QRect();
+    if (!icon) {
+        m_iconDropPreview = QRect();
+    } else if (looseIconDragGroup(icon).size() > 1) {
+        const auto targets = snappedLooseIconGroup(icon);
+        QRect united;
+        for (auto it = targets.cbegin(); it != targets.cend(); ++it) {
+            if (!it.key()) continue;
+            const QRect plate = it.key()->plateRect().translated(it.value()).toAlignedRect().adjusted(-3,-3,3,3);
+            united = united.isNull() ? plate : united.united(plate);
+        }
+        m_iconDropPreview = united;
+    } else {
+        m_iconDropPreview=icon->plateRect().translated(nearestLooseIconCell(icon,position)).toAlignedRect().adjusted(-3,-3,3,3);
+    }
     if(previous!=m_iconDropPreview)update(QRegion(previous.adjusted(-2,-2,2,2))|m_iconDropPreview.adjusted(-2,-2,2,2));
 }
 
 void DesktopCanvas::finishLooseIconDrag(DesktopIcon *icon, bool commit)
 {
     previewLooseIconDrop(nullptr,{});
-    if(!icon || !m_looseIcons.contains(icon))return;
-    QPoint target=m_looseIconPositions.value(icon->item().filePath,icon->pos());
-    if(commit){
-        target=nearestLooseIconCell(icon,icon->pos());
+    if(!icon || !m_looseIcons.contains(icon)) {
+        clearLooseIconGroupDrag();
+        return;
+    }
+
+    QList<DesktopIcon*> group;
+    if (!m_looseDragStarts.isEmpty()) {
+        for (auto *member : m_looseIcons)
+            if (member && m_looseDragStarts.contains(member))
+                group.append(member);
+    }
+    if (group.isEmpty())
+        group = looseIconDragGroup(icon);
+
+    if (!commit) {
+        for (auto *member : group) {
+            if (!member) continue;
+            const QPoint start = m_looseDragStarts.value(
+                member, m_looseIconPositions.value(member->item().filePath, member->pos()));
+            member->moveToGrid(start, true);
+        }
+        clearLooseIconGroupDrag();
+        return;
+    }
+
+    if (group.size() <= 1) {
+        QPoint target=nearestLooseIconCell(icon,icon->pos());
         disableAutoArrangeForManualPlacement();
         m_looseIconPositions[icon->item().filePath]=target;
         saveLayout();
+        icon->moveToGrid(target,true);
+        clearLooseIconGroupDrag();
+        return;
     }
-    icon->moveToGrid(target,true);
+
+    const auto targets = snappedLooseIconGroup(icon);
+    disableAutoArrangeForManualPlacement();
+    for (auto *member : group) {
+        if (!member) continue;
+        const QPoint target = targets.value(
+            member, m_looseDragStarts.value(member, member->pos()));
+        m_looseIconPositions[member->item().filePath] = target;
+        member->moveToGrid(target, true);
+    }
+    saveLayout();
+    clearLooseIconGroupDrag();
 }
 
 void DesktopCanvas::layoutLooseIcons(const QSet<QString> &movingPaths)
@@ -4151,6 +4391,7 @@ void DesktopCanvas::removeLooseIcon(const QString &filePath)
 {
     for (int i = m_looseIcons.size() - 1; i >= 0; --i) {
         if (sameStoredPath(m_looseIcons[i]->item().filePath, filePath)) {
+            forgetLooseDragIcon(m_looseIcons[i]);
             m_selectedIcons.remove(m_looseIcons[i]);
             if (m_selectionAnchor == m_looseIcons[i])
                 m_selectionAnchor = nullptr;
@@ -4309,6 +4550,7 @@ bool DesktopCanvas::pruneMissingFileIcons()
         if (!icon || storedItemExists(icon->item()))
             continue;
 
+        forgetLooseDragIcon(icon);
         m_selectedIcons.remove(icon);
         if (m_selectionAnchor == icon)
             m_selectionAnchor = nullptr;
@@ -5137,6 +5379,7 @@ void DesktopCanvas::keyPressEvent(QKeyEvent *e)
         e->accept();
         return;
     case Qt::Key_Escape:
+        cancelRubberBanding();
         clearSelection();
         e->accept();
         return;
@@ -5215,6 +5458,7 @@ void DesktopCanvas::mousePressEvent(QMouseEvent *e)
             m_rubberOrigin = e->pos();
             m_rubberBanding = true;
             m_rubberRect = QRect();
+            grabMouse();
             e->accept();
             return;
         }
@@ -5222,9 +5466,13 @@ void DesktopCanvas::mousePressEvent(QMouseEvent *e)
         // 点击空白区域清除选中
         clearSelection();
         clearFenceSelections();
+        clearLooseIconGroupDrag();
         m_rubberOrigin = e->pos();
         m_rubberBanding = true;
         m_rubberRect = QRect();
+        // Child DesktopIcon widgets otherwise receive move/release once the
+        // rubber band crosses them, so the canvas never finishes multi-select.
+        grabMouse();
         e->accept();
     } else {
         QWidget::mousePressEvent(e);
@@ -5262,6 +5510,8 @@ void DesktopCanvas::mouseReleaseEvent(QMouseEvent *e)
         const QRect selection = m_rubberRect;
         m_rubberBanding = false;
         m_rubberRect = QRect();
+        if (mouseGrabber() == this)
+            releaseMouse();
 
         if (m_wallpaperFenceCapture) {
             finishWallpaperFenceCapture(selection);
@@ -5281,6 +5531,18 @@ void DesktopCanvas::mouseReleaseEvent(QMouseEvent *e)
 void DesktopCanvas::moveEvent(QMoveEvent *e)
 {
     QWidget::moveEvent(e);
+}
+
+void DesktopCanvas::focusOutEvent(QFocusEvent *e)
+{
+    cancelRubberBanding();
+    QWidget::focusOutEvent(e);
+}
+
+void DesktopCanvas::hideEvent(QHideEvent *e)
+{
+    cancelRubberBanding();
+    QWidget::hideEvent(e);
 }
 
 void DesktopCanvas::resizeEvent(QResizeEvent *e)

@@ -75,8 +75,16 @@ public:
 };
 class StationTest:public QObject {
     Q_OBJECT
+    // Each scale runs in its own process; never count another test's staged
+    // drops or touch the desktop user's live AI station cache.
+    QTemporaryDir cacheHome;
     static void write(const QString &path,const QByteArray &data){QDir().mkpath(QFileInfo(path).path());QFile f(path);QVERIFY(f.open(QIODevice::WriteOnly));f.write(data);}
 private slots:
+    void initTestCase(){
+        QVERIFY(cacheHome.isValid());
+        QVERIFY(qputenv("XDG_CACHE_HOME",cacheHome.path().toUtf8()));
+        QCOMPARE(StationDrop::root(),cacheHome.path()+"/ai-station/drops");
+    }
     void clockUsesIndependentCalendarWithoutNativeActivation(){
         auto bus=QDBusConnection::sessionBus();FakeCalendar service;
         QVERIFY(bus.registerService("org.kylin.Lqui.Calendar"));

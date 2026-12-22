@@ -81,9 +81,12 @@ session 入口显式切换当前面板，登录时也执行一次检查：已加
 
 恢复原面板不撤销已经确认的系统窗口动画后端。需要恢复 OpenGL 试用前的后端和相关动画时，用设置页“恢复切换前的后端”，或执行 `~/.local/bin/ukui-liquid-effects-trial --restore`。试用程序被强制终止留下的待恢复记录，由下次液态面板启动尝试恢复，也可用 `--recover` 手动重试；不要删除尚未成功恢复的记录文件。
 
+## 默认用户兼容服务
+
+- [系统应用模糊兼容](../integration/peony/README.md)：完整版 `integration/systemd/install.sh` 会默认调用 `python3 integration/peony/install-user.py` 安装并启用 `ukui-peony-blur-compat.service`（含尊重 `is-enabled` 的 UKUI 登录桥），避免开启魔壶动画（`magiclampEnabled=true`）时文件管理器、软件商店等系统应用最小化过程残留暗色模糊矩形。需要 X11、Python 3、libX11 运行库和用户 systemd；无 `DISPLAY` 时仅启用不报错。不需要时可执行 `systemctl --user disable --now ukui-peony-blur-compat.service` 停用，重开窗口后恢复其原模糊请求。
+
 ## 独立可选模块
 
-- [系统应用模糊兼容](../integration/peony/README.md)：需要 X11、Python 3、libX11 运行库和用户 systemd；安装会立即启用用户服务并处理目标窗口属性，停用后重开窗口恢复其原模糊请求。
 - [FTG340 策略](../extras/ukui-desktop-performance/README.md)：管理员安装，明确传入 `600000` 或 `800000`；会写系统服务/规则和匹配驱动参数，不随任何主应用安装，也不适用于其他显卡。
 
 不使用可选模块不影响三个主应用的构建与安装。

@@ -434,7 +434,7 @@ void PanelLayoutCompat::apply() {
 bool PanelLayoutCompat::eventFilter(QObject *object, QEvent *event) {
     if(object==qApp&&event->type()==QEvent::DynamicPropertyChange){
         const auto name=static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName();
-        if(name=="liquidDockTemperature"||name=="liquidDockBandwidth")schedule();
+        if(name=="liquidDockTemperature"||name=="liquidDockBandwidth"||name=="liquidHideOemAssistant")schedule();
         return false;
     }
     auto *widget = qobject_cast<QWidget *>(object);

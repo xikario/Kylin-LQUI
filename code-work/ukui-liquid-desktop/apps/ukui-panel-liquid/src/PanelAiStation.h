@@ -1,6 +1,8 @@
 #pragma once
+#include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QSize>
 #include <QTimer>
 class QWidget;
 
@@ -22,14 +24,22 @@ protected:
 private slots:
     void onCalendarScheduleEdit(QString id);
 private:
+    struct SavedAssistant {
+        QPointer<QWidget> widget;
+        QSize minimum;
+        QSize maximum;
+    };
     void wireCalendarSchedule(QWidget *item);
     void queueCalendarEdit(QWidget *calendar,const QString &id);
+    void syncOemAssistants();
+    void restoreOemAssistants();
     void shutdown();
     void schedule();
     void attach();
     QTimer pending;
     QList<QPointer<QWidget>> widgets;
     QList<QPointer<QWidget>> corners;
+    QHash<QWidget *, SavedAssistant> hiddenAssistants;
     bool serviceOwned=false;
     bool stopping=false;
 };

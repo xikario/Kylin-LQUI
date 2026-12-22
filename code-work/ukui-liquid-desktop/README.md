@@ -57,7 +57,7 @@ cmake --build apps/ukui-panel-liquid/build -j2
 
 | 模块 | 用途与边界 |
 | --- | --- |
-| [系统应用模糊兼容](integration/peony/README.md) | 独立用户服务，处理指定 UKUI 应用普通窗口的矩形模糊残留；不修改 KWin 或 Peony 二进制 |
+| [系统应用模糊兼容](integration/peony/README.md) | 随 `integration/systemd/install.sh` 完整安装默认启用的用户服务，处理指定 UKUI 应用普通窗口在魔壶动画下的矩形模糊残留；不修改 KWin 或 Peony 二进制 |
 | [FTG340 电源策略](extras/ukui-desktop-performance/README.md) | **管理员权限的独立扩展**，仅针对匹配驱动的接电最低频率；不是通用显卡优化，也不随主应用安装 |
 | [公共液态菜单](shared/liquid-popup/README.md) | 菜单、提示气泡、矢量符号、锚点定位与预览程序 |
 | [公共光学材质](shared/liquid-glass/README.md) | 缓存背景上的 GPU Snell 折射、色散、高光及 CPU 降级 |

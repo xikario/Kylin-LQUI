@@ -32,6 +32,7 @@
 #include <QToolButton>
 #include <QMenu>
 #include <QWidget>
+#include <QVariant>
 #include <dlfcn.h>
 #include <QtMath>
 #include <algorithm>
@@ -51,6 +52,32 @@ void *native(QObject *object,const char *name) {
     Dl_info info{};if(!object||!dladdr(object->metaObject(),&info)||!info.dli_fname)return nullptr;
     void *module=dlopen(info.dli_fname,RTLD_LAZY|RTLD_NOLOAD);if(!module)return nullptr;
     void *symbol=dlsym(module,name);dlclose(module);return symbol;
+}
+// V10 returns QVariant by value. V11 returns const QVariant& through WindowProxy::getId().
+// The mangled name is identical, so the host ABI has to be detected before the call.
+qulonglong taskButtonWindowId(const QWidget *button) {
+    if(!button)return 0;
+    void *symbol=native(const_cast<QWidget*>(button),"_ZNK14UKUITaskButton8windowIdEv");
+    if(!symbol)return 0;
+    static int abi=0;
+    if(!abi){
+        abi=1;
+        Dl_info info{};
+        if(dladdr(symbol,&info)&&info.dli_fname){
+            void *module=dlopen(info.dli_fname,RTLD_LAZY|RTLD_NOLOAD);
+            if(!module)module=dlopen(info.dli_fname,RTLD_LAZY|RTLD_LOCAL);
+            if(module){
+                if(dlsym(module,"_ZNK11WindowProxy5getIdEv"))abi=2;
+                dlclose(module);
+            }
+        }
+        if(abi==1&&dlsym(RTLD_DEFAULT,"_ZNK11WindowProxy5getIdEv"))abi=2;
+    }
+    if(abi==2){
+        const auto *id=reinterpret_cast<const QVariant *(*)(const QWidget*)>(symbol)(button);
+        return id?id->toULongLong():0;
+    }
+    return reinterpret_cast<QVariant (*)(const QWidget*)>(symbol)(button).toULongLong();
 }
 constexpr int trayQuietMs=2200; // blank frames in an uninterrupted reminder are about 1s apart
 constexpr int flashHalfPeriodMs=500;
@@ -668,8 +695,7 @@ void PanelDockCompat::apply() {
         if(!group.buttons.isEmpty()){
             // Keep the host's group and every window button alive: its hover
             // preview, context menu and window switching still own all IDs.
-            auto windowId=reinterpret_cast<QVariant (*)(const QWidget*)>(native(w,"_ZNK14UKUITaskButton8windowIdEv"));
-            QVector<qulonglong> ids;for(auto b:group.buttons)if(windowId)ids.append(windowId(b).toULongLong());
+            QVector<qulonglong> ids;for(auto b:group.buttons)ids.append(taskButtonWindowId(b));
             group.appId=appId(w);group.windows=ids;
             const int windows=DockIndicator::state(ids,0).windows;
             auto leader=group.buttons.first();
@@ -829,7 +855,7 @@ bool PanelDockCompat::eventFilter(QObject *object,QEvent *event) {
     if(!m_panel)return false;
     if(object==qApp&&event->type()==QEvent::DynamicPropertyChange){
         const auto name=static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName();
-        if(name=="liquidDockTemperature"||name=="liquidDockBandwidth")schedule();
+        if(name=="liquidDockTemperature"||name=="liquidDockBandwidth"||name=="liquidHideOemAssistant")schedule();
         return false;
     }
     if(object==m_panel&&event->type()==QEvent::DynamicPropertyChange){
@@ -905,14 +931,13 @@ bool PanelDockCompat::eventFilter(QObject *object,QEvent *event) {
             bool groupActive=false;
             if(windows>0){
                 auto current=reinterpret_cast<WId (*)()>(native(button,"_ZN13KWindowSystem12activeWindowEv"));
-                auto windowId=reinterpret_cast<QVariant (*)(const QWidget*)>(native(button,"_ZNK14UKUITaskButton8windowIdEv"));
                 const WId active=current?current():0;
                 // OEM isActiveWindow also compares the pinned launcher's ID 0
                 // with activeWindow()==0. That lights every pinned group when
                 // no real client has focus (for example, Show Desktop).
                 QVector<qulonglong> ids;
-                if(windowId)for(auto *member:button->parentWidget()->findChildren<QAbstractButton*>())
-                    if(member->inherits("UKUITaskButton"))ids.append(windowId(member).toULongLong());
+                for(auto *member:button->parentWidget()->findChildren<QAbstractButton*>())
+                    if(member->inherits("UKUITaskButton"))ids.append(taskButtonWindowId(member));
                 groupActive=DockIndicator::state(ids,active).active;
             }
             button->setProperty("liquidDockGroupActive",groupActive);

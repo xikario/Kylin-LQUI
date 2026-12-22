@@ -2,6 +2,19 @@
 
 统一仓库中的组件独立维护版本；历史桌面组件记录见 [桌面更新日志](code-work/ukui-liquid-desktop/CHANGELOG.md)，AI 空间记录见 [AI 空间更新日志](code-work/ai-space/CHANGELOG.md)。
 
+## 主分支更新 · 2026-12-22 · 默认模糊兼容安装、AI 宠物提示与 V11 兼容性修复
+
+- **系统应用模糊兼容改为默认安装**：`code-work/ukui-liquid-desktop/integration/systemd/install.sh` 完整模式现默认调用 `integration/peony/install-user.py`，安装并启用 `ukui-peony-blur-compat.service` 及尊重 `is-enabled` 的 UKUI 登录桥，避免 KWin 开启魔壶动画（`magiclampEnabled=true`）时文件管理器、软件商店、系统设置、麒麟管家普通窗口最小化残留暗色模糊矩形。安装器新增 `ExecCondition` X11 检查与 `--enable-only`/无 `DISPLAY` 离线支持，同步更新全部安装说明与指南。
+- **AI 宠物素材缺失提示**：AI 小站设置页在「AI 宠物」模式下检测不到对应 `avatar.png`（`~/.local/share/kylin-ai-pets/<角色>/avatar.png`）时，不再静默回退为默认 AI 小球，而是直接显示缺失提示；仓库不内置第三方角色立绘资源。
+- **AI 小站 WorkBuddy Code ACP 接入**：支持通过官方 ACP 协议接入 WorkBuddy Code 后台，并完善相关配置与单元测试。
+- **构建脚本补齐 Fences 全量安装目标**：`code-work/tools/build_core.sh` 的 `fences` 目标补齐 `liquid-popup-preview` 与 `liquid-topbar`，与 `cmake --install` 产物保持一致。
+- **V11 笔记本实机修复合入**：
+  - Fences 框选抓鼠标、多选整组拖动及悬空指针/抓鼠标泄漏保护，优化整组吸附预计算性能；
+  - 任务栏自动探测 V10/V11 `UKUITaskButton::windowId()` 返回类型 ABI 差异；
+  - 纠正 AI 宠物任务栏入口交互（单击切换桌宠显隐、双击打开角色聊天，不再将缺服务单击错误回退到聊天）；
+  - 内置原生隐藏系统自带 AI 助手图标支持（`controls/hideOemAssistant`）；
+  - `fcitx-liquid-panel.service` 改用 journal 输出避免空状态目录首次启动 `209/STDOUT` 报错，并附带 `integration/v11-laptop/` 可选机型部署参考资料。
+
 ## 主分支更新 · 2026-12-21 · 剪贴板可读性与任务栏温度/网速快捷开关（已同步至 v2.1）
 
 - **开始菜单剪贴板历史**：修复浅色与自适应毛玻璃下硬编码浅色文字导致不可读的问题，列表文字、悬停/选中高亮与滚动条现与外层 `LiquidPopup` 菜单明暗表面实时同步。

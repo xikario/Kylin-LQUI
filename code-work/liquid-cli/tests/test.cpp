@@ -279,7 +279,27 @@ private slots:
         d.applySettings(qwen);QCOMPARE(d.composer()->text(),QString("千问草稿"));QVERIFY(allText(d).contains("千问原对话"));
         d.clearConversation();QVERIFY(d.conversation().messages().isEmpty());d.applySettings(s);QCOMPARE(d.conversation().threadId,codexThread);QVERIFY(allText(d).contains("Codex 原对话"));
     }
-    void acpCatalog_data(){QTest::addColumn<QString>("provider");QTest::newRow("qwen")<<QString("qwen");QTest::newRow("claude")<<QString("claude");QTest::newRow("deepseek")<<QString("deepseek");}
+    void workBuddyProfileDoesNotReuseCodexHistory(){
+        auto settings=config();const auto original=settings.command;
+        settings.selectBackend("workbuddy");QCOMPARE(settings.command,QString("codebuddy"));
+        QCOMPARE(settings.cliName,QString("WorkBuddy Code"));settings.model="workbuddy-choice";
+        QVERIFY(settings.save());auto restored=Settings::load(settings.file);
+        QCOMPARE(restored.backend,QString("workbuddy"));QCOMPARE(restored.model,QString("workbuddy-choice"));
+        restored.selectBackend("codex");QCOMPARE(restored.command,original);
+        restored.selectBackend("workbuddy");QCOMPARE(restored.model,QString("workbuddy-choice"));
+        const auto storage=folder();Conversation conversation(storage);
+        conversation.threadId="codex-thread";QVERIFY(conversation.save());
+        conversation.useBackend("workbuddy");QVERIFY(conversation.folder().endsWith("/backends/workbuddy"));
+        QVERIFY(!conversation.load());QVERIFY(conversation.threadId.isEmpty());
+        conversation.threadId="workbuddy-thread";QVERIFY(conversation.save());
+        conversation.useBackend("codex");QVERIFY(conversation.load());
+        QCOMPARE(conversation.threadId,QString("codex-thread"));
+    }
+    void acpCatalog_data(){
+        QTest::addColumn<QString>("provider");
+        for (const auto &id:QStringList{"qwen","claude","deepseek","workbuddy"})
+            QTest::newRow(qPrintable(id))<<id;
+    }
     void backendSettingsPicker(){
         QString marker;auto s=config(&marker);
         const auto originalCodexCommand=s.command;
@@ -290,6 +310,7 @@ private slots:
         QDialog *dialog=nullptr;for(auto *w:QApplication::topLevelWidgets())if(w->objectName()=="cliPreferences")dialog=qobject_cast<QDialog*>(w);QVERIFY(dialog);
         auto *picker=dialog->findChild<QComboBox*>("settingBackend");auto *model=dialog->findChild<QComboBox*>("settingModel");auto *mode=dialog->findChild<QComboBox*>("settingSessionMode");auto *buttons=dialog->findChild<QDialogButtonBox*>();QVERIFY(picker);QVERIFY(model);QVERIFY(mode);QVERIFY(buttons);
         QCOMPARE(picker->findData("qwen"),-1);QVERIFY(picker->findData("claude")>=0);
+        QVERIFY(picker->findData("workbuddy")>=0);
         picker->setCurrentIndex(picker->findData("deepseek"));QMetaObject::invokeMethod(picker,"activated",Q_ARG(int,picker->currentIndex()));
         QTRY_VERIFY_WITH_TIMEOUT(model->isEnabled()&&model->findData("fixture/deep")>=0,10000);
         QVERIFY(mode->isHidden());buttons->button(QDialogButtonBox::Apply)->click();QCOMPARE(d.configuration().backend,QString("deepseek"));QVERIFY(!d.client()->running());
@@ -302,14 +323,14 @@ private slots:
         client.discoverModels();QTRY_VERIFY_WITH_TIMEOUT(!ready.isEmpty()||!failed.isEmpty(),10000);QVERIFY2(failed.isEmpty(),failed.isEmpty()?"":qPrintable(failed.first().first().toString()));
         QCOMPARE(ready.first()[0].toJsonArray().size(),2);QCOMPARE(ready.first()[1].toString(),QString("fixture/fast"));
         bool effortFound=false;for(const auto &v:ready.first()[0].toJsonArray())for(const auto &e:v.toObject().value("supportedReasoningEfforts").toArray())if(e.toObject().value("reasoningEffort")=="future-effort")effortFound=true;QVERIFY(effortFound);
-        QCOMPARE(modes.size(),1);QCOMPARE(modes.first()[0].toJsonArray().size(),provider=="qwen"?2:0);
+        QCOMPARE(modes.size(),1);QCOMPARE(modes.first()[0].toJsonArray().size(),(provider=="qwen"||provider=="workbuddy")?2:0);
         QTRY_VERIFY_WITH_TIMEOUT(!client.running(),5000);QVERIFY(requests(marker,"session/prompt").isEmpty());QCOMPARE(requests(marker,"session/new").size(),1);
         const auto init=requests(marker,"initialize").first();QCOMPARE(init.value("jsonrpc").toString(),QString("2.0"));QVERIFY(init.value("params").toObject().value("clientCapabilities").toObject().isEmpty());
-        const auto args=QJsonDocument::fromJson(read(marker)).object().value("arguments").toArray();QCOMPARE(args,QJsonArray::fromStringList(provider=="qwen"?QStringList{"--acp"}:provider=="claude"?QStringList{}:QStringList{"--profile","acp"}));
+        const auto args=QJsonDocument::fromJson(read(marker)).object().value("arguments").toArray();QCOMPARE(args,QJsonArray::fromStringList((provider=="qwen"||provider=="workbuddy")?QStringList{"--acp"}:provider=="claude"?QStringList{}:QStringList{"--profile","acp"}));
     }
     void acpTurnsPermissionsAndResume_data(){acpCatalog_data();}
     void acpTurnsPermissionsAndResume(){
-        QFETCH(QString,provider);QString marker;auto s=config(&marker);s.selectBackend(provider);s.command=quote(qEnvironmentVariable("LIQUID_ACP_FIXTURE"))+" "+quote(marker);s.model="fixture/deep";s.reasoningEffort="future-effort";if(provider=="qwen")s.sessionMode="edit";
+        QFETCH(QString,provider);QString marker;auto s=config(&marker);s.selectBackend(provider);s.command=quote(qEnvironmentVariable("LIQUID_ACP_FIXTURE"))+" "+quote(marker);s.model="fixture/deep";s.reasoningEffort="future-effort";if(provider=="qwen"||provider=="workbuddy")s.sessionMode="edit";
         AcpClient client;client.configure(s);QSignalSpy finished(&client,&AgentClient::turnFinished),answers(&client,&AgentClient::answer),approval(&client,&AgentClient::approvalRequested),usage(&client,&AgentClient::contextUsage);
         QImage image(12,12,QImage::Format_RGB32);image.fill(Qt::red);const QString path=root.path()+"/acp-image.png";QVERIFY(image.save(path));
         client.send("APPROVE",{path});QTRY_COMPARE_WITH_TIMEOUT(approval.size(),1,10000);const auto id=approval.first()[0].toJsonValue();const auto choices=client.approvalOptions(id);QCOMPARE(choices.size(),2);
@@ -317,10 +338,10 @@ private slots:
         QVERIFY(answers.last()[0].toString().contains("图片 1 张"));QVERIFY(!answers.last()[0].toString().contains("SECRET_THOUGHT"));QVERIFY(finished.first()[2].toString().contains("运行 1 条命令"));QCOMPARE(usage.first()[0].toLongLong(),qint64(1200));
         const auto set=requests(marker,"session/set_config_option");QVERIFY(set.size()>=2);QCOMPARE(set[0].value("params").toObject().value("value").toString(),QString("fixture/deep"));QCOMPARE(set[1].value("params").toObject().value("value").toString(),QString("future-effort"));
         const auto prompt=requests(marker,"session/prompt").first().value("params").toObject().value("prompt").toArray();QCOMPARE(prompt[1].toObject().value("data").toString(),QString::fromLatin1(read(path).toBase64()));
-        QCOMPARE(client.supportsCompaction(),provider=="qwen");const QString session=client.threadId();client.stop();
+        QCOMPARE(client.supportsCompaction(),provider=="qwen"||provider=="workbuddy");const QString session=client.threadId();client.stop();
         AcpClient resumed;resumed.configure(s);resumed.setThreadId(session);QSignalSpy again(&resumed,&AgentClient::answer),done(&resumed,&AgentClient::turnFinished);
         resumed.send("续聊",{});QTRY_COMPARE_WITH_TIMEOUT(done.size(),1,10000);QCOMPARE(resumed.threadId(),session);QVERIFY(!again.last()[0].toString().contains("REPLAY"));
-        QCOMPARE(requests(marker,provider=="qwen"?"session/load":"session/resume").size(),1);
+        QCOMPARE(requests(marker,(provider=="qwen"||provider=="workbuddy")?"session/load":"session/resume").size(),1);
         QSignalSpy permission(&resumed,&AgentClient::approvalRequested);resumed.send("APPROVE SLOW",{});QTRY_COMPARE_WITH_TIMEOUT(permission.size(),1,10000);resumed.interrupt();QTRY_COMPARE_WITH_TIMEOUT(done.size(),2,10000);QCOMPARE(done.last()[0].toString(),QString("interrupted"));
         bool cancelled=false;for(const auto &r:requests(marker))if(r.value("id")=="opaque-permission"&&r.value("result").toObject().value("outcome").toObject().value("outcome")=="cancelled")cancelled=true;QVERIFY(cancelled);
     }

@@ -110,16 +110,35 @@ void Drawer::Preferences() {
     idleMotion->setObjectName("settingTaskbarPetIdleMotion");
     idleMotion->setChecked(entry.value(PetEntry::idleMotionKey,false).toBool());
     form->addRow("右侧宠物空闲动画",idleMotion);
+    auto *petAssetStatus=new QLabel(fields);
+    petAssetStatus->setObjectName("petAssetStatus");
+    petAssetStatus->setWordWrap(true);
+    petAssetStatus->setTextFormat(Qt::PlainText);
+    petAssetStatus->setStyleSheet(QString("color:%1;").arg(colors.muted));
+    form->addRow(QString(),petAssetStatus);
     character->setEnabled(entryMode->currentData()=="pet");
     idleMotion->setEnabled(character->isEnabled());
+    const auto updatePetAssetStatus=[entryMode,character,petAssetStatus] {
+        const bool pet=entryMode->currentData()=="pet";
+        const QString id=character->currentData().toString();
+        if(pet&&PetEntry::icon(id).isEmpty()) {
+            petAssetStatus->setText(QString("未检测到「%1」头像素材（~/.local/share/kylin-ai-pets/%2/avatar.png），任务栏将暂时回退为默认 AI 小球。").arg(PetEntry::label(id),id));
+            petAssetStatus->show();
+        } else {
+            petAssetStatus->clear();
+            petAssetStatus->hide();
+        }
+    };
+    updatePetAssetStatus();
     connect(idleMotion,&QCheckBox::toggled,dialog,[](bool on){
         QSettings saved(PetEntry::path(),QSettings::IniFormat);
         saved.setValue(PetEntry::idleMotionKey,on);saved.sync();
     });
-    const auto saveEntry=[this,entryMode,character,idleMotion] {
+    const auto saveEntry=[this,entryMode,character,idleMotion,updatePetAssetStatus] {
         const bool pet=entryMode->currentData()=="pet";
         character->setEnabled(pet);
         idleMotion->setEnabled(pet);
+        updatePetAssetStatus();
         QSettings saved(PetEntry::path(),QSettings::IniFormat);
         saved.setValue("entry/mode",entryMode->currentData());saved.setValue("entry/character",character->currentData());saved.sync();
         if(opened||!chatCharacter.isEmpty())setChatCharacter(PetEntry::activeCharacter(saved));
@@ -127,7 +146,7 @@ void Drawer::Preferences() {
     connect(entryMode,QOverload<int>::of(&QComboBox::activated),dialog,saveEntry);
     connect(character,QOverload<int>::of(&QComboBox::activated),dialog,saveEntry);
     auto draft=std::make_shared<Settings>(settings);
-    auto *backendChoice=choice("AI 后台","settingBackend",{{"Codex","codex"},{"Claude Code","claude"},{"DeepSeek Harness","deepseek"},{"Command Code","commandcode-cli"}},settings.backend);
+    auto *backendChoice=choice("AI 后台","settingBackend",{{"Codex","codex"},{"Claude Code","claude"},{"DeepSeek Harness","deepseek"},{"Command Code","commandcode-cli"},{"WorkBuddy Code","workbuddy"}},settings.backend);
     // What the selected backend can do, and whether its program is installed.
     auto *capability=new QLabel(fields);capability->setObjectName("backendCapability");capability->setWordWrap(true);capability->setTextFormat(Qt::PlainText);
     form->addRow(QString(),capability);
@@ -394,13 +413,18 @@ void Drawer::Preferences() {
         QStringList dirs=qEnvironmentVariable("PATH").split(':',QString::SkipEmptyParts);dirs.prepend(QDir::homePath()+"/.local/bin");
         const QString found=program.contains('/')?(QFileInfo(program).isExecutable()?program:QString()):QStandardPaths::findExecutable(program,dirs);
         const QString name=Settings::backendName(id);
-        const QString install=id=="codex"?QString("npm i -g @openai/codex"):id=="claude"?QString("安装 Claude Code 和 @agentclientprotocol/claude-agent-acp"):id=="qwen"?QString("npm i -g @qwen-code/qwen-code"):id=="commandcode-cli"?QString("npm i -g command-code（需要 Node 22 以上）"):QString("按 DeepSeek Harness 的说明安装 dsh");
+        const QString install=id=="codex"?QString("npm i -g @openai/codex"):id=="claude"?QString("安装 Claude Code 和 @agentclientprotocol/claude-agent-acp"):id=="qwen"?QString("npm i -g @qwen-code/qwen-code"):id=="commandcode-cli"?QString("npm i -g command-code（需要 Node 22 以上）"):id=="workbuddy"?QString("npm i -g @tencent-ai/codebuddy-code"):QString("按 DeepSeek Harness 的说明安装 dsh");
         QString text="需要在本机安装 "+name+" 命令行。可读写本机文件、运行命令："+(id=="codex"?QString("受“执行权限”设置控制。"):QString("每次操作前在小站里请你确认。"));
         if(found.isEmpty())text+="\n未找到命令 "+(program.isEmpty()?Settings::defaultCommand(id):program)+"，当前不可用。安装方法："+install+"。";
         else text+="\n已找到："+found;
         if (id == "claude") {
             text = "Claude Code 使用本机 CLI 的模型与凭据，工具请求按所选会话模式处理。";
             text += found.isEmpty() ? "\n找不到适配器启动命令。" + install : "\n适配器启动命令：" + found;
+        }
+        if(id=="workbuddy") {
+            text = "WorkBuddy Code 使用官方 CLI 的登录态和工具权限。小站会显示 CLI 发来的审批，不会自动放行。";
+            text += found.isEmpty() ? "\n未找到启动命令。安装方法：" + install : "\n已找到：" + found;
+            text += "\n首次使用请在终端运行 codebuddy 登录；无需向小站提供密钥。";
         }
         if(id=="commandcode-cli"&&!found.isEmpty())text+="\n首次使用请在终端运行 cmd login 登录（小站不代为登录）。";
         capability->setText(text);

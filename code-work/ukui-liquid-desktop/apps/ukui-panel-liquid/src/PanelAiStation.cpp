@@ -32,6 +32,7 @@
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
+#include <QDBusReply>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -368,16 +369,7 @@ public:
         singleClick.setSingleShot(true);
         connect(&singleClick,&QTimer::timeout,this,[this]{
             refreshPet();if(petId.isEmpty())return;
-            auto call=QDBusMessage::createMethodCall("org.ukui.AiPet","/Pet","org.ukui.AiPet","Toggle");
-            call.setAutoStartService(false);
-            auto *watcher=new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call,1000),this);
-            connect(watcher,&QDBusPendingCallWatcher::finished,this,[this](QDBusPendingCallWatcher *w){
-                const QDBusPendingReply<> reply=*w;w->deleteLater();
-                if(!reply.isError())return;
-                const auto error=reply.error().name();
-                if(error=="org.freedesktop.DBus.Error.ServiceUnknown"||error=="org.freedesktop.DBus.Error.NameHasNoOwner"||error=="org.freedesktop.DBus.Error.UnknownObject")
-                    if(!QProcess::startDetached("gtk-launch",{"kylin-ai-pet"}))notify("无法启动 AI 宠物");
-            });
+            togglePetEntry();
         });
         connect(this,&QAbstractButton::clicked,this,[this]{
             refreshPet();
@@ -410,13 +402,46 @@ public:
         }
         syncIdle();
     }
+    bool aiPetServiceRegistered() const {
+        auto *iface=QDBusConnection::sessionBus().interface();
+        if(!iface)return false;
+        const QDBusReply<bool> registered=iface->isServiceRegistered(QStringLiteral("org.ukui.AiPet"));
+        return registered.isValid()&&registered.value();
+    }
+    void launchPet() {
+        if(QProcess::startDetached(QStringLiteral("gtk-launch"),{QStringLiteral("kylin-ai-pet")}))
+            return;
+        notify("无法启动 AI 宠物");
+    }
+    void togglePetEntry() {
+        refreshPet();
+        if(petId.isEmpty())return;
+        const int action=++petActionId;
+        // Single click toggles the desktop pet body. Chat is double-click only.
+        if(!aiPetServiceRegistered()) {
+            launchPet();
+            return;
+        }
+        auto call=QDBusMessage::createMethodCall("org.ukui.AiPet","/Pet","org.ukui.AiPet","Toggle");
+        call.setAutoStartService(false);
+        auto *watcher=new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call,1000),this);
+        connect(watcher,&QDBusPendingCallWatcher::finished,this,[this,action](QDBusPendingCallWatcher *w){
+            const QDBusPendingReply<> reply=*w;w->deleteLater();
+            if(action!=petActionId)return;
+            if(!reply.isError())return;
+            const auto error=reply.error().name();
+            if(error=="org.freedesktop.DBus.Error.ServiceUnknown"||error=="org.freedesktop.DBus.Error.NameHasNoOwner"||error=="org.freedesktop.DBus.Error.UnknownObject")
+                launchPet();
+        });
+    }
     void petChat(const QString &id) {
         const QRect anchor(mapToGlobal(QPoint()),size());
         auto call=QDBusMessage::createMethodCall("org.ukui.LiquidCli","/Cli","org.ukui.LiquidCli","PetChatAt");
         call.setArguments({id,anchor.x(),anchor.y(),anchor.width(),anchor.height()});
         auto *watcher=new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call,1200),this);
         connect(watcher,&QDBusPendingCallWatcher::finished,this,[this,id,anchor](QDBusPendingCallWatcher *w){
-            const QDBusPendingReply<> reply=*w;w->deleteLater();if(!reply.isError())return;
+            const QDBusPendingReply<> reply=*w;w->deleteLater();
+            if(!reply.isError())return;
             if(reply.error().name()=="org.freedesktop.DBus.Error.ServiceUnknown"||reply.error().name()=="org.freedesktop.DBus.Error.NameHasNoOwner"){
                 const QString a=QString("%1,%2,%3,%4").arg(anchor.x()).arg(anchor.y()).arg(anchor.width()).arg(anchor.height());
                 QProcess::startDetached(launcher(),{"--pet-chat",id,"--anchor",a});
@@ -443,7 +468,7 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent *e) override {
         refreshPet();
         if(e->button()==Qt::LeftButton&&!petId.isEmpty()){
-            singleClick.stop();skipRelease=true;setDown(false);petChat(petId);e->accept();return;
+            singleClick.stop();++petActionId;skipRelease=true;setDown(false);petChat(petId);e->accept();return;
         }
         QAbstractButton::mouseDoubleClickEvent(e);
     }
@@ -528,7 +553,7 @@ protected:
         }
     }
 private:
-    QTimer singleClick;bool skipRelease=false;
+    QTimer singleClick;bool skipRelease=false;int petActionId=0;
     QTimer greetingEnd,idleWait;
     QString petId;
     QPixmap petFace,greetingStrip;
@@ -1020,6 +1045,20 @@ private:
     }
     QPointer<QWidget> owner;
 };
+bool hideOemAssistantEnabled() {
+    const auto v = qApp ? qApp->property("liquidHideOemAssistant") : QVariant();
+    return !v.isValid() || v.toBool();
+}
+bool isOemAiAssistant(const QWidget *w) {
+    if (!w || !w->window() || !w->window()->inherits("UKUIPanel"))
+        return false;
+    const QString name = w->objectName();
+    if (name.startsWith(QLatin1String("aiStation")) || name.startsWith(QLatin1String("liquid")))
+        return false;
+    const QString cls = QString::fromLatin1(w->metaObject()->className());
+    return name.contains(QLatin1String("aiassistant"), Qt::CaseInsensitive)
+        || cls.contains(QLatin1String("AIAssistant"), Qt::CaseInsensitive);
+}
 }
 PanelAiStation::PanelAiStation(QObject *parent):QObject(parent) {
     qApp->setProperty("lquiCalendarGeometryEnabled",true);
@@ -1045,6 +1084,42 @@ void PanelAiStation::shutdown() {
     for(auto w:corners)if(w){static_cast<DesktopCorner*>(w.data())->restore();delete w;}
     for(auto w:widgets)if(w){static_cast<Cluster*>(w.data())->restoreCalendar();delete w;}
     corners.clear();widgets.clear();
+    restoreOemAssistants();
+}
+void PanelAiStation::syncOemAssistants() {
+    for (auto it = hiddenAssistants.begin(); it != hiddenAssistants.end(); ) {
+        if (!it.value().widget)
+            it = hiddenAssistants.erase(it);
+        else
+            ++it;
+    }
+    if (stopping || !hideOemAssistantEnabled()) {
+        restoreOemAssistants();
+        return;
+    }
+    for (QWidget *w : QApplication::allWidgets()) {
+        if (!isOemAiAssistant(w))
+            continue;
+        if (!hiddenAssistants.contains(w))
+            hiddenAssistants.insert(w, {w, w->minimumSize(), w->maximumSize()});
+        if (w->minimumSize() != QSize(0, 0) || w->maximumSize() != QSize(0, 0)) {
+            w->setFixedSize(0, 0);
+            w->setMaximumSize(0, 0);
+        }
+        if (w->isVisible())
+            w->hide();
+    }
+}
+void PanelAiStation::restoreOemAssistants() {
+    for (auto it = hiddenAssistants.cbegin(); it != hiddenAssistants.cend(); ++it) {
+        if (QWidget *w = it.value().widget) {
+            w->setMinimumSize(it.value().minimum);
+            w->setMaximumSize(it.value().maximum);
+            w->updateGeometry();
+            w->show();
+        }
+    }
+    hiddenAssistants.clear();
 }
 void PanelAiStation::schedule(){if(!stopping&&!pending.isActive())pending.start();}
 void PanelAiStation::attach() {
@@ -1088,6 +1163,7 @@ void PanelAiStation::attach() {
         }
         static_cast<Cluster *>(widget.data())->reserveDesktopCorner(cornerRect);
     }
+    syncOemAssistants();
     const bool hosted=!widgets.isEmpty();
     if(serviceOwned&&!hosted){auto bus=QDBusConnection::sessionBus();bus.unregisterService(service);bus.unregisterObject("/AiStation");serviceOwned=false;}
     if(!serviceOwned&&hosted) {
@@ -1143,6 +1219,15 @@ bool PanelAiStation::eventFilter(QObject *o,QEvent *e) {
         const auto key=static_cast<QDynamicPropertyChangeEvent*>(e)->propertyName();
         if(key=="liquidDockTemperature" || key=="liquidDockBandwidth")
             for(auto w:widgets)if(w)static_cast<Cluster*>(w.data())->syncChannels();
+        if(key=="liquidHideOemAssistant")
+            syncOemAssistants();
+    }
+    if(auto *w=qobject_cast<QWidget*>(o)){
+        if((e->type()==QEvent::Show || e->type()==QEvent::ShowToParent || e->type()==QEvent::Polish)
+            && hideOemAssistantEnabled() && isOemAiAssistant(w)){
+            syncOemAssistants();
+            schedule();
+        }
     }
     auto *calendar=qobject_cast<QWidget*>(o);
     if(calendar&&calendar->inherits("schedule_item")){

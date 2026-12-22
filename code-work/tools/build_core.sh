@@ -16,13 +16,14 @@ if [[ -f "$qt/Qt5/Qt5Config.cmake" && -d "$inc/GL" ]]; then
 fi
 for name in "$@"; do
     case "$name" in
-        input) project=fcitx-liquid-panel; target=fcitx-liquid-panel ;;
-        fences) project=ukui-liquid-desktop/apps/ukui-fences; target=ukui-fences ;;
-        panel) project=ukui-liquid-desktop/apps/ukui-panel-liquid; target=ukuiliquidpanel ;;
-        launcher) project=ukui-liquid-desktop/apps/ukui-kaishicaidan-v2; target=ukui-kaishicaidan-v2 ;;
-        dock) project=ukui-liquid-desktop/apps/kylin-liquid-dock; target=kylin-liquid-dock ;;
+        input) project=fcitx-liquid-panel; targets=(fcitx-liquid-panel) ;;
+        fences) project=ukui-liquid-desktop/apps/ukui-fences; targets=(ukui-fences liquid-popup-preview liquid-topbar) ;;
+        panel) project=ukui-liquid-desktop/apps/ukui-panel-liquid; targets=(ukuiliquidpanel) ;;
+        launcher) project=ukui-liquid-desktop/apps/ukui-kaishicaidan-v2; targets=(ukui-kaishicaidan-v2) ;;
+        dock) project=ukui-liquid-desktop/apps/kylin-liquid-dock; targets=(kylin-liquid-dock) ;;
         *) echo "Unknown component: $name" >&2; exit 2 ;;
     esac
     cmake -S "$code/$project" -B "$output/$name" "${args[@]}"
-    cmake --build "$output/$name" --target "$target" --parallel "${JOBS:-4}"
+    # The Fences install rules also ship the popup preview and resource bar.
+    cmake --build "$output/$name" --target "${targets[@]}" --parallel "${JOBS:-4}"
 done

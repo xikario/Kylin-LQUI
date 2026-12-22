@@ -56,7 +56,7 @@ void Settings::normalize() {
     }
     backendProfiles.remove("commandcode");
     if(defaultReplyMode!="quick")defaultReplyMode="normal";
-    if(backend!="claude"&&backend!="qwen"&&backend!="deepseek"&&backend!="commandcode-cli")backend="codex";
+    if(backend!="claude"&&backend!="qwen"&&backend!="deepseek"&&backend!="commandcode-cli"&&backend!="workbuddy")backend="codex";
     cliName=backendName(backend);
     width=qBound(360,width,1000);height=qBound(420,height,1400);animationMs=qBound(80,animationMs,500);
     liquid=qBound(0,liquid,100);darken=qBound(0,darken,65);hideDelay=qBound(200,hideDelay,3000);fontSize=qBound(8,fontSize,20);
@@ -72,8 +72,8 @@ void Settings::normalize() {
     quickModel=quickModel.trimmed();if(quickModel.isEmpty())quickModel="gpt-6-luna";
     quickReasoningEffort=quickReasoningEffort.trimmed();
 }
-QString Settings::backendName(const QString &id) {return id=="claude"?QString("Claude Code"):id=="qwen"?QString("千问 Qwen Code"):id=="deepseek"?QString("DeepSeek Harness"):id=="commandcode-cli"?QString("Command Code"):QString("Codex");}
-QString Settings::defaultCommand(const QString &id) {return id=="claude"?QString("claude-agent-acp"):id=="qwen"?QString("qwen"):id=="deepseek"?QString("dsh"):id=="commandcode-cli"?QString("cmd"):QString("codex");}
+QString Settings::backendName(const QString &id) {return id=="claude"?QString("Claude Code"):id=="qwen"?QString("千问 Qwen Code"):id=="deepseek"?QString("DeepSeek Harness"):id=="commandcode-cli"?QString("Command Code"):id=="workbuddy"?QString("WorkBuddy Code"):QString("Codex");}
+QString Settings::defaultCommand(const QString &id) {return id=="claude"?QString("claude-agent-acp"):id=="qwen"?QString("qwen"):id=="deepseek"?QString("dsh"):id=="commandcode-cli"?QString("cmd"):id=="workbuddy"?QString("codebuddy"):QString("codex");}
 void Settings::selectBackend(const QString &requested) {
     const auto id=requested=="commandcode"?QStringLiteral("commandcode-cli"):requested;
     if(id==backend)return;

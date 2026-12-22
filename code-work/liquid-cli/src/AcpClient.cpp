@@ -79,7 +79,7 @@ void AcpClient::launch() {
             connect(process,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){if(e==QProcess::FailedToStart)processGone("无法启动 "+settings.cliName);});
             QString suffix;
             if (settings.backend == "deepseek") suffix = " --profile acp";
-            else if (settings.backend == "qwen") suffix = " --acp";
+            else if (settings.backend == "qwen" || settings.backend == "workbuddy") suffix = " --acp";
             else if (settings.backend == "commandcode-cli") suffix = " acp";
             process->start(helper,{"--run",unit,hex(settings.directory),hex("exec "+settings.command+suffix)});
             phase=Initializing;initialize();
@@ -89,7 +89,7 @@ void AcpClient::launch() {
     QTimer::singleShot(5000,this,[this,attempt=unit]{if(unit==attempt&&phase==Launching)processGone("会话组件连接超时");});
 }
 void AcpClient::initialize() {
-    // Both agents execute their own filesystem and shell tools. Do not claim
+    // ACP backends execute their own filesystem and shell tools. Do not claim
     // client filesystem/terminal/auth capabilities that the drawer cannot serve.
     request("initialize",{{"protocolVersion",1},{"clientCapabilities",QJsonObject()},
         {"clientInfo",QJsonObject{{"name","liquid-cli"},{"title","AI小站"},{"version",QCoreApplication::applicationVersion()}}}},
@@ -104,7 +104,7 @@ QString AcpClient::failure(const QJsonObject &error) const {
     if (settings.backend == "deepseek" && text.contains("AccessDenied.Unpurchased"))
         return QStringLiteral("模型服务商拒绝了请求（403 AccessDenied.Unpurchased）。请检查当前账号的套餐和所选模型的调用权限。");
     if(error.value("code").toInt()==-32000||text.contains("auth",Qt::CaseInsensitive)||text.contains("API key",Qt::CaseInsensitive))
-        text+=settings.backend=="claude"?"；请检查所选 Claude Code 配置的登录状态或服务商凭据":settings.backend=="qwen"?"；请先在终端运行 qwen 完成登录或配置模型提供商":settings.backend=="commandcode-cli"?"；请先在终端运行 cmd login 登录 Command Code":"；请先配置 DeepSeek Harness 的模型提供商和凭据";
+        text+=settings.backend=="claude"?"；请检查所选 Claude Code 配置的登录状态或服务商凭据":settings.backend=="qwen"?"；请先在终端运行 qwen 完成登录或配置模型提供商":settings.backend=="commandcode-cli"?"；请先在终端运行 cmd login 登录 Command Code":settings.backend=="workbuddy"?"；请先在终端运行 codebuddy，完成 WorkBuddy Code 官方登录":"；请先配置 DeepSeek Harness 的模型提供商和凭据";
     return text.left(700);
 }
 void AcpClient::openSession() {

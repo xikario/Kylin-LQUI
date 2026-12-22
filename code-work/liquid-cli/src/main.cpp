@@ -22,7 +22,7 @@ int main(int argc,char **argv) {
     mallopt(M_MMAP_THRESHOLD,128*1024);mallopt(M_TRIM_THRESHOLD,128*1024);
     QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
     QApplication app(argc,argv);app.setQuitOnLastWindowClosed(false);app.setApplicationName("liquid-cli");app.setApplicationDisplayName("AI小站");app.setApplicationVersion("0.2.5");app.setDesktopFileName("liquid-cli");
-    QCommandLineParser parser;parser.setApplicationDescription("AI小站 · Codex / Claude Code / DeepSeek Harness / Command Code");parser.addHelpOption();parser.addVersionOption();
+    QCommandLineParser parser;parser.setApplicationDescription("AI小站 · Codex / Claude Code / DeepSeek Harness / Command Code / WorkBuddy Code");parser.addHelpOption();parser.addVersionOption();
     parser.addOption({"resident","登录时保持界面常驻，不展开、不连接模型"});
     parser.addOption({"show","展开并开始输入"});parser.addOption({"hide","收起"});parser.addOption({"toggle","展开或收起（适合绑定快捷键）"});
     parser.addOption({"settings","打开设置"});parser.addOption({"reload","重新读取设置"});parser.addOption({"quit","退出当前实例"});parser.addOption({"state","读取当前实例状态"});

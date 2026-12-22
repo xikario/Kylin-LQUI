@@ -956,6 +956,8 @@ void DesktopIcon::mousePressEvent(QMouseEvent *e)
         m_widgetStart = pos();
         m_systemDragging = false;
         emit clicked(this, e->modifiers());
+        if (auto *canvas = qobject_cast<DesktopCanvas *>(parentWidget()))
+            canvas->prepareLooseIconGroupDrag(this);
 
         if (shouldRename) {
             m_renameTimer.start(QApplication::doubleClickInterval() + 80);
@@ -1002,17 +1004,20 @@ void DesktopIcon::mouseMoveEvent(QMouseEvent *e)
     m_clickAnimTimer.stop();m_clickAnim=false;m_clickAnimProgress=0;
     m_hovered=false;
     if(local) {
-        if(!m_localDragging){m_localDragging=true;grabMouse();qApp->installEventFilter(this);raise();}
-        // Preserve the actual grab point. This is the same child on the same
-        // backing store throughout, with no compositor-managed drag window.
-        move(m_widgetStart+e->globalPos()-m_dragGlobalStart);
+        if(!m_localDragging){
+            m_localDragging=true;grabMouse();qApp->installEventFilter(this);raise();
+            canvas->beginLooseIconGroupDrag(this);
+        }
+        // Preserve the actual grab point. The canvas translates every selected
+        // companion by the same delta so relative spacing stays intact.
+        canvas->moveLooseIconGroup(this, m_widgetStart+e->globalPos()-m_dragGlobalStart);
         canvas->previewLooseIconDrop(this,pos());update();e->accept();return;
     }
     if(m_localDragging) {
         // Crossing into another app/fence/folder keeps standard native file
         // transfer semantics. Restore the hidden source before Xdnd takes over.
         m_localDragging=false;qApp->removeEventFilter(this);releaseMouse();
-        canvas->previewLooseIconDrop(nullptr,{});m_dragPreviewActive=true;move(m_widgetStart);
+        canvas->finishLooseIconDrag(this,false);m_dragPreviewActive=true;
     }
     update();
     DragSurfaceGuard dragSurface;
@@ -1079,6 +1084,10 @@ void DesktopIcon::mouseMoveEvent(QMouseEvent *e)
 void DesktopIcon::mouseReleaseEvent(QMouseEvent *e)
 {
     if(e->button()==Qt::LeftButton && m_localDragging){finishLocalDrag(true);e->accept();return;}
+    if (e->button()==Qt::LeftButton) {
+        if (auto *canvas=qobject_cast<DesktopCanvas *>(parentWidget()))
+            canvas->abandonLooseIconGroupDrag();
+    }
     m_dragCancelled=false;
     if (m_item.isSystemIcon && m_systemDragging) {
         emit systemIconMoved(this, pos());

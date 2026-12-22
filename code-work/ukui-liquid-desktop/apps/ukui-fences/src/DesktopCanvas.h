@@ -7,6 +7,7 @@
 #include <QPixmap>
 #include <QList>
 #include <QMap>
+#include <QHash>
 #include <QPoint>
 #include <QSet>
 #include <QTimer>
@@ -37,6 +38,8 @@ class QDragEnterEvent;
 class QDragMoveEvent;
 class QDropEvent;
 class QKeyEvent;
+class QFocusEvent;
+class QHideEvent;
 class QMoveEvent;
 class QResizeEvent;
 class QWheelEvent;
@@ -63,8 +66,12 @@ public:
     bool transferFilesToFolder(const QStringList &paths, const QString &targetDir,
                                bool move, std::function<void()> completed = {});
     bool canDragLooseIcon(DesktopIcon *icon, const QPoint &globalPosition) const;
+    void prepareLooseIconGroupDrag(DesktopIcon *icon);
+    void beginLooseIconGroupDrag(DesktopIcon *icon);
+    void moveLooseIconGroup(DesktopIcon *icon, const QPoint &anchorPosition);
     void previewLooseIconDrop(DesktopIcon *icon, const QPoint &position);
     void finishLooseIconDrag(DesktopIcon *icon, bool commit);
+    void abandonLooseIconGroupDrag();
     void setGlobalEditMode(bool edit);
     bool globalEditMode() const { return m_editMode; }
     QRect snappedWidgetResize(QWidget *widget, const QRect &start,
@@ -197,6 +204,8 @@ protected:
     void dragMoveEvent(QDragMoveEvent *) override;
     void dropEvent(QDropEvent *) override;
     void keyPressEvent(QKeyEvent *) override;
+    void focusOutEvent(QFocusEvent *) override;
+    void hideEvent(QHideEvent *) override;
     void wheelEvent(QWheelEvent *) override;
     void changeEvent(QEvent *) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -276,8 +285,18 @@ private:
     bool applyWallpaperThemeToFences();
     void applyThemeToFences(const QColor &fenceColor,
                             const QColor &textColor = QColor());
-    QPoint nearestLooseIconCell(DesktopIcon *icon, const QPoint &position) const;
+    QPoint nearestLooseIconCell(DesktopIcon *icon, const QPoint &position,
+                                const QSet<DesktopIcon*> &ignore = {}) const;
+    QList<DesktopIcon*> looseIconDragGroup(DesktopIcon *icon) const;
+    bool looseIconGroupFits(const QHash<DesktopIcon*, QPoint> &targets,
+                            const QList<QRect> *precomputedReserved = nullptr) const;
+    QHash<DesktopIcon*, QPoint> snappedLooseIconGroup(DesktopIcon *anchor) const;
+    void clearLooseIconGroupDrag();
+    void forgetLooseDragIcon(DesktopIcon *icon);
+    void cancelRubberBanding();
     QRect m_iconDropPreview;
+    QHash<DesktopIcon*, QPoint> m_looseDragStarts;
+    DesktopIcon *m_looseDragAnchor = nullptr;
     friend struct DesktopPlacementTestAccess;
     friend struct ScreenLayoutTestAccess;
     void layoutLooseIcons(const QSet<QString> &movingPaths = {});

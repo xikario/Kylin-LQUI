@@ -161,8 +161,9 @@ bash peony-manager/plugins/peony-cli-panel/build.sh
 | 候选前端 | `python3 code-work/fcitx-liquid-panel/install-user.py` | 发布版本化前端和管理工具；首次启用另执行下方 `manage.py apply` |
 | AI 空间 | `cmake --install code-work/ai-space/build --prefix "$HOME/.local"` | 安装应用和提取资源；登录启动在其设置中单独开启 |
 | 统一设置/快捷设置 | `python3 code-work/ukui-liquid-desktop/apps/kylin-lqui-settings/install.py` | 发布 Python 程序、可用的玻璃桥和 Peony 管理资源；无用户覆盖时添加快捷设置预加载项 |
+| 会话服务与系统模糊兼容 | `sh code-work/ukui-liquid-desktop/integration/systemd/install.sh` | 安装并启用 Fences、液态输入法、恢复快捷键及 `ukui-peony-blur-compat.service`（防止魔壶动画最小化模糊残留；无 `DISPLAY` 时仅启用不报错） |
 
-推荐先安装需要的原生模块，再安装设置中心，使其能读取新版设置协议。常用启动入口：
+推荐先安装需要的原生模块，再安装设置中心，使其能读取新版设置协议。若将 AI 小站入口模式切换为「AI 宠物」，需在 `~/.local/share/kylin-ai-pets/<角色>/avatar.png`（或 `/usr/share/kylin-ai-pets/<角色>/avatar.png`）准备对应角色头像素材；缺少素材时任务栏会回退为默认 AI 小球，并在设置页给出提示。常用启动入口：
 
 ```bash
 "$HOME/.local/bin/ukui-fences-launcher" --autostart

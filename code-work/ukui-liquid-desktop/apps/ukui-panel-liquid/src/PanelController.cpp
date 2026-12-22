@@ -225,6 +225,7 @@ PanelController::PanelController(QObject *parent):QObject(parent) {
     qApp->setProperty("liquidSystemControlsEnabled",s.value("controls/compact",true).toBool());
     qApp->setProperty("liquidDockTemperature",s.value("controls/showTemperature",true).toBool());
     qApp->setProperty("liquidDockBandwidth",s.value("controls/showBandwidth",true).toBool());
+    qApp->setProperty("liquidHideOemAssistant",s.value("controls/hideOemAssistant",true).toBool());
     new PanelSystemControls(this);
     qApp->setProperty("liquidNotificationHistory",s.value("controls/notificationHistory",true).toBool());
     new PanelBehavior(this);
@@ -578,7 +579,9 @@ void PanelController::settingsDialog(QWidget *owner) {
     connect(systemControls,&QCheckBox::toggled,dialog,[this](bool on){qApp->setProperty("liquidSystemControlsEnabled",on);QSettings s(configFile(),QSettings::IniFormat);s.setValue("controls/compact",on);s.sync();});
     auto metricToggle=[=](const QString &label,const char *property,const QString &key,const QString &tip){
         auto *check=new QCheckBox(label,layoutForm->parentWidget());
-        check->setObjectName(property);check->setChecked(qApp->property(property).toBool());
+        check->setObjectName(property);
+        const auto v=qApp->property(property);
+        check->setChecked(!v.isValid()||v.toBool());
         check->setToolTip(tip);
         layoutForm->addRow(check);
         connect(check,&QCheckBox::toggled,dialog,[this,property,key](bool show){
@@ -589,6 +592,8 @@ void PanelController::settingsDialog(QWidget *owner) {
                  "关闭后立即回收任务栏宽度并停止温度采样，适合任务栏较拥挤或小屏设备。");
     metricToggle("显示实时上下行网速","liquidDockBandwidth","controls/showBandwidth",
                  "关闭后立即回收任务栏宽度并停止网速采样，适合任务栏较拥挤或小屏设备。");
+    metricToggle("隐藏系统自带 AI 助手图标","liquidHideOemAssistant","controls/hideOemAssistant",
+                 "启用 Liquid 任务栏时自动隐藏麒麟自带的 AI 助手图标，无需卸载系统包或使用 LD_PRELOAD。");
     auto *history=new QCheckBox("保留最近通知（最多 200 条）",layoutForm->parentWidget());history->setObjectName("liquidNotificationHistory");history->setChecked(qApp->property("liquidNotificationHistory").toBool());history->setToolTip("用于控制中心的通知历史；关闭后不再记录新通知，已有记录可在控制中心清空。");layoutForm->addRow(history);
     connect(history,&QCheckBox::toggled,dialog,[this](bool on){qApp->setProperty("liquidNotificationHistory",on);QSettings s(configFile(),QSettings::IniFormat);s.setValue("controls/notificationHistory",on);s.sync();});
     heading(layoutForm,"应用图标");
@@ -637,7 +642,7 @@ void PanelController::settingsDialog(QWidget *owner) {
 bool PanelController::eventFilter(QObject *obj,QEvent *e) {
     if(obj==qApp&&e->type()==QEvent::DynamicPropertyChange){
         const auto name=static_cast<QDynamicPropertyChangeEvent*>(e)->propertyName();
-        if(name=="liquidDockTemperature"||name=="liquidDockBandwidth"){
+        if(name=="liquidDockTemperature"||name=="liquidDockBandwidth"||name=="liquidHideOemAssistant"){
             if(m_dialog){
                 if(auto *check=m_dialog->findChild<QCheckBox*>(QString::fromLatin1(name))){
                     const QSignalBlocker block(check);

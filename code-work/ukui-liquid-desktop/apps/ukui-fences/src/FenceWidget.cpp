@@ -401,6 +401,7 @@ void FenceWidget::setTitleTextColor(const QColor &color)
 void FenceWidget::setEditMode(bool edit)
 {
     m_editMode = edit;
+    if (!edit) cancelPointerInteraction();
     // 编辑模式下图标穿透鼠标事件，让 Fence 可整体拖动
     for (auto *ic : m_icons)
         ic->setAttribute(Qt::WA_TransparentForMouseEvents, edit);
@@ -408,6 +409,45 @@ void FenceWidget::setEditMode(bool edit)
         m_embeddedWidget->setAttribute(Qt::WA_TransparentForMouseEvents, edit);
     setCursor(edit ? Qt::SizeAllCursor : Qt::ArrowCursor);
     update();
+}
+
+void FenceWidget::cancelPointerInteraction()
+{
+    const bool geometryActive = m_dragging || m_resizing;
+    const bool active = geometryActive || m_columnPanStart >= 0 || mouseGrabber() == this;
+    m_columnPanStart = -1;
+    m_dragging = false;
+    m_resizing = false;
+    m_resizeEdge = None;
+    m_snapGuides.clear();
+    if (mouseGrabber() == this)
+        releaseMouse();
+    if (active)
+        update();
+    if (geometryActive) {
+        if (!m_collapsed)
+            m_expandedH = height();
+        emit geometryChanged();
+    }
+}
+
+void FenceWidget::hideEvent(QHideEvent *e)
+{
+    cancelPointerInteraction();
+    QWidget::hideEvent(e);
+}
+
+void FenceWidget::focusOutEvent(QFocusEvent *e)
+{
+    cancelPointerInteraction();
+    QWidget::focusOutEvent(e);
+}
+
+bool FenceWidget::event(QEvent *e)
+{
+    if (e && e->type() == QEvent::UngrabMouse)
+        cancelPointerInteraction();
+    return QWidget::event(e);
 }
 
 void FenceWidget::setEmbeddedWidget(QWidget *widget)
@@ -2147,19 +2187,8 @@ void FenceWidget::mouseMoveEvent(QMouseEvent *e)
 
 void FenceWidget::mouseReleaseEvent(QMouseEvent *e)
 {
-    m_columnPanStart = -1;
-    if (m_dragging || m_resizing) {
-        if (!m_collapsed) m_expandedH = height();
-        emit geometryChanged();
-    }
-    if (mouseGrabber() == this)
-        releaseMouse();
-    m_dragging   = false;
-    m_resizing   = false;
-    m_resizeEdge = None;
-    m_snapGuides.clear();
-    update();
     e->accept();
+    cancelPointerInteraction();
 }
 
 void FenceWidget::mouseDoubleClickEvent(QMouseEvent *e)

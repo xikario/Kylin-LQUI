@@ -50,6 +50,16 @@ private slots:
         qputenv("XDG_CONFIG_HOME",(data.path()+"/config").toUtf8());
         qputenv("DSH_HOME",(data.path()+"/harness").toUtf8());
     }
+    void invalidSavedCommandReportsLaunchError() {
+        QTemporaryDir dir;QVERIFY(dir.isValid());
+        auto s=config();s.file=dir.filePath("settings.json");s.command="cmd | other-tool";
+        s.normalize();QCOMPARE(s.command,QString("cmd | other-tool"));QVERIFY(s.save());
+        const auto restored=Settings::load(s.file);QCOMPARE(restored.command,s.command);
+        std::unique_ptr<AgentClient> client(createAgentClient(restored));
+        QSignalSpy failed(client.get(),&AgentClient::modelsFailed);
+        client->discoverModels();
+        QCOMPARE(failed.size(),1);QCOMPARE(failed.first().first().toString(),Settings::invalidCommandMessage());
+    }
     void retiredApiUsesCliProfile_data(){
         QTest::addColumn<bool>("savedCli");
         QTest::newRow("existing CLI settings")<<true;
@@ -232,6 +242,13 @@ private slots:
         auto *fetch=popup->findChild<QPushButton*>("fetchCmdModels");auto *model=popup->findChild<QComboBox*>("cmdEndpointModel");
         auto *save=popup->findChild<QPushButton*>("saveCmdEndpoint");QVERIFY(address&&key&&fetch&&model&&save);
         QCOMPARE(key->echoMode(),QLineEdit::Password);QCOMPARE(address->text(),QString("https://api.commandcode.ai/provider/v1"));
+        auto *note=popup->findChild<QLabel*>("cmdEndpointStatus");QVERIFY(note);
+        address->setText("http://192.168.1.2/v1");
+        fetch->click();QVERIFY(note->text().contains("仅允许 https://"));
+        QVERIFY(note->text().contains("回环"));QVERIFY(fetch->isEnabled());
+        model->setEditText("vendor/pro");save->click();
+        QVERIFY(note->text().contains("仅允许 https://"));QVERIFY(chosen.isEmpty());
+        QCOMPARE(requests.size(),0);
         address->setText(base+"/chat/completions");fetch->click();QTRY_COMPARE(model->count(),2);
         QVERIFY(requests.first().startsWith("GET /v1/models "));QVERIFY(!requests.first().toLower().contains("authorization:"));
         key->setText("endpoint-fixture-key");fetch->click();QTRY_VERIFY(fetch->isEnabled());

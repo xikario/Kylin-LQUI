@@ -1,14 +1,18 @@
 #!/usr/bin/python3
 """Read the native calendar and personal tasks, or apply one agenda change."""
 import argparse
+import contextlib
 import datetime as dt
+import grp
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import sqlite3
+import stat
 import sys
 import uuid
 from chinese_calendar import metadata
@@ -59,7 +63,7 @@ def read_snapshot(path, begin, end, agenda_today=None):
         recent = (agenda_today - dt.timedelta(days=30), agenda_today + dt.timedelta(days=90))
         if recent[0] < begin or recent[1] > end:
             ranges.append(recent)
-    with sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True, timeout=.3) as conn:
+    with contextlib.closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True, timeout=.3)) as conn:
         conn.execute('PRAGMA query_only=ON');conn.row_factory=sqlite3.Row
         for row in conn.execute('SELECT * FROM Schedule LIMIT 10000'):
             r=dict(row)
@@ -202,18 +206,62 @@ def mutate_task(path, request):
             raise ValueError('待办已变化，请刷新后再试')
 
 
+def _is_user_private_group(gid):
+    if gid != os.getgid():
+        return False
+    try:
+        user = pwd.getpwuid(os.getuid()).pw_name
+        group = grp.getgrgid(gid)
+    except KeyError:
+        return False
+    return group.gr_name == user and all(member == user for member in group.gr_mem)
+
+
 def work_todo_client():
     override = os.environ.get('UKUI_FENCES_WORK_TODO_CLIENT')
     candidates = [Path(override)] if override else [
         Path.home()/location/'skills/work-todo-midplatform/scripts/work_todo.py'
         for location in ('.gemini/config', '.kylinbot/workspace')
     ]
-    path = next((p for p in candidates if p.is_file()), None)
-    if path is None:
+    home = Path.home().resolve()
+    trusted_owners = (os.getuid(), 0)
+    for candidate in candidates:
+        try:
+            path = candidate.resolve(strict=True)
+        except FileNotFoundError:
+            if override or candidate.is_symlink():
+                raise FileNotFoundError(f'work-todo client not found: {candidate}') from None
+            continue
+        except (OSError, RuntimeError) as error:
+            raise PermissionError(f'Untrusted work-todo client path: {candidate}: {error}') from error
+
+        # Import the canonical path, not the original (possibly symlinked) name.
+        for entry in (path, *path.parents):
+            info = entry.stat()
+            is_dir = entry != path
+            right_type = stat.S_ISDIR(info.st_mode) if is_dir else stat.S_ISREG(info.st_mode)
+            if not right_type or info.st_uid not in trusted_owners:
+                raise PermissionError(f'Untrusted work-todo client path: {candidate} ({entry})')
+            # Sticky parent directories (e.g., /tmp) are safe when owned by root/uid.
+            if is_dir and (info.st_mode & stat.S_ISVTX):
+                if entry == home:
+                    break
+                continue
+            if info.st_mode & stat.S_IWOTH:
+                raise PermissionError(f'Untrusted work-todo client path: {candidate} ({entry})')
+            if (info.st_mode & stat.S_IWGRP) and not _is_user_private_group(info.st_gid):
+                raise PermissionError(f'Untrusted work-todo client path: {candidate} ({entry})')
+            if is_dir and entry == home:
+                break
+        break
+    else:
         raise FileNotFoundError('work-todo client')
     spec = importlib.util.spec_from_file_location('fences_work_todo_client', path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f'Unsupported work-todo client file: {path}')
     client = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(client)
+    # Execute the validated source, not a cached .pyc from another directory.
+    exec(compile(path.read_bytes(), str(path), "exec"), client.__dict__)
     return client
 
 

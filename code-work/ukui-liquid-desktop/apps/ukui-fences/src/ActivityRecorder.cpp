@@ -257,7 +257,7 @@ void ActivityRecorder::sampleResources() {
     },[this,revision,names](const QPair<ProcessMetrics::Snapshot,QMap<QString,ProcessMetrics::Group>> &result){
         m_metricsPending=false;if(revision!=m_metricsRevision||!m_recording||!m_metricsEnabled||m_locked)return;
         acceptResources(result.first,result.second,names);
-    }))m_metricsPending=false;
+    },[this]{m_metricsPending=false;}))m_metricsPending=false;
 }
 void ActivityRecorder::acceptResources(const ProcessMetrics::Snapshot &snapshot,const QMap<QString,ProcessMetrics::Group> &groups,const QMap<QString,QString> &names) {
     const qint64 elapsed=m_previousResources.monotonicMs>0?snapshot.monotonicMs-m_previousResources.monotonicMs:0;

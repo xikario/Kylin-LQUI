@@ -171,7 +171,7 @@ if(BUILD_TESTING)
             add_test(NAME fence_glass_${GLASS_BACKEND}
                 COMMAND ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 1440x900x24"
                         ${DBUS_RUN_SESSION_EXECUTABLE} -- $<TARGET_FILE:fence-glass-test>
-                        ${CMAKE_SOURCE_DIR}/test-results/fence-glass-${GLASS_BACKEND})
+                        ${CMAKE_CURRENT_BINARY_DIR}/test-results/fence-glass-${GLASS_BACKEND})
             set_tests_properties(fence_glass_${GLASS_BACKEND} PROPERTIES TIMEOUT 90 LABELS "integration;ui;glass")
         endforeach()
         set_tests_properties(fence_glass_cpu PROPERTIES ENVIRONMENT "UKUI_FENCES_GLASS_NO_GL=1")
@@ -328,6 +328,14 @@ if(UKUI_FENCES_BUILD_POPUP_PREVIEW)
 endif()
 add_subdirectory("${UKUI_LIQUID_POPUP_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/liquid-popup")
 target_link_libraries(ukui-fences PRIVATE ukui-liquid-popup)
+if(BUILD_TESTING)
+    add_executable(cross-filesystem-move-test tests/cross_filesystem_move_test.cpp src/FileClipboard.cpp)
+    target_include_directories(cross-filesystem-move-test PRIVATE src)
+    target_link_libraries(cross-filesystem-move-test PRIVATE Qt5::Widgets ukui-liquid-popup)
+    add_test(NAME desktop_cross_filesystem_move COMMAND cross-filesystem-move-test)
+    set_tests_properties(desktop_cross_filesystem_move PROPERTIES TIMEOUT 30
+        SKIP_RETURN_CODE 77 LABELS "integration;files")
+endif()
 if(TARGET fence-glass-test)
     add_test(NAME desktop_startup_wallpaper
         COMMAND ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 1440x900x24"

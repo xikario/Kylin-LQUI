@@ -26,7 +26,8 @@ if [ -z "${BIN:-}" ] || [ ! -x "$BIN" ]; then
 fi
 
 launch_with_recovery() {
-    "$BIN" &
+    cd "$HOME" 2>/dev/null || true
+    "$BIN" "$@" &
     menu_child=$!
     trap 'kill -TERM "$menu_child" 2>/dev/null || true; exit 0' TERM INT
     menu_status=0
@@ -58,8 +59,8 @@ case "${1:-}" in
         exit 0
         ;;
     --show)
-        call_our_running showMenu && exit 0
-        exit 0
+        if call_our_running showMenu; then exit 0; fi
+        launch_with_recovery --show
         ;;
     --autostart)
         # 如果已经在运行，退出；不影响原系统菜单进程。
@@ -77,5 +78,5 @@ if call_our_running toggle; then
     exit 0
 fi
 
-# 没在运行，启动并 toggle
-launch_with_recovery
+# 没在运行，启动并显示
+launch_with_recovery --show

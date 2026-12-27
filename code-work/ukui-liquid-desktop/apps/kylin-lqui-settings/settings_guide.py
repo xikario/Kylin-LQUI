@@ -32,6 +32,7 @@ GROUPS = {
         ('自动延长','liquidDockAutoExpand','应用增多'), ('延长上限','liquidDockMaximumLength','最大长度'),
         ('底板圆角','liquidPanelRadius','任务栏圆角'), ('系统控制区','liquidSystemControlsEnabled','网络 音量 电源 紧凑'),
         ('温度与峰值','liquidDockTemperature','TEMP PEAK'), ('上下行网速','liquidDockBandwidth','带宽 实时网速'),
+        ('Claude 用量','liquidDockClaudeQuota','5H 7D 额度 配额 5小时 7天'),
         ('通知历史','liquidNotificationHistory','保留通知'), ('统一图标','liquidUniformAppIcons','应用图标'),
         ('图标主题','liquidIconTheme','全桌面图标'), ('自适应排列','liquidDockAdaptive','图标间距'),
         ('点击反馈','liquidDockClickFeedback','点击图标轻反馈'), ('悬停放大','liquidDockHoverMagnification','图标变大 悬停时放大图标 鼠标放大'),

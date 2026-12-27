@@ -8,10 +8,53 @@ import sqlite3
 import tempfile
 import datetime as dt
 import unittest
+from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).parents[1]/'scripts'))
 spec=importlib.util.spec_from_file_location('reader',Path(__file__).parents[1]/'scripts/calendar_snapshot.py')
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 class CalendarTests(unittest.TestCase):
+    def test_work_todo_import_requires_trusted_file_and_ancestry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            client = home / '.gemini/config/skills/work-todo-midplatform/scripts/work_todo.py'
+            client.parent.mkdir(parents=True)
+            for directory in client.parents:
+                directory.chmod(0o700)
+                if directory == home:
+                    break
+            client.write_text('trusted = True\n')
+            client.chmod(0o644)
+            with patch.dict(os.environ, {'HOME': tmp, 'UKUI_FENCES_WORK_TODO_CLIENT': ''}):
+                self.assertTrue(m.work_todo_client().trusted)
+                # Umask 0002 (0775 dirs / 0664 file) with the user's private group is accepted.
+                for entry in (client, client.parent, home / '.gemini', home):
+                    entry.chmod(0o664 if entry == client else 0o775)
+                with patch.object(m, '_is_user_private_group', return_value=True):
+                    self.assertTrue(m.work_todo_client().trusted)
+                for entry in (client, client.parent, home / '.gemini', home):
+                    mode = entry.stat().st_mode & 0o777
+                    try:
+                        # World-writable paths are always rejected.
+                        entry.chmod(mode | 0o002)
+                        with self.assertRaisesRegex(PermissionError, 'Untrusted work-todo client path'):
+                            m.work_todo_client()
+                        # Group-writable paths with a non-private (shared) group are rejected.
+                        entry.chmod((mode & ~0o002) | 0o020)
+                        with patch.object(m, '_is_user_private_group', return_value=False):
+                            with self.assertRaisesRegex(PermissionError, 'Untrusted work-todo client path'):
+                                m.work_todo_client()
+                    finally:
+                        entry.chmod(mode)
+                link = home / 'work_todo.py'
+                link.symlink_to(client)
+                with patch.dict(os.environ, {'UKUI_FENCES_WORK_TODO_CLIENT': str(link)}):
+                    with patch.object(m, '_is_user_private_group', return_value=True):
+                        self.assertTrue(m.work_todo_client().trusted)
+                    client.write_text('raise AssertionError("untrusted client executed")\n')
+                    client.chmod(0o666)
+                    with self.assertRaisesRegex(PermissionError, 'Untrusted work-todo client path'):
+                        m.work_todo_client()
+
     def test_personal_task_cli_round_trip_and_version_conflicts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

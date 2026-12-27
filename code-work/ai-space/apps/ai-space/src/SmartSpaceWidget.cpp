@@ -2512,7 +2512,14 @@ void SmartSpaceWidget::loadIndexAsync()
     setProperty("indexLoading", true);
     m_statusLabel->setText(QStringLiteral("正在加载本地索引…"));
     rebuildWatches();
-    BackgroundTask::run(
+    const auto failed = [this, revision] {
+        if (revision != m_indexLoadRevision) return;
+        IndexSnapshot error;
+        error.valid = false;
+        error.error = QStringLiteral("无法加载本地索引，请重试。");
+        applyIndexSnapshot(std::move(error));
+    };
+    if (!BackgroundTask::run(
         this,
         [=] {
             QElapsedTimer elapsed;
@@ -2528,7 +2535,7 @@ void SmartSpaceWidget::loadIndexAsync()
         [this, revision](IndexSnapshot &&snapshot) {
             if (revision == m_indexLoadRevision)
                 applyIndexSnapshot(std::move(snapshot));
-        });
+        }, failed)) failed();
 }
 
 void SmartSpaceWidget::rebuildWatches()

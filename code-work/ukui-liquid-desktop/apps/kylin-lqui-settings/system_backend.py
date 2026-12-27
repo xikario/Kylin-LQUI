@@ -1,6 +1,7 @@
 """System control adapters. Actions use fixed argv or typed system D-Bus calls."""
 import calendar,datetime,json,os,re,subprocess,sys,uuid,time
 from pathlib import Path
+import pwd
 from gi.repository import Gio,GLib
 from appconfig import ROOT,RUNTIME
 from desktop_controls import DesktopControls
@@ -305,6 +306,13 @@ class SystemBackend(DesktopControls):
                 if selected['security']!='open' and not valid_wifi_password(password):raise ValueError('请输入有效的 Wi-Fi 密码')
                 ap=self.props(NM,selected['id'],NM+'.AccessPoint');ssid=bytes(ap['Ssid'])
                 config={'connection':{'id':GLib.Variant('s',selected['ssid']),'uuid':GLib.Variant('s',str(uuid.uuid4())),'type':GLib.Variant('s','802-11-wireless'),'autoconnect':GLib.Variant('b',bool(values.get('remember')))},'802-11-wireless':{'ssid':GLib.Variant('ay',ssid),'mode':GLib.Variant('s','infrastructure')},'ipv4':{'method':GLib.Variant('s','auto')},'ipv6':{'method':GLib.Variant('s','auto')}}
+                try:
+                    username=pwd.getpwuid(os.getuid()).pw_name
+                except (KeyError, OSError):
+                    username=''
+                if not username or ':' in username:
+                    raise RuntimeError('无法确认当前用户名，未创建 Wi-Fi 配置。')
+                config['connection']['permissions']=GLib.Variant('as',[f'user:{username}:'])
                 if selected['security']!='open':config['802-11-wireless-security']={'key-mgmt':GLib.Variant('s','sae' if selected['security']=='sae' else 'wpa-psk'),'psk':GLib.Variant('s',password)}
                 options={'persist':GLib.Variant('s','disk' if values.get('remember') else 'memory')}
                 self.call(NM,NMP,NM,'AddAndActivateConnection2',GLib.Variant('(a{sa{sv}}ooa{sv})',(config,selected['device'],selected['id'],options)),20000)

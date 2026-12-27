@@ -70,6 +70,7 @@ public:
                 const uint32_t mask=XCB_EVENT_MASK_PROPERTY_CHANGE;xcb_change_window_attributes(connection,root,XCB_CW_EVENT_MASK,&mask);xcb_flush(connection);
                 notify=new QSocketNotifier(xcb_get_file_descriptor(connection),QSocketNotifier::Read,this);
                 connect(notify,&QSocketNotifier::activated,this,[this]{
+                    if(xcb_connection_has_error(connection)){notify->setEnabled(false);return;}
                     bool update=false;
                     while(auto *event=xcb_poll_for_event(connection)){
                         const int type=event->response_type&127;
@@ -128,9 +129,12 @@ private:
             const auto active=props(root,activeAtom,XCB_ATOM_WINDOW).value(0);
             if(active!=watched){
                 uint32_t mask=0;
-                if(watched)xcb_change_window_attributes(connection,watched,XCB_CW_EVENT_MASK,&mask);
-                watched=active;mask=XCB_EVENT_MASK_PROPERTY_CHANGE|XCB_EVENT_MASK_STRUCTURE_NOTIFY;
-                if(active)xcb_change_window_attributes(connection,active,XCB_CW_EVENT_MASK,&mask);
+                if(watched && watched!=root)xcb_change_window_attributes(connection,watched,XCB_CW_EVENT_MASK,&mask);
+                watched=(active && active!=root)?active:0;
+                if(watched){
+                    mask=XCB_EVENT_MASK_PROPERTY_CHANGE|XCB_EVENT_MASK_STRUCTURE_NOTIFY;
+                    xcb_change_window_attributes(connection,watched,XCB_CW_EVENT_MASK,&mask);
+                }
                 xcb_flush(connection);
             }
             if(active && active!=winId()){
@@ -177,7 +181,7 @@ int main(int argc,char **argv){
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
     QApplication app(argc,argv);app.setQuitOnLastWindowClosed(false);
     if(!StripOptions::load().enabled)return 0;
-    auto bus=QDBusConnection::sessionBus();if(!bus.registerService(barService))return bus.interface()->isServiceRegistered(barService).value()?0:1;
+    auto bus=QDBusConnection::sessionBus();if(!bus.registerService(barService)){auto *iface=bus.interface();return iface&&iface->isServiceRegistered(barService).value()?0:1;}
     ResourceBar bar;return app.exec();
 }
 #include "main.moc"

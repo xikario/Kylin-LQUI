@@ -36,6 +36,12 @@ private:
                 auto done = std::move(m_done);
                 m_source = {};
                 if (done) done(material);
+            }, [this, revision] {
+                m_busy = false;
+                if (revision != m_revision) { start(); return; }
+                auto done = std::move(m_done);
+                m_source = {};
+                if (done) done(Prepared{});
             })) m_busy = false;
     }
     QImage m_source;

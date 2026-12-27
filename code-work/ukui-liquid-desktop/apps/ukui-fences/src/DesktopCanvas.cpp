@@ -524,6 +524,27 @@ Window rootChildForWindow(Display *display, Window window)
     return window;
 }
 
+namespace {
+thread_local int (*g_prevDesktopXErrHandler)(Display *, XErrorEvent *) = nullptr;
+int ignoreTransientWindowErrors(Display *display, XErrorEvent *event) {
+    if (event && (event->error_code == BadWindow || event->error_code == BadDrawable))
+        return 0;
+    return g_prevDesktopXErrHandler ? g_prevDesktopXErrHandler(display, event) : 0;
+}
+struct ScopedXErrorIgnore {
+    Display *dpy = nullptr;
+    int (*prev)(Display *, XErrorEvent *) = nullptr;
+    explicit ScopedXErrorIgnore(Display *d) : dpy(d), prev(XSetErrorHandler(ignoreTransientWindowErrors)) {
+        g_prevDesktopXErrHandler = prev;
+    }
+    ~ScopedXErrorIgnore() {
+        if (dpy) XSync(dpy, False);
+        XSetErrorHandler(prev);
+        g_prevDesktopXErrHandler = nullptr;
+    }
+};
+} // namespace
+
 bool windowOrDescendantHasClass(Display *display, Window window,
                                 const QStringList &classNames)
 {
@@ -534,9 +555,9 @@ bool windowOrDescendantHasClass(Display *display, Window window,
     hint.res_name = nullptr;
     hint.res_class = nullptr;
     if (XGetClassHint(display, window, &hint)) {
-        const QString className = QString::fromLatin1(
+        const QString className = QString::fromUtf8(
             hint.res_class ? hint.res_class : "");
-        const QString appName = QString::fromLatin1(
+        const QString appName = QString::fromUtf8(
             hint.res_name ? hint.res_name : "");
         if (hint.res_name)
             XFree(hint.res_name);
@@ -1115,6 +1136,8 @@ void DesktopCanvas::applyX11DesktopHints()
     if (!display)
         return;
 
+    {
+    const ScopedXErrorIgnore errorGuard(display);
     const Window window = static_cast<Window>(winId());
 
     const Atom typeAtom =
@@ -1203,7 +1226,7 @@ void DesktopCanvas::applyX11DesktopHints()
         XLowerWindow(display, frame ? frame : window);
         lowerPeonyDesktopWindows(display, window);
     }
-    XSync(display, False);
+    }
     XCloseDisplay(display);
 }
 
@@ -1482,7 +1505,12 @@ void DesktopCanvas::loadWallpaper()
     const auto mode = m_wallpaperMode;
     const QString startupVideo = !m_initialWallpaperReady ? QSettings().value("wallpaper/videoPath").toString() : QString();
     const QSize target = mode == WallpaperMode::Tile || mode == WallpaperMode::Center ? QSize() : wallpaperDecodeSize();
-    BackgroundTask::run(this, [=] {
+    const auto failed = [this] {
+        m_wallpaperLoading = false;
+        if (m_wallpaperReloadPending) loadWallpaper();
+        else finishInitialWallpaper();
+    };
+    if (!BackgroundTask::run(this, [=] {
         QImage image=VideoWallpaperCache::poster(startupVideo);
         if(!image.isNull())return qMakePair(image, false);
         if (mode != WallpaperMode::System && !path.isEmpty()) image = readPersistentWallpaperImage(path, target);
@@ -1514,7 +1542,7 @@ void DesktopCanvas::loadWallpaper()
             if (m_monitor) m_monitor->refreshWallpaperTheme();
         }
         finishInitialWallpaper();
-    });
+    }, failed)) m_wallpaperLoading = false;
 }
 
 void DesktopCanvas::clearWallpaperCache()
@@ -1739,7 +1767,7 @@ void DesktopCanvas::prepareFenceGlass()
     m_glassPreparing = true;
     traceStartup("glass-prepare-start");
     const qint64 key = m_wallpaperCache.cacheKey();
-    BackgroundTask::run(this, [source] { return LiquidMaterial::prepare(source); },
+    if (!BackgroundTask::run(this, [source] { return LiquidMaterial::prepare(source); },
         [this, key](const LiquidMaterial::Prepared &material) {
             traceStartup("glass-prepared");
             m_glassPreparing = false;
@@ -1754,13 +1782,17 @@ void DesktopCanvas::prepareFenceGlass()
             for (auto *fence : m_fences) fence->invalidateGlassCache();
             finishInitialWallpaper();
             update();
-        });
+        }, [this, key] {
+            m_glassPreparing = false;
+            if (key != m_wallpaperCache.cacheKey()) prepareFenceGlass();
+            else finishInitialWallpaper(false);
+        })) m_glassPreparing = false;
 }
 
-void DesktopCanvas::finishInitialWallpaper()
+void DesktopCanvas::finishInitialWallpaper(bool waitForGlass)
 {
     if (m_initialWallpaperReady || m_wallpaperLoading || m_wallpaperReloadPending) return;
-    if (effectiveFenceLiquidGlass() && !m_fences.isEmpty()) {
+    if (waitForGlass && effectiveFenceLiquidGlass() && !m_fences.isEmpty()) {
         if (m_fenceGlassWallpaperKey != m_wallpaperCache.cacheKey()) {
             prepareFenceGlass();
             return;
@@ -2625,7 +2657,7 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
     connect(previewTimer,&QTimer::timeout,&dlg,[=,&dlg]{
         if(*previewLoading||requestedPreview->isEmpty())return;
         *previewLoading=true;const QString path=*requestedPreview;
-        BackgroundTask::run(&dlg,[path]{
+        if (!BackgroundTask::run(&dlg,[path]{
             // Preview has its own budget, including Tile and Center modes.
             QImage image=readWallpaperImage(path,nullptr,QSize(1280,720));
             if(image.isNull())image=readWallpaperImage(savedWallpaperPath(path),nullptr,QSize(1280,720));
@@ -2634,7 +2666,11 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
             *previewLoading=false;
             if(*requestedPreview==path){*previewPath=path;*previewImage=QPixmap::fromImage(image);updatePreview();if(image.isNull())imageStatus->setText("无法读取图片，请选择其他图片。");}
             else if(!requestedPreview->isEmpty())previewTimer->start(0);
-        });
+        },[=]{
+            *previewLoading=false;
+            if(*requestedPreview!=path && !requestedPreview->isEmpty())previewTimer->start(0);
+            else imageStatus->setText("无法读取图片，请选择其他图片。");
+        })) *previewLoading=false;
     });
     const QSize systemPreviewSize = wallpaperDecodeSize();
     BackgroundTask::run(&dlg, [systemPreviewSize] { return loadSystemWallpaperImage(systemPreviewSize); },
@@ -2753,7 +2789,8 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
         }
         *applying=true;dlg.setProperty("settingsApplyBusy",true);apply->setEnabled(false);dlg.setEnabled(false);updatePreview();
         videoStatus->setText("正在检查视频分辨率…");
-        BackgroundTask::run(&dlg,[selected] {
+        const auto failed = [=] { finish(false,"无法读取视频分辨率，当前壁纸保持不变。"); };
+        if (!BackgroundTask::run(&dlg,[selected] {
             QProcess probe;
             probe.start("ffprobe", {"-v","error","-select_streams","v:0","-show_entries",
                 "stream=width,height","-of","json",selected});
@@ -2787,7 +2824,7 @@ QWidget *DesktopCanvas::createWallpaperSettingsPage(QWidget *parent)
             *awaitingPlayback = true;
             videoStatus->setText("正在应用视频，播放成功后保存…");
             if(!setVideoWallpaper(selected)) finish(false,"无法启动视频，草稿未保存。");
-        });
+        },failed)) failed();
     });
     return pageWidget;
 }

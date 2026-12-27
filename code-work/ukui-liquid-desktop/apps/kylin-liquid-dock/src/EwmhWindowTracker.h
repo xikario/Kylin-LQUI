@@ -1,11 +1,11 @@
 #pragma once
 #include "EwmhWindowFilter.h"
-#include <QAbstractNativeEventFilter>
 #include <QIcon>
 #include <QObject>
 #include <QHash>
+class QSocketNotifier;
 
-class EwmhWindowTracker final : public QObject, public QAbstractNativeEventFilter {
+class EwmhWindowTracker final : public QObject {
     Q_OBJECT
 public:
     explicit EwmhWindowTracker(QObject *parent = nullptr);
@@ -18,11 +18,6 @@ public:
     void minimize(quint32 window);
     void closeWindow(quint32 window);
     void toggleGroup(const EwmhTaskGroup &group);
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-    bool nativeEventFilter(const QByteArray &eventType, void *message, long *result) override;
-#else
-    bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override;
-#endif
 signals:
     void changed();
 
@@ -35,6 +30,7 @@ private:
         quint32 typeNotification = 0, typeDialog = 0, typeUtility = 0, typeNormal = 0;
         quint32 typeToolbar = 0, typeMenu = 0, wmHints = 0, wmTransient = 0;
     };
+    void drainEvents();
     quint32 intern(const char *name);
     QByteArray property(quint32 window, quint32 atom, quint32 type, uint32_t limit) const;
     QVector<quint32> cardinals(quint32 window, quint32 atom, uint32_t limit) const;
@@ -46,7 +42,9 @@ private:
     QIcon readIcon(quint32 window, const QString &wmClass) const;
     void sendClient(quint32 destination, quint32 type, quint32 a, quint32 b = 0, quint32 c = 0);
     void *connection_ = nullptr;
+    QSocketNotifier *notifier_ = nullptr;
     quint32 root_ = 0;
+    bool refreshPending_ = false;
     Atoms atoms_;
     QVector<EwmhWindowInfo> windows_;
     QVector<EwmhTaskGroup> groups_;

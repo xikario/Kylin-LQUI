@@ -26,10 +26,24 @@ def load_state():
 
 
 def save_state(state):
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = STATE_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=2))
-    os.replace(tmp, STATE_FILE)
+    import tempfile
+    tmp_path = None
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile('w', dir=STATE_DIR, prefix='.state-', suffix='.tmp', delete=False) as out:
+            tmp_path = out.name
+            out.write(json.dumps(state, indent=2))
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp_path, STATE_FILE)
+        tmp_path = None
+    except OSError as error:
+        print("failed to persist watchdog state: " + str(error), file=sys.stderr)
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def display_ready():

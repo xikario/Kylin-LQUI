@@ -10,8 +10,8 @@ usage() {
 Usage: build.sh [--sdk-root VENDOR_DIR] [--output-dir DIR]
 
 Build the Peony CLI panel plugin, its terminal runtime, and session helper.
-By default, dependencies are discovered from the host development packages.
---sdk-root selects an explicit SDK/vendor directory with the documented layout.
+Use the checkout's extracted vendor SDK when available; otherwise use host
+development packages. --sdk-root overrides the SDK location.
 EOF
 }
 
@@ -61,7 +61,16 @@ if ! command -v g++ >/dev/null 2>&1; then
     fail_dependency "a C++ compiler (g++)"
 fi
 
-COMMON=(-std=c++11 -O2 -fPIC -DQT_NO_DEBUG)
+# Preserve the checkout's existing vendor-based build while letting source
+# exports without that SDK discover their host development packages.
+LOCAL_SDK="$ROOT_DIR/../../vendor"
+if [[ -z "$SDK_ROOT" && -x "$LOCAL_SDK/extract/qt/usr/lib/qt5/bin/moc" \
+      && -f "$LOCAL_SDK/extract/libpeony-dev/usr/include/peony-qt/menu-plugin-iface.h" \
+      && -f "$LOCAL_SDK/qtermwidget/extract/usr/include/qtermwidget5/qtermwidget.h" ]]; then
+    SDK_ROOT="$LOCAL_SDK"
+fi
+
+COMMON=(-std=c++17 -O2 -fPIC -DQT_NO_DEBUG)
 QT_CFLAGS=()
 QT_LIBS=()
 TERM_CFLAGS=()
@@ -171,7 +180,7 @@ g++ "${COMMON[@]}" "${QT_CFLAGS[@]}" "${TERM_CFLAGS[@]}" -shared \
     "${TERM_LIBS[@]}" "${QT_LIBS[@]}" -ldl \
     -Wl,--disable-new-dtags,-rpath,'$ORIGIN'
 
-g++ -std=c++11 -O2 "$ROOT_DIR/src/session-guard.cpp" -o "$RUNTIME_DIR/peony-cli-session"
+g++ -std=c++17 -O2 "$ROOT_DIR/src/session-guard.cpp" -o "$RUNTIME_DIR/peony-cli-session"
 
 cp -L "$QTERM_LIB" "$RUNTIME_DIR/libqtermwidget5.so.0"
 cp -L "$UTF8PROC_LIB" "$RUNTIME_DIR/libutf8proc.so.2"

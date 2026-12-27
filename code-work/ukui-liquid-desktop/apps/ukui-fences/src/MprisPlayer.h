@@ -106,6 +106,7 @@ private:
     QNetworkAccessManager *m_network=nullptr;
     bool m_deferredMetadata=false;
     QPointer<QNetworkReply> m_coverReply;
+    QPointer<class WeatherTransfer> m_coverTransfer;
     qint64 m_position=0;
     int m_generation=0, m_revision=0, m_ticks=0;
     int m_ownerRequests=0, m_probes=0;

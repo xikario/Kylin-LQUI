@@ -18,8 +18,10 @@
 #include <QPainterPath>
 #include <QVector2D>
 #include <QVector4D>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <list>
 
 namespace {
 // Body diffusion (~7 logical pixels). Keep colour and large features intact.
@@ -54,8 +56,18 @@ public:
     struct TextureSlot {
         GLuint id = 0;
         QSize size;
+        qint64 uploadedKey = 0;
 
-        void upload(QOpenGLFunctions *gl, const QImage &src) {
+        bool upload(QOpenGLFunctions *gl, const QImage &src, int maxTextureSize) {
+            if (src.isNull() || src.width() <= 0 || src.height() <= 0
+                || src.width() > maxTextureSize || src.height() > maxTextureSize) {
+                return false;
+            }
+            const qint64 key = src.cacheKey();
+            if (id != 0 && size == src.size() && uploadedKey == key && key != 0) {
+                return true;
+            }
+            for (int i = 0; i < 32 && gl->glGetError() != GL_NO_ERROR; ++i) {}
             const QImage rgba = packedRgba(src);
             if (id == 0) {
                 gl->glGenTextures(1, &id);
@@ -76,6 +88,13 @@ public:
                 gl->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, size.width(), size.height(),
                                     GL_RGBA, GL_UNSIGNED_BYTE, rgba.constBits());
             }
+            if (gl->glGetError() != GL_NO_ERROR) {
+                uploadedKey = 0;
+                destroy(gl);
+                return false;
+            }
+            uploadedKey = key;
+            return true;
         }
 
         void bind(QOpenGLFunctions *gl, GLenum unit) const {
@@ -88,6 +107,7 @@ public:
                 gl->glDeleteTextures(1, &id);
                 id = 0;
                 size = {};
+                uploadedKey = 0;
             }
         }
     };
@@ -113,11 +133,7 @@ public:
             shapeSlot.destroy(gl);
         }
         framebuffer.reset();
-        kawaseDown1.reset();
-        kawaseDown2.reset();
-        kawaseUp1.reset();
-        kawaseBody.reset();
-        kawaseClear.reset();
+        kawaseCache.clear();
         programStorage.reset();
         kawaseDownProgram.reset();
         kawaseUpProgram.reset();
@@ -168,6 +184,9 @@ private:
         surface.create();
         if (!surface.isValid() || !context.makeCurrent(&surface)) return false;
         context.functions()->initializeOpenGLFunctions();
+        GLint detectedMax = 0;
+        context.functions()->glGetIntegerv(GL_MAX_TEXTURE_SIZE, &detectedMax);
+        maxTextureSize = detectedMax > 0 ? qMax(1024, int(detectedMax)) : 4096;
         programStorage=std::make_unique<QOpenGLShaderProgram>();
         auto &program=*programStorage;
     const QByteArray vertex =
@@ -179,19 +198,27 @@ private:
     QByteArray upstream=resource(":/liquid-optics/glass.glsl");
     const QByteArray snells=resource(":/liquid-optics/snells-glass.glsl");
     if (upstream.isEmpty() || snells.isEmpty()) {
+        qWarning() << "[NextKdeGlass] missing upstream shader resource";
         context.doneCurrent();
         return false;
     }
-    upstream.replace("#include \"snells-glass.glsl\"", snells);
-    upstream.replace("float roundedRectangleDist(", "float roundedBoxDist(");
-    upstream.replace("vec2 gradSdRoundedBox(", "vec2 boxGradient(");
-    upstream.replace("processSnellSample(texUnit, uv,", "processSnellSample(texUnit, sourceUv,");
-    upstream.replace("clamp(baseUv + shiftG, 0.0, 1.0)",
-                     "clamp(baseUv + vec2(shiftG.x, -shiftG.y), 0.0, 1.0)");
-    upstream.replace("clamp(baseUv + shiftR, 0.0, 1.0)",
-                     "clamp(baseUv + vec2(shiftR.x, -shiftR.y), 0.0, 1.0)");
-    upstream.replace("clamp(baseUv + shiftB, 0.0, 1.0)",
-                     "clamp(baseUv + vec2(shiftB.x, -shiftB.y), 0.0, 1.0)");
+    const auto patch = [&upstream](const QByteArray &anchor, const QByteArray &replacement) {
+        const QByteArray original = upstream;
+        upstream.replace(anchor, replacement);
+        if (upstream != original) return true;
+        qWarning() << "[NextKdeGlass] required shader patch failed for anchor:" << anchor;
+        return false;
+    };
+    if (!patch("#include \"snells-glass.glsl\"", snells)
+        || !patch("float roundedRectangleDist(", "float roundedBoxDist(")
+        || !patch("vec2 gradSdRoundedBox(", "vec2 boxGradient(")
+        || !patch("processSnellSample(texUnit, uv,", "processSnellSample(texUnit, sourceUv,")
+        || !patch("clamp(baseUv + shiftG, 0.0, 1.0)", "clamp(baseUv + vec2(shiftG.x, -shiftG.y), 0.0, 1.0)")
+        || !patch("clamp(baseUv + shiftR, 0.0, 1.0)", "clamp(baseUv + vec2(shiftR.x, -shiftR.y), 0.0, 1.0)")
+        || !patch("clamp(baseUv + shiftB, 0.0, 1.0)", "clamp(baseUv + vec2(shiftB.x, -shiftB.y), 0.0, 1.0)")) {
+        context.doneCurrent();
+        return false;
+    }
     const QByteArray fragment = QByteArray(
         "#version 120\n#define texture texture2D\n"
         "uniform sampler2D texUnit; uniform sampler2D bodyUnit; uniform sampler2D sourceUnit; varying vec2 uv;\n"
@@ -411,9 +438,9 @@ void main() {
         program.disableAttributeArray(loc);
     }
 
-    void kawasePass(QOpenGLFunctions *gl, QOpenGLShaderProgram &program, GLuint src,
+    bool kawasePass(QOpenGLFunctions *gl, QOpenGLShaderProgram &program, GLuint src,
                     QOpenGLFramebufferObject &dst, QSize srcSize, float offset) {
-        dst.bind();
+        if (!dst.bind()) return false;
         gl->glViewport(0, 0, dst.width(), dst.height());
         gl->glActiveTexture(GL_TEXTURE0);
         gl->glBindTexture(GL_TEXTURE_2D, src);
@@ -425,35 +452,53 @@ void main() {
         program.release();
         dst.release();
         Q_UNUSED(srcSize);
+        return true;
     }
 
-    bool ensureKawase(QOpenGLFunctions *gl, const QImage &source) {
-        if (source.isNull() || !kawaseDownProgram || !kawaseUpProgram) return false;
-        if (kawaseKey == source.cacheKey() && kawaseSize == source.size()
-            && kawaseBody && kawaseClear) return true;
-        sourceSlot.upload(gl, source);
+    struct KawaseTargets {
+        QSize size;
+        qint64 sourceKey = 0;
+        std::unique_ptr<QOpenGLFramebufferObject> down1, down2, up1, body, clear;
+    };
+
+    const KawaseTargets *ensureKawase(QOpenGLFunctions *gl, const QImage &source) {
+        if (source.isNull() || !kawaseDownProgram || !kawaseUpProgram) return nullptr;
         const QSize full = source.size();
+        if (full.width() > maxTextureSize || full.height() > maxTextureSize) return nullptr;
         const QSize half = halfSizeOf(full);
         const QSize quarter = halfSizeOf(half);
-        auto resetIfSize = [&](std::unique_ptr<QOpenGLFramebufferObject> &slot, QSize size) {
-            if (!slot || slot->size() != size) slot = makeColorTarget(gl, size);
-            return slot && slot->isValid();
-        };
-        if (!resetIfSize(kawaseDown1, half) || !resetIfSize(kawaseDown2, quarter)
-            || !resetIfSize(kawaseUp1, half) || !resetIfSize(kawaseBody, full)
-            || !resetIfSize(kawaseClear, full)) return false;
-
+        auto it = std::find_if(kawaseCache.begin(), kawaseCache.end(),
+                               [full](const KawaseTargets &targets) { return targets.size == full; });
+        if (it != kawaseCache.end()) {
+            kawaseCache.splice(kawaseCache.begin(), kawaseCache, it);
+        } else {
+            constexpr std::size_t maxEntries = 4;
+            if (kawaseCache.size() >= maxEntries) kawaseCache.pop_back();
+            KawaseTargets targets;
+            targets.size = full;
+            targets.down1 = makeColorTarget(gl, half);
+            targets.down2 = makeColorTarget(gl, quarter);
+            targets.up1 = makeColorTarget(gl, half);
+            targets.body = makeColorTarget(gl, full);
+            targets.clear = makeColorTarget(gl, full);
+            if (!targets.down1 || !targets.down2 || !targets.up1 || !targets.body || !targets.clear)
+                return nullptr;
+            kawaseCache.push_front(std::move(targets));
+        }
+        auto &targets = kawaseCache.front();
+        if (targets.sourceKey == source.cacheKey()) return &targets;
         auto run = [&](float offset, QOpenGLFramebufferObject &output) {
-            kawasePass(gl, *kawaseDownProgram, sourceSlot.id, *kawaseDown1, full, offset);
-            kawasePass(gl, *kawaseDownProgram, kawaseDown1->texture(), *kawaseDown2, half, offset);
-            kawasePass(gl, *kawaseUpProgram, kawaseDown2->texture(), *kawaseUp1, quarter, offset);
-            kawasePass(gl, *kawaseUpProgram, kawaseUp1->texture(), output, half, offset);
+            return kawasePass(gl, *kawaseDownProgram, sourceSlot.id, *targets.down1, full, offset)
+                && kawasePass(gl, *kawaseDownProgram, targets.down1->texture(), *targets.down2, half, offset)
+                && kawasePass(gl, *kawaseUpProgram, targets.down2->texture(), *targets.up1, quarter, offset)
+                && kawasePass(gl, *kawaseUpProgram, targets.up1->texture(), output, half, offset);
         };
-        run(1.0f, *kawaseBody);
-        run(0.5f, *kawaseClear);
-        kawaseKey = source.cacheKey();
-        kawaseSize = full;
-        return true;
+        // The textures are overwritten in place; a failed pass invalidates the
+        // cached content but leaves the allocations available for the next draw.
+        targets.sourceKey = 0;
+        if (!run(1.0f, *targets.body) || !run(0.5f, *targets.clear)) return nullptr;
+        targets.sourceKey = source.cacheKey();
+        return &targets;
     }
 
     QImage draw(const QImage &source, const QRect &pixels, QSize logical, qreal dpr,
@@ -464,24 +509,28 @@ void main() {
     auto *gl=context.functions();
     auto &program=*programStorage;
     if (source.isNull() || pixels.isEmpty()) return {};
-    sourceSlot.upload(gl, source);
-    const bool blurred = !control && ensureKawase(gl, source);
+    if (pixels.width() > maxTextureSize || pixels.height() > maxTextureSize) return {};
+    if (!sourceSlot.upload(gl, source, maxTextureSize)) return {};
+    const auto *blurred = control ? nullptr : ensureKawase(gl, source);
     if (!framebuffer || framebuffer->size()!=pixels.size())
         framebuffer=std::make_unique<QOpenGLFramebufferObject>(pixels.size());
     auto &fbo=*framebuffer;
     if (!fbo.isValid() || !fbo.bind()) return {};
     QImage shapeInput=shape;
     if (shapeInput.isNull()) { shapeInput=QImage(1,1,QImage::Format_RGB32); shapeInput.fill(Qt::black); }
-    shapeSlot.upload(gl, shapeInput);
+    if (!shapeSlot.upload(gl, shapeInput, maxTextureSize)) {
+        fbo.release();
+        return {};
+    }
     gl->glActiveTexture(GL_TEXTURE2);
     gl->glBindTexture(GL_TEXTURE_2D, shapeSlot.id);
     gl->glActiveTexture(GL_TEXTURE3);
     gl->glBindTexture(GL_TEXTURE_2D, sourceSlot.id);
     if (blurred) {
         gl->glActiveTexture(GL_TEXTURE1);
-        gl->glBindTexture(GL_TEXTURE_2D, kawaseBody->texture());
+        gl->glBindTexture(GL_TEXTURE_2D, blurred->body->texture());
         gl->glActiveTexture(GL_TEXTURE0);
-        gl->glBindTexture(GL_TEXTURE_2D, kawaseClear->texture());
+        gl->glBindTexture(GL_TEXTURE_2D, blurred->clear->texture());
     } else {
         gl->glActiveTexture(GL_TEXTURE1);
         gl->glBindTexture(GL_TEXTURE_2D, sourceSlot.id);
@@ -536,7 +585,8 @@ void main() {
     program.setUniformValue("highlightStrength",float(dock ? material.m_highlight : material.m_highlight/.55));
     program.setUniformValue("chromaStrength",float(material.m_chroma));
     drawTriangle(gl, program);
-    const QImage result=fbo.toImage();
+    const bool glError = gl->glGetError() != GL_NO_ERROR;
+    const QImage result = glError ? QImage() : fbo.toImage();
     program.release();
     fbo.release();
     return result;
@@ -548,15 +598,10 @@ void main() {
     std::unique_ptr<QOpenGLShaderProgram> kawaseDownProgram;
     std::unique_ptr<QOpenGLShaderProgram> kawaseUpProgram;
     std::unique_ptr<QOpenGLFramebufferObject> framebuffer;
-    std::unique_ptr<QOpenGLFramebufferObject> kawaseDown1;
-    std::unique_ptr<QOpenGLFramebufferObject> kawaseDown2;
-    std::unique_ptr<QOpenGLFramebufferObject> kawaseUp1;
-    std::unique_ptr<QOpenGLFramebufferObject> kawaseBody;
-    std::unique_ptr<QOpenGLFramebufferObject> kawaseClear;
+    std::list<KawaseTargets> kawaseCache;
     TextureSlot sourceSlot;
     TextureSlot shapeSlot;
-    qint64 kawaseKey = 0;
-    QSize kawaseSize;
+    int maxTextureSize = 4096;
     bool attempted=false;
     bool ready=false;
 };
@@ -659,7 +704,7 @@ QImage LiquidOpticsRenderer::renderSurface(const QRect &logicalRect, qreal radiu
             for(int y=0;y<16;++y)for(int x=0;x<16;++x) {
                 const int sx=qBound(pixels.x(), pixels.x()+int((x+.5)*pixels.width()/16), pixels.right());
                 const int sy=qBound(pixels.y(), pixels.y()+int((y+.5)*pixels.height()/16), pixels.bottom());
-                const QColor c=scene.pixelColor(qMin(scene.width()-1,sx), qMin(scene.height()-1,sy));
+                const QColor c=scene.pixelColor(qBound(0,sx,scene.width()-1), qBound(0,sy,scene.height()-1));
                 const qreal luminance=.299*c.redF()+.587*c.greenF()+.114*c.blueF();
                 sceneMean+=luminance/256.;
                 const qreal bright=qBound(0.,(luminance-.45)/.40,1.);

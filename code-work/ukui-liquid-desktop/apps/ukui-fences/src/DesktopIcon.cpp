@@ -39,6 +39,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QProcess>
+#include <QPointer>
 #include <QFontMetrics>
 #include <QLocale>
 #include <QMimeDatabase>
@@ -265,7 +266,10 @@ void addOpenWithMenu(QMenu &menu, const DesktopItem &item)
     MenuStyle::applyVenturaContextMenu(openWith);
 
     auto *loading = openWith->addAction("正在查找应用…"); loading->setEnabled(false);
-    BackgroundTask::run(openWith, [mime = item.mimeType] {
+    const auto failed = [loading = QPointer<QAction>(loading)] {
+        if (loading) loading->setText(QStringLiteral("无法查找应用"));
+    };
+    if (!BackgroundTask::run(openWith, [mime = item.mimeType] {
         QList<QPair<QString, QString>> found;
         for (const auto &id : applicationsForMime(mime)) {
             const QString file = desktopFileForId(id);
@@ -283,7 +287,7 @@ void addOpenWithMenu(QMenu &menu, const DesktopItem &item)
             });
         }
         if (found.isEmpty()) openWith->addAction("无可用应用")->setEnabled(false);
-    });
+    }, failed)) failed();
 }
 
 void compressItem(const QString &path)
@@ -599,18 +603,21 @@ void DesktopIcon::requestFolderDetails()
     const auto revision = m_folderRevision;
     const QString path = m_item.filePath;
     const QPointer<DesktopIcon> guard(this);
-    BackgroundTask::run(qApp, [path] { return folderDetails(path); },
-        [guard, revision, path](const QString &details) {
-            --folderJobs;
+    const auto finish = [guard] {
+        --folderJobs;
+        if (guard) guard->m_folderPending = false;
+    };
+    if (!BackgroundTask::run(qApp, [path] { return folderDetails(path); },
+        [guard, revision, path, finish](const QString &details) {
+            finish();
             if (!guard) return;
-            guard->m_folderPending = false;
             if (guard->m_folderRevision != revision || guard->m_item.filePath != path) return;
             guard->m_folderDetails = details;
             guard->m_folderDetailsTime = QDateTime::currentMSecsSinceEpoch();
             guard->updateToolTip();
             if (guard->underMouse() && QToolTip::isVisible())
                 QToolTip::showText(QCursor::pos(), guard->toolTip(), guard);
-        });
+        }, finish)) finish();
 }
 
 QRect DesktopIcon::labelRect() const
@@ -749,6 +756,7 @@ void DesktopIcon::finishInlineRename(bool commit)
     edit->deleteLater();
     update();
 
+    const QPointer<DesktopIcon> guard(this);
     if (commit && !newName.isEmpty() && newName != oldName) {
         if (newName.contains('/') || newName.contains('\\')) {
             LiquidDialog::warning(this, "重命名失败", "文件名不能包含路径分隔符。");
@@ -772,7 +780,8 @@ void DesktopIcon::finishInlineRename(bool commit)
         }
     }
 
-    m_finishingRename = false;
+    if (guard)
+        guard->m_finishingRename = false;
 }
 
 // ── 绘制 ─────────────────────────────────────────────────

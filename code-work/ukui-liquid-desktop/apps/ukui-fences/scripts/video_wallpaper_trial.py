@@ -515,6 +515,14 @@ def main():
         nonlocal locked
         locked = bool(parameters.unpack()[0]); schedule()
 
+    def ukui_screen_lock(connection, sender, path, interface, name, parameters, data):
+        nonlocal locked
+        if name == 'unlock':
+            locked = False
+        elif name in ('lock', 'prepareForLock', 'ScreenSaverLock'):
+            locked = True
+        schedule()
+
     def power(connection, sender, path, interface, name, parameters, data):
         nonlocal on_battery
         changed = parameters.unpack()[1]
@@ -567,6 +575,14 @@ def main():
         try:
             locked = bool(connection.call_sync('org.freedesktop.ScreenSaver', '/ScreenSaver',
                 'org.freedesktop.ScreenSaver', 'GetActive', None, None,
+                Gio.DBusCallFlags.NONE, 500, None).unpack()[0])
+        except GLib.Error: pass
+        for sig_name in ('lock', 'prepareForLock', 'ScreenSaverLock', 'unlock'):
+            connection.signal_subscribe(None, 'org.ukui.ScreenSaver', sig_name,
+                '/', None, Gio.DBusSignalFlags.NONE, ukui_screen_lock, None)
+        try:
+            locked = locked or bool(connection.call_sync('org.ukui.ScreenSaver', '/',
+                'org.ukui.ScreenSaver', 'GetLockState', None, None,
                 Gio.DBusCallFlags.NONE, 500, None).unpack()[0])
         except GLib.Error: pass
         # A 4K decode is the largest battery cost on the desktop; the poster

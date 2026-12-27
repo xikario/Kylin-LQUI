@@ -1,4 +1,5 @@
 #include "DockWindow.h"
+#include "DesktopLaunchCompat.h"
 #include "GlassCorners.h"
 #include "LayoutDiscard.h"
 #include "ReadableIcon.h"
@@ -374,12 +375,9 @@ void DockWindow::handleTaskClick(const DockTask &task)
 {
     if (!task.running) {
         if (!task.desktopPath.isEmpty()) {
-            if (!QProcess::startDetached(QStringLiteral("gtk-launch"), {QFileInfo(task.desktopPath).fileName()})) {
-                if (!task.exec.isEmpty())
-                    QProcess::startDetached(QStringLiteral("/bin/sh"), {QStringLiteral("-c"), task.exec});
-            }
-        } else if (!task.exec.isEmpty()) {
-            QProcess::startDetached(QStringLiteral("/bin/sh"), {QStringLiteral("-c"), task.exec});
+            QString error;
+            if (!launchDesktopFileCompat(task.desktopPath, &error))
+                std::fprintf(stderr, "kylin-liquid-dock launch failed: %s\n", qPrintable(error));
         }
         return;
     }

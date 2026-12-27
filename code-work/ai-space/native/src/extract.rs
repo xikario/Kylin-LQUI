@@ -473,7 +473,7 @@ fn rtf(file: File, out: &mut Output) -> Result<()> {
                 .and_then(|x| std::str::from_utf8(x.as_bytes()).ok()?.parse::<i32>().ok());
             let word = std::str::from_utf8(w.as_bytes())?;
             match word {
-                "bin" => at += number.unwrap_or(0).max(0) as usize,
+                "bin" => at = at.saturating_add(number.unwrap_or(0).max(0) as usize),
                 "uc" => uc = number.unwrap_or(1).clamp(0, 16),
                 "ansicpg" => {
                     flush(&mut units, &mut pending, cp)?;

@@ -135,6 +135,16 @@ def set_value(name,fid,encoded):
         if definition['kind']=='choice':
             if type(value) is not int or not 0<=value<len(definition['options']):raise ValueError('无效的选项')
             value=definition['options'][value]
+        if key=='enabled' and value is True:
+            from gi.repository import Gio
+            source=Gio.SettingsSchemaSource.get_default()
+            schema=source.lookup(gsettings_store.SCHEMA,True) if source else None
+            if schema:
+                settings=Gio.Settings.new_full(schema,None,None)
+                disabled=list(settings.get_strv('disabled-extensions'))
+                if cli_settings.FILE_NAME in disabled:
+                    disabled=[item for item in disabled if item!=cli_settings.FILE_NAME]
+                    if settings.set_strv('disabled-extensions',disabled):Gio.Settings.sync()
         cli_settings.update({key:value})
     elif fid.startswith('plugin:'):
         from gi.repository import Gio

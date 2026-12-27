@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -78,19 +79,30 @@ def load_settings(args, stdin_cfg=None) -> dict:
                 file_cfg = loaded
         except (OSError, ValueError, UnicodeError):
             file_cfg = {}
-    if isinstance(stdin_cfg, dict):
-        file_cfg = {**file_cfg, **{k: v for k, v in stdin_cfg.items() if v is not None}}
-    api_key = (
-        args.api_key
-        or os.environ.get("DASHSCOPE_API_KEY", "")
-        or str(file_cfg.get("api_key", "") or "")
-    ).strip()
-    base_url = normalize_openai_base_url(
-        args.base_url
-        or os.environ.get("DASHSCOPE_BASE_URL", "")
-        or str(file_cfg.get("base_url", "") or "")
-        or DEFAULT_BASE_URL
+    stdin_cfg = (
+        {k: v for k, v in stdin_cfg.items() if v is not None}
+        if isinstance(stdin_cfg, dict)
+        else {}
     )
+    env_key = os.environ.get("DASHSCOPE_API_KEY", "").strip()
+    # Select credentials and their endpoint as a pair. A DashScope key without
+    # an env URL belongs to the official endpoint, not the last UI selection.
+    if {"api_key", "base_url"} & stdin_cfg.keys():
+        api_key, base_url = stdin_cfg.get("api_key"), stdin_cfg.get("base_url")
+    elif env_key:
+        api_key, base_url = env_key, os.environ.get("DASHSCOPE_BASE_URL", "")
+    else:
+        api_key, base_url = file_cfg.get("api_key"), file_cfg.get("base_url")
+    api_key = str(api_key or "").strip()
+    base_url = normalize_openai_base_url(base_url) or DEFAULT_BASE_URL
+    explicit_url = normalize_openai_base_url(args.base_url)
+    explicit_key = (args.api_key or "").strip()
+    if explicit_key:
+        api_key, base_url = explicit_key, explicit_url or DEFAULT_BASE_URL
+    elif explicit_url and explicit_url != base_url:
+        # A URL-only override must not forward credentials from a different route.
+        api_key, base_url = "", explicit_url
+    file_cfg = {**file_cfg, **stdin_cfg}
     model = (
         args.model
         or os.environ.get("AI_SPACE_ALIBABA_OCR_MODEL", "")
@@ -273,8 +285,37 @@ def _should_pass_disable_thinking(model_name: str, disable_thinking: bool) -> bo
     return True
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"Refusing redirect to {newurl}", headers, fp)
+
+
+def _validate_remote_url(url: str) -> str:
+    parsed = urllib.parse.urlparse(str(url or "").strip())
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise ValueError("接口地址缺少主机名")
+    if parsed.username or parsed.password:
+        raise ValueError("接口地址不允许内嵌凭据")
+    if scheme == "https":
+        return str(url).strip()
+    if scheme == "http" and host in ("127.0.0.1", "localhost", "::1"):
+        return str(url).strip()
+    raise ValueError("接口地址必须使用 https://（仅本机回环地址允许 http://）")
+
+
+def _urlopen_no_redirect(req: urllib.request.Request, timeout: int):
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    return opener.open(req, timeout=timeout)
+
+
+def _escape_sql_like(prefix: str) -> str:
+    return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def call_vision_ocr(data_url: str, settings: dict, timeout: int = 90) -> tuple:
-    endpoint = settings["base_url"] + "/chat/completions"
+    endpoint = _validate_remote_url(settings["base_url"]) + "/chat/completions"
 
     def post_once(include_disable_thinking: bool) -> dict:
         body = {
@@ -302,7 +343,7 @@ def call_vision_ocr(data_url: str, settings: dict, timeout: int = 90) -> tuple:
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _urlopen_no_redirect(req, timeout=timeout) as resp:
             raw = resp.read(4 * 1024 * 1024)
         return json.loads(raw.decode("utf-8"))
 
@@ -397,8 +438,8 @@ def query_candidates(db_path: Path, mode: str, scope: str) -> list:
     if scope:
         norm_scope = os.path.realpath(os.path.abspath(os.path.expanduser(scope)))
         scope_prefix = norm_scope.rstrip(os.sep) + os.sep
-        where_clauses.append("(d.path = ? OR d.path LIKE ?)")
-        params.extend([norm_scope, scope_prefix + "%"])
+        where_clauses.append("(d.path = ? OR d.path LIKE ? ESCAPE '\\')")
+        params.extend([norm_scope, _escape_sql_like(scope_prefix) + "%"])
 
     with contextlib.closing(
         sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=5)
@@ -887,14 +928,14 @@ def _read_dsh_credential(home: Path, ref_name: str) -> str:
 
 
 def fetch_remote_models(base_url: str, api_key: str, timeout: int = 20) -> list:
-    norm_url = normalize_openai_base_url(base_url)
+    norm_url = _validate_remote_url(normalize_openai_base_url(base_url))
     if not norm_url or not api_key:
         raise ValueError("接口地址和 API Key 不能为空")
     req = urllib.request.Request(
         norm_url + "/models", headers={"Authorization": "Bearer " + api_key}, method="GET"
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _urlopen_no_redirect(req, timeout=timeout) as resp:
             data = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8"))
     except urllib.error.HTTPError as err:
         detail = ""

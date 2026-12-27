@@ -103,7 +103,8 @@ FencesSettingsWindow::FencesSettingsWindow(DesktopCanvas *canvas)
     m_content=new QWidget(this);m_content->setObjectName("fencesSettingsSurface");m_content->setPalette(colors);
     auto *outer=new QVBoxLayout(this);outer->setContentsMargins(0,0,0,0);outer->addWidget(m_content);
     setAttribute(Qt::WA_DeleteOnClose);setMinimumSize(740,480);
-    const QRect available=QGuiApplication::primaryScreen()->availableGeometry();
+    auto *primary=QGuiApplication::primaryScreen();
+    const QRect available=primary?primary->availableGeometry():QRect(0,0,1280,800);
     resize(QSize(1020,730).boundedTo(available.size()-QSize(32,32)));
     move(available.center()-rect().center());
     auto *root=new QVBoxLayout(m_content);root->setContentsMargins(20,16,20,10);root->setSpacing(14);

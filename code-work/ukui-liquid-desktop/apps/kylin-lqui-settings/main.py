@@ -608,7 +608,10 @@ class SettingsWindow(QtWidgets.QMainWindow):
             self.discard_page.setEnabled(False)
             if self._defer_commit_for_text():
                 return
-            self.mutate(entry['field']['id'],activate=True)
+            if self.mutate(entry['field']['id'],activate=True) is False:
+                self._saving = None
+                self._destination = None
+                self.update_save_mode(self._page_data)
 
     def _text_value(self, control):
         if isinstance(control,QtWidgets.QPlainTextEdit):return control.toPlainText()
@@ -669,6 +672,8 @@ class SettingsWindow(QtWidgets.QMainWindow):
             if not result.get('ok'):
                 self.message.setText(result.get('error','放弃修改失败'));self.update_save_mode(self._page_data);return
             self._page_data['dirty']=False
+            for draft_key in [k for k in self.drafts if k[0]==key]:
+                self.drafts.pop(draft_key,None)
             self.signature='';self.fields={};self.view_states.pop(key,None);self.refresh(force=True)
         self.backend.call(module,'Discard',[page],done)
 
@@ -687,6 +692,8 @@ class SettingsWindow(QtWidgets.QMainWindow):
         finally:
             self._rebuilding = previous
         self._ambiguous_native_edit=False;self._page_data['dirty']=False
+        for draft_key in [k for k in self.drafts if k[0]==self.current]:
+            self.drafts.pop(draft_key,None)
         self.view_states.pop(self.current,None)
         for entry in self.fields.values():
             control=entry['control']
@@ -1340,9 +1347,9 @@ class SettingsWindow(QtWidgets.QMainWindow):
         self._deferred_fields.discard(field['id']);return True
 
     def mutate(self,fid,value=None,activate=False,page_key=None,source=None):
-        if self._rebuilding or self._updating_visibility or self._restoring_generation==self.generation:return
+        if self._rebuilding or self._updating_visibility or self._restoring_generation==self.generation:return False
         entry=self.fields.get(fid)
-        if source is not None and (not entry or entry['control'] is not source or (page_key and page_key!=self.current)):return
+        if source is not None and (not entry or entry['control'] is not source or (page_key and page_key!=self.current)):return False
         if activate and self.current == 'peony:terminal' and fid == 'open-station' and entry:
             # Local navigation, not a Peony setting mutation. Let the native
             # AI page finish loading before positioning its profile section.
@@ -1351,17 +1358,17 @@ class SettingsWindow(QtWidgets.QMainWindow):
             target.pop('focus', None)
             target.pop('anchor', None)
             self.open_page('ai:general')
-            return
-        if activate and (page_key or self.current,fid) in self._pending_actions:return
+            return False
+        if activate and (page_key or self.current,fid) in self._pending_actions:return False
         if activate and entry and entry['field'].get('confirm'):
             field = entry['field']
             caption = field.get('label', '').rstrip('…') or '确认'
             risky = field['_ui'].get('emphasis') == 'destructive' or field.get('name')=='liquidPanelResetDefaults'
             action = '确认恢复' if '恢复' in caption or '重置' in caption else caption
             if not prompt_sheet.confirm(self, caption + '？', field['confirm'], action, risky=risky):
-                return
+                return False
             if self.fields.get(fid) is not entry or not entry['control'].isEnabled():
-                return
+                return False
         key=page_key or self.current;module,page=key.split(':',1);generation=self.generation
         if not activate and entry and not entry['field'].get('_stable') and value!=entry['field'].get('value'):self._ambiguous_native_edit=True
         draft_key=(key,entry['field']['name']) if entry and entry['field'].get('_stable') and not entry['field'].get('secret') and isinstance(entry['control'],QtWidgets.QPlainTextEdit) else None
@@ -1455,12 +1462,16 @@ class SettingsWindow(QtWidgets.QMainWindow):
                 self.receive_page(result)
                 if self._destination:self.finish_jump()
             else:
+                if activate and self._saving==key:
+                    self._saving=None;self._destination=None
+                    self.update_save_mode(self._page_data)
                 def refresh_after_action():
                     if sip.isdeleted(self):return
                     if generation==self.generation and revision==self.revision and self.isVisible():self.refresh(force=True)
                 QtCore.QTimer.singleShot(100,refresh_after_action)
         args=[page,fid] if activate else [page,fid,json.dumps({'value':value},ensure_ascii=False)]
         self.backend.call(module,'Activate' if activate else 'Set',args,done)
+        return True
 
     def update_results(self, query):
         targets = guide.search(query, self.catalog, self.page_cache)

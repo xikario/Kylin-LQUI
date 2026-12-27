@@ -97,7 +97,12 @@ def scan_plugins() -> list:
         cli_enabled = cli_settings.read()["enabled"]
         for plugin in result:
             if plugin.id == "peony-cli-panel":
-                plugin.enabled = False if not plugin.installed or not cli_enabled else plugin.enabled
+                if not plugin.installed or not cli_enabled:
+                    plugin.enabled = False
+                elif plugin.enabled is None:
+                    plugin.enabled = None
+                else:
+                    plugin.enabled = bool(plugin.enabled and cli_enabled)
                 plugin.pending_enabled = plugin.enabled
     except (ValueError, OSError):
         pass

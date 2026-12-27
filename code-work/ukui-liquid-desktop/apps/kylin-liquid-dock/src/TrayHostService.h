@@ -6,6 +6,9 @@
 #include <QStringList>
 #include <QVector>
 #include <QDBusConnection>
+#include <QHash>
+#include <QPointer>
+class QDBusServiceWatcher;
 
 struct TrayItem {
     QString id;
@@ -55,4 +58,5 @@ private:
     bool ownWatcher_ = false;
     QStringList registered_;
     QVector<TrayItem> items_;
+    QHash<QString, QPointer<QDBusServiceWatcher>> watchers_;
 };

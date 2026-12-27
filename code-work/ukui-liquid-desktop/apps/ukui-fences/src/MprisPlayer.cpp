@@ -1,5 +1,10 @@
 #include "MprisPlayer.h"
 #include "MusicClientIntegration.h"
+#include "WeatherTransfer.h"
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <cerrno>
 #include <QGuiApplication>
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -167,7 +172,8 @@ void MprisPlayer::observe(const QString &name,const QString &owner,bool live) {
             finishDiscovery(); selectActive(); emit clientsChanged();
         };
         if (r.isError()) { done({}); return; }
-        if (!BackgroundTask::run(this,[pid,name]{return MusicClientIntegration::inspectProcess(pid,name);},done)) done({});
+        if (!BackgroundTask::run(this,[pid,name]{return MusicClientIntegration::inspectProcess(pid,name);},
+                                 done,[done]{done({});})) done({});
     });
 }
 void MprisPlayer::probeStatus(const QString &name,const QString &owner) {
@@ -290,6 +296,7 @@ void MprisPlayer::setActive(const QString &name,const QString &owner) {
     m_metadataTimer.stop();m_metadataKey.clear();m_lyrics.clear();
     m_artUrl.clear();m_cover=QImage();
     if(m_coverReply){m_coverReply->abort();m_coverReply=nullptr;}
+    if(m_coverTransfer){m_coverTransfer->abort();m_coverTransfer=nullptr;}
     updateTimer();emit changed();
     if (!owner.isEmpty()) {
         bus.connect(owner,path,properties,"PropertiesChanged",this,SLOT(propertiesChanged(QString,QVariantMap,QStringList)));
@@ -389,8 +396,12 @@ bool MprisPlayer::noteMetadata() {
     if(m_visible)m_metadataTimer.start();
     // Cancel a stale cover immediately, but defer the replacement decode/fetch.
     const QString art=unwrap(m.value("mpris:artUrl")).toString();
-    if(m_coverReply && art!=m_artUrl){
-        auto *reply=m_coverReply.data();m_coverReply=nullptr;m_artUrl.clear();reply->abort();
+    if((m_coverReply || m_coverTransfer) && art!=m_artUrl){
+        auto *reply=m_coverReply.data();m_coverReply=nullptr;
+        auto *transfer=m_coverTransfer.data();m_coverTransfer=nullptr;
+        m_artUrl.clear();
+        if(reply)reply->abort();
+        if(transfer)transfer->abort();
     }
     return true;
 }
@@ -423,9 +434,12 @@ void MprisPlayer::setVisible(bool visible){
         refresh();
     }else{
         m_metadataTimer.stop();
-        if(m_coverReply){
-            auto *reply=m_coverReply.data();m_coverReply=nullptr;m_artUrl.clear();
-            m_deferredMetadata=true;reply->abort();
+        if(m_coverReply || m_coverTransfer){
+            auto *reply=m_coverReply.data();m_coverReply=nullptr;
+            auto *transfer=m_coverTransfer.data();m_coverTransfer=nullptr;
+            m_artUrl.clear();m_deferredMetadata=true;
+            if(reply)reply->abort();
+            if(transfer)transfer->abort();
         }
     }
 }
@@ -492,24 +506,39 @@ void MprisPlayer::updateCover(){
     const QString url=unwrap(metadata().value("mpris:artUrl")).toString();if(url==m_artUrl)return;
     m_artUrl=url;m_cover=QImage();
     if(m_coverReply){m_coverReply->abort();m_coverReply=nullptr;}
+    if(m_coverTransfer){m_coverTransfer->abort();m_coverTransfer=nullptr;}
     const QUrl source(url);
     if(source.isLocalFile()){
-        QFile f(source.toLocalFile());if(f.size()<=maxCoverBytes && f.open(QIODevice::ReadOnly))decodeCover(f.read(maxCoverBytes));
+        const QByteArray encoded=QFile::encodeName(source.toLocalFile());
+        const int fd=::open(encoded.constData(),O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+        if(fd>=0){
+            struct stat st{};
+            if(::fstat(fd,&st)==0 && S_ISREG(st.st_mode) && st.st_size>=0 && st.st_size<=maxCoverBytes){
+                QByteArray bytes;bytes.reserve(int(st.st_size));char buf[8192];
+                bool ok=true;
+                while(bytes.size()<=maxCoverBytes){
+                    const ssize_t n=::read(fd,buf,sizeof(buf));
+                    if(n>0){if(bytes.size()+n>maxCoverBytes){ok=false;break;}bytes.append(buf,int(n));}
+                    else if(n==0)break;
+                    else if(errno==EINTR)continue;
+                    else{ok=false;break;}
+                }
+                if(ok && !bytes.isEmpty())decodeCover(bytes);
+            }
+            ::close(fd);
+        }
     }else if(source.scheme()=="https" || source.scheme()=="http"){
-        QNetworkRequest request(source);request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::NoLessSafeRedirectPolicy);
-        if(!m_network)m_network=new QNetworkAccessManager(this);
-        auto *reply=m_network->get(request);m_coverReply=reply;reply->setReadBufferSize(maxCoverBytes+1);
-        connect(reply,&QNetworkReply::downloadProgress,this,[reply](qint64 n,qint64 total){if(n>maxCoverBytes || total>maxCoverBytes)reply->abort();});
-        connect(reply,&QIODevice::readyRead,this,[reply]{if(reply->bytesAvailable()>maxCoverBytes)reply->abort();});
-        QTimer::singleShot(8000,reply,[reply]{if(!reply->isFinished())reply->abort();});
+        QNetworkRequest request(source);
+        auto *transfer=new WeatherTransfer(this);
+        m_coverTransfer=transfer;
         const int generation=m_generation;
-        connect(reply,&QNetworkReply::finished,this,[this,reply,url,generation]{
-            const bool current=generation==m_generation && m_coverReply==reply && m_artUrl==url
+        transfer->start(request,8,int(maxCoverBytes),[this,transfer,url,generation](const QByteArray &data){
+            const bool current=generation==m_generation && m_coverTransfer==transfer && m_artUrl==url
                 && unwrap(metadata().value("mpris:artUrl")).toString()==url;
-            if(current && reply->error()==QNetworkReply::NoError)decodeCover(reply->read(maxCoverBytes));
-            if(m_coverReply==reply)m_coverReply=nullptr;reply->deleteLater();
+            if(m_coverTransfer==transfer)m_coverTransfer=nullptr;
+            if(current && !data.isEmpty())decodeCover(data);
             if(current)emit changed();
-        });
+        },true);
     }
 }
 void MprisPlayer::decodeCover(const QByteArray &bytes){

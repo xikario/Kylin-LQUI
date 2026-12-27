@@ -75,33 +75,51 @@ inline QImage shapeFieldBrute(const QPainterPath &path, QSize pixels, qreal dpr)
 
 inline QImage shapeField(const QPainterPath &path, QSize pixels, qreal dpr)
 {
-    if (path.isEmpty()) return {};
+    if (path.isEmpty() || pixels.isEmpty() || dpr <= 0) return {};
     const QImage mask = shapeMask(path, pixels, dpr);
     const auto segments = shapeSegments(path);
     QImage field(pixels, QImage::Format_RGB32);
     const qreal maxDist = kShapeFieldMaxDist;
     const qreal maxDistSq = maxDist * maxDist;
+    const int tile = qMax(1, qRound(16 * dpr));
+    const int columns = 1 + (pixels.width() - 1) / tile;
+    const int rows = 1 + (pixels.height() - 1) / tile;
+    QVector<QVector<const ShapeSegment *>> buckets(columns * rows);
+    for (const auto &edge : segments) {
+        // Only tiles intersecting the segment's expanded bounds can contain
+        // pixel centres closer than the encoded distance cap.
+        const auto tileIndex = [tile, dpr](qreal logical, int count) {
+            return int(qBound(0.0, logical * dpr / tile, qreal(count - 1)));
+        };
+        const int left = tileIndex(edge.minX - maxDist, columns);
+        const int right = tileIndex(edge.maxX + maxDist, columns);
+        const int top = tileIndex(edge.minY - maxDist, rows);
+        const int bottom = tileIndex(edge.maxY + maxDist, rows);
+        for (int ty = top; ty <= bottom; ++ty)
+            for (int tx = left; tx <= right; ++tx)
+                buckets[ty * columns + tx].append(&edge);
+    }
     for (int y = 0; y < pixels.height(); ++y) {
         auto *out = reinterpret_cast<QRgb *>(field.scanLine(y));
         const auto *coverage = reinterpret_cast<const QRgb *>(mask.constScanLine(y));
-        for (int x = 0; x < pixels.width(); ++x) {
-            const qreal px = (x + 0.5) / dpr, py = (y + 0.5) / dpr;
-            qreal distanceSquared = maxDistSq;
-            qreal curDist = maxDist;
-            for (const auto &edge : segments) {
-                if (px < edge.minX - curDist || px > edge.maxX + curDist ||
-                    py < edge.minY - curDist || py > edge.maxY + curDist)
-                    continue;
-                const qreal ox = px - edge.x, oy = py - edge.y;
-                const qreal t = qBound(0.0, (ox * edge.dx + oy * edge.dy) * edge.invLen, 1.0);
-                const qreal nx = ox - t * edge.dx, ny = oy - t * edge.dy;
-                const qreal d2 = nx * nx + ny * ny;
-                if (d2 < distanceSquared) {
-                    distanceSquared = d2;
-                    curDist = std::sqrt(d2);
+        const qreal py = (y + 0.5) / dpr;
+        for (int tx = 0; tx < columns; ++tx) {
+            const auto &edges = buckets.at((y / tile) * columns + tx);
+            const int end = qMin((tx + 1) * tile, pixels.width());
+            for (int x = tx * tile; x < end; ++x) {
+                const qreal px = (x + 0.5) / dpr;
+                qreal distanceSquared = maxDistSq;
+                for (const auto *edge : edges) {
+                    const qreal bx = qMax(0.0, qMax(edge->minX - px, px - edge->maxX));
+                    const qreal by = qMax(0.0, qMax(edge->minY - py, py - edge->maxY));
+                    if (bx * bx + by * by >= distanceSquared) continue;
+                    const qreal ox = px - edge->x, oy = py - edge->y;
+                    const qreal t = qBound(0.0, (ox * edge->dx + oy * edge->dy) * edge->invLen, 1.0);
+                    const qreal nx = ox - t * edge->dx, ny = oy - t * edge->dy;
+                    distanceSquared = qMin(distanceSquared, nx * nx + ny * ny);
                 }
+                out[x] = encodeDistance(distanceSquared, qAlpha(coverage[x]), maxDist);
             }
-            out[x] = encodeDistance(distanceSquared, qAlpha(coverage[x]), maxDist);
         }
     }
     return field;

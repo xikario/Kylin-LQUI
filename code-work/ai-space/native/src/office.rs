@@ -12,7 +12,13 @@ use zip::ZipArchive;
 type Archive = ZipArchive<File>;
 type Names = HashSet<String>;
 const XML_LIMIT: u64 = 128 * 1024 * 1024;
+const ARCHIVE_XML_BUDGET: u64 = 256 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES: usize = 16384;
+const MAX_HEADING_DEPTH: usize = 16;
 const VERSION: XmlVersion = XmlVersion::Implicit1_0;
+std::thread_local! {
+    static REMAINING_XML_BUDGET: std::cell::Cell<u64> = const { std::cell::Cell::new(ARCHIVE_XML_BUDGET) };
+}
 #[derive(Default)]
 struct Node {
     tag: String,
@@ -74,7 +80,12 @@ fn parse(
     if f.size() > XML_LIMIT {
         return Err("xml_input_limit:128_MiB".into());
     }
-    let mut reader = NsReader::from_reader(BufReader::new(f.take(XML_LIMIT + 1)));
+    let remaining_budget = REMAINING_XML_BUDGET.with(|b| b.get());
+    if f.size() > remaining_budget {
+        return Err("archive_xml_budget_exceeded".into());
+    }
+    REMAINING_XML_BUDGET.with(|b| b.set(remaining_budget.saturating_sub(f.size())));
+    let mut reader = NsReader::from_reader(BufReader::new(f.take(XML_LIMIT.min(remaining_budget) + 1)));
     reader.config_mut().expand_empty_elements = true;
     let mut buf = vec![];
     let mut stack = Vec::<Node>::new();
@@ -359,8 +370,9 @@ impl Word {
                     }
                 }
                 if level > 0 {
-                    self.heads.truncate(level - 1);
-                    self.heads.push(text.clone());
+                    let depth = level.min(MAX_HEADING_DEPTH);
+                    self.heads.truncate(depth - 1);
+                    self.heads.push(short(&text));
                 }
                 out.block(format!("{}段落 {}", self.prefix(), self.paragraph), text)?;
             }
@@ -705,6 +717,10 @@ fn workbook(a: &mut Archive, names: &Names, out: &mut Output) -> Result<()> {
 }
 pub fn read(file: File, kind: &str, out: &mut Output) -> Result<()> {
     let mut archive = Archive::new(file)?;
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err("archive_entry_limit".into());
+    }
+    REMAINING_XML_BUDGET.with(|b| b.set(ARCHIVE_XML_BUDGET));
     let names: Names = archive
         .file_names()
         .map(|v| v.map(|s| s.into_owned()))

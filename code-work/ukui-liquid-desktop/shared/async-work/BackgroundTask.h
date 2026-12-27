@@ -1,8 +1,10 @@
 #pragma once
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QPointer>
 #include <QThread>
+#include <QTimer>
 #include <QEventLoop>
 #include <QSet>
 #include <memory>
@@ -25,8 +27,7 @@ public:
         m_stopping = true;
         for (auto *thread : m_threads) {
             thread->requestInterruption();
-            thread->wait();
-            delete thread;
+            if (thread->wait(500)) delete thread;
         }
     }
     bool stopping() const { return m_stopping; }
@@ -45,8 +46,17 @@ public:
         if (m_loop) return;
         m_stopping = true;
         for (auto *thread : m_threads) thread->requestInterruption();
+        QElapsedTimer elapsed;
+        elapsed.start();
+        constexpr int kDrainTimeoutMs = 3000;
         while (!m_threads.isEmpty()) {
+            const int remaining = kDrainTimeoutMs - int(elapsed.elapsed());
+            if (remaining <= 0) break;
             QEventLoop loop;
+            QTimer timer;
+            timer.setSingleShot(true);
+            connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+            timer.start(remaining);
             m_loop = &loop;
             loop.exec(QEventLoop::ExcludeUserInputEvents);
             m_loop = nullptr;
@@ -59,7 +69,7 @@ private:
 };
 inline Registry *registry() {
     auto *app = QCoreApplication::instance();
-    Q_ASSERT(app && QThread::currentThread() == app->thread());
+    if (!app || QThread::currentThread() != app->thread()) return nullptr;
     static QPointer<Registry> instance;
     if (!instance) instance = new Registry(app);
     return instance;
@@ -79,19 +89,38 @@ private:
     QPointer<Detail::Registry> m_registry;
 };
 
-template<class Work, class Done>
-bool run(QObject *recipient, Work work, Done done)
+template<class Work, class Done, class Failed>
+bool run(QObject *recipient, Work work, Done done, Failed failed)
 {
     auto *registry = Detail::registry();
-    if (!recipient || registry->stopping()) return false;
+    if (!registry || !recipient || registry->stopping()
+        || recipient->thread() != registry->thread()) return false;
     using Result = typename std::decay<decltype(work())>::type;
     auto result = std::make_shared<Result>();
-    auto *thread = QThread::create([work, result]() mutable { *result = work(); });
+    auto ok = std::make_shared<bool>(false);
+    auto *thread = QThread::create([work, result, ok]() mutable {
+        try {
+            *result = work();
+            *ok = true;
+        } catch (...) {
+            *ok = false;
+        }
+    });
     registry->track(thread);
     const QPointer<Detail::Registry> guard(registry);
     QObject::connect(thread, &QThread::finished, recipient,
-                     [result, done, guard] { if (guard && !guard->stopping()) done(*result); });
+                     [result, ok, done, failed, guard]() mutable {
+                         if (!guard || guard->stopping()) return;
+                         if (*ok) done(std::move(*result));
+                         else failed();
+                     });
     thread->start();
     return true;
+}
+
+template<class Work, class Done>
+bool run(QObject *recipient, Work work, Done done)
+{
+    return run(recipient, std::move(work), std::move(done), [] {});
 }
 }

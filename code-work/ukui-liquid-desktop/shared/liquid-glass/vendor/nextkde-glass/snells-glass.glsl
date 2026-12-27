@@ -146,12 +146,9 @@ GlassFragment snellsRefraction(vec2 position, vec2 halfShapeSize,
     // number of texels keeps the bend the same on every surface.
     float bodyMagnitude = min(clamp(refractionOffsetStrength, 0.0, 12.0)
         * refractionStrength * 6.0, bodyMaxPx);
-    // `available` is device pixels (it comes from the shape's own box) but the
-    // shift it bounds is measured in `pixelUv`, and one pixelUv is a texel of
-    // the half-resolution capture -- two logical pixels, so `2 * viewportScale`
-    // device pixels. Comparing the two without that factor is what let the shift
-    // overshoot the capture on a scaled output and smear the clamped edge.
-    float roomInShiftUnits = available / max(viewportScale * 2.0, 0.0001);
+    // The shape box and position are in logical pixels. One pixelUv unit
+    // spans two logical pixels regardless of the output's device pixel ratio.
+    float roomInShiftUnits = available * 0.5;
     bodyMagnitude = min(bodyMagnitude, roomInShiftUnits * 0.85);
     lensShift -= outwardDir * bodyMagnitude * bodyProfile * pixelUv;
 

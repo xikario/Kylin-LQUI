@@ -7,6 +7,24 @@
 #include <X11/Xatom.h>
 
 namespace {
+thread_local int (*g_prevLayerErrHandler)(Display *, XErrorEvent *) = nullptr;
+int ignoreTransientErrors(Display *display, XErrorEvent *event) {
+    if (event && (event->error_code == BadWindow || event->error_code == BadDrawable))
+        return 0;
+    return g_prevLayerErrHandler ? g_prevLayerErrHandler(display, event) : 0;
+}
+struct ScopedLayerXErrorGuard {
+    Display *dpy = nullptr;
+    int (*prev)(Display *, XErrorEvent *) = nullptr;
+    explicit ScopedLayerXErrorGuard(Display *d) : dpy(d), prev(XSetErrorHandler(ignoreTransientErrors)) {
+        g_prevLayerErrHandler = prev;
+    }
+    ~ScopedLayerXErrorGuard() {
+        if (dpy) XSync(dpy, False);
+        XSetErrorHandler(prev);
+        g_prevLayerErrHandler = nullptr;
+    }
+};
 QVector<unsigned long> values(Display *display, Window window, Atom property) {
     Atom type;int format;unsigned long count,remaining;unsigned char *data=nullptr;
     QVector<unsigned long> result;
@@ -31,7 +49,7 @@ void restack(Display *display, Window window, Window peer) {
 struct DesktopLayerWatch::Private {
     Display *display=nullptr;
     Window window=0, root=0;
-    Atom clients=0,type=0,desktop=0;
+    Atom clients=0,type=0,desktop=0,videoTransition=0;
     std::function<bool()> visible;
     QTimer timer;
     QSocketNotifier *notifier=nullptr;
@@ -44,6 +62,7 @@ struct DesktopLayerWatch::Private {
         clients=XInternAtom(display,"_NET_CLIENT_LIST_STACKING",False);
         type=XInternAtom(display,"_NET_WM_WINDOW_TYPE",False);
         desktop=XInternAtom(display,"_NET_WM_WINDOW_TYPE_DESKTOP",False);
+        videoTransition=XInternAtom(display,"_UKUI_FENCES_VIDEO_TRANSITION",False);
         XSelectInput(display,root,PropertyChangeMask);XFlush(display);
         timer.setSingleShot(true);
     }
@@ -53,12 +72,13 @@ struct DesktopLayerWatch::Private {
     }
     void check() {
         if(!visible()){conflicts=0;return;}
+        ScopedLayerXErrorGuard guard(display);
         const auto list=values(display,root,clients);const int own=list.indexOf(window);
         if(own<0)return;
         Window peer=0;
         for(int i=own+1;i<list.size();++i)
             if(values(display,list[i],type).contains(desktop)
-                && values(display,list[i],XInternAtom(display,"_UKUI_FENCES_VIDEO_TRANSITION",False)).isEmpty())peer=list[i];
+                && values(display,list[i],videoTransition).isEmpty())peer=list[i];
         if(!peer){conflicts=0;return;}
         const int cooldown=qMin(8000,500*(1<<qMin(conflicts,4)));
         if(lastRequest.isValid() && lastRequest.elapsed()<cooldown) {
@@ -87,12 +107,16 @@ DesktopLayerWatch::DesktopLayerWatch(unsigned long window,std::function<bool()> 
 DesktopLayerWatch::~DesktopLayerWatch()=default;
 void DesktopLayerWatch::requestPlacement(unsigned long window) {
     Display *display=XOpenDisplay(nullptr);if(!display)return;
-    const auto clients=values(display,DefaultRootWindow(display),
-        XInternAtom(display,"_NET_CLIENT_LIST_STACKING",False));
-    const Atom type=XInternAtom(display,"_NET_WM_WINDOW_TYPE",False);
-    const Atom desktop=XInternAtom(display,"_NET_WM_WINDOW_TYPE_DESKTOP",False);
-    for(const auto peer:clients)
-        if(peer!=window && values(display,peer,type).contains(desktop)
-            && values(display,peer,XInternAtom(display,"_UKUI_FENCES_VIDEO_TRANSITION",False)).isEmpty())restack(display,window,peer);
+    {
+        ScopedLayerXErrorGuard guard(display);
+        const auto clients=values(display,DefaultRootWindow(display),
+            XInternAtom(display,"_NET_CLIENT_LIST_STACKING",False));
+        const Atom type=XInternAtom(display,"_NET_WM_WINDOW_TYPE",False);
+        const Atom desktop=XInternAtom(display,"_NET_WM_WINDOW_TYPE_DESKTOP",False);
+        const Atom videoTransition=XInternAtom(display,"_UKUI_FENCES_VIDEO_TRANSITION",False);
+        for(const auto peer:clients)
+            if(peer!=window && values(display,peer,type).contains(desktop)
+                && values(display,peer,videoTransition).isEmpty())restack(display,window,peer);
+    }
     XCloseDisplay(display);
 }

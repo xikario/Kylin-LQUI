@@ -1257,17 +1257,16 @@ QWidget *SmartSpaceWidget::createSettingsPage(QWidget *parent)
                                             .filePath(QStringLiteral("knowledge_library.py"));
                 auto cancelled = std::make_shared<std::atomic_bool>(false);
                 connect(&dialog, &QObject::destroyed, [cancelled] { cancelled->store(true); });
-                BackgroundTask::run(
-                    &dialog,
-                    [source, target, runtime, cancelled] {
-                        return SkillExport::publish(source, target, runtime, cancelled);
-                    },
-                    [exportSkill, skillStatus, target](const QString &error) {
+                const auto complete = [exportSkill, skillStatus, target](const QString &error) {
                         exportSkill->setEnabled(true);
                         skillStatus->setText(error.isEmpty()
                                                  ? QStringLiteral("Skill 已导出到：%1").arg(target)
                                                  : QStringLiteral("Skill 导出失败：%1").arg(error));
-                    });
+                };
+                const auto failed = [complete] { complete(QStringLiteral("请重试。")); };
+                if (!BackgroundTask::run(&dialog, [source, target, runtime, cancelled] {
+                        return SkillExport::publish(source, target, runtime, cancelled);
+                    }, complete, failed)) failed();
             });
     tabs->addTab(skillTab, QStringLiteral("Skill"));
 

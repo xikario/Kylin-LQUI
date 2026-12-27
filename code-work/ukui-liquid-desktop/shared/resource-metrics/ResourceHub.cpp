@@ -50,8 +50,11 @@ ResourceHub *ResourceHub::instance(){
     return hub;
 }
 ResourceHub::ResourceHub(QObject *parent):QObject(parent){
-    auto bus=QDBusConnection::sessionBus();
     connect(&tick,&QTimer::timeout,this,[this]{sample(channels);});
+    QTimer::singleShot(0,this,&ResourceHub::start);
+}
+void ResourceHub::start(){
+    auto bus=QDBusConnection::sessionBus();
     bus.registerObject(path,this,QDBusConnection::ExportScriptableSlots|QDBusConnection::ExportScriptableSignals|QDBusConnection::ExportScriptableInvokables);
     clients=new QDBusServiceWatcher(this);clients->setConnection(bus);clients->setWatchMode(QDBusServiceWatcher::WatchForUnregistration);
     connect(clients,&QDBusServiceWatcher::serviceUnregistered,this,[this](const QString &name){peer(name,0);});
@@ -138,6 +141,7 @@ void ResourceHub::demand(QObject *consumer,int mask){
     if(combined==localMask)return;
     const bool presenceChanged=bool(localMask)!=bool(combined);
     localMask=combined;
+    if(!clients)return; // Initial election uses the most recent demand.
     if(presenceChanged && (localMask || owner))elect();
     else announce();
     if(owner && !localMask && channels)emit HostAvailable();

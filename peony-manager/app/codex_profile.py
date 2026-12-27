@@ -48,7 +48,7 @@ def profile_path():
 def _lock(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_name = str(path) + ".peony.lock"
-    fd = os.open(lock_name, os.O_CREAT | os.O_RDWR, 0o600)
+    fd = os.open(lock_name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     os.fchmod(fd, 0o600)
     return fd
 

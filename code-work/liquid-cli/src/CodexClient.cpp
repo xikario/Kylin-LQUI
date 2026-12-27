@@ -81,12 +81,17 @@ void CodexClient::closeApprovals() {
 
 void CodexClient::launch() {
     phase=Launching;emit status(QStringLiteral("正在连接 Codex…"));
+    QStringList cmdArgs;
+    if (!Settings::splitCommandArgs(settings.command, &cmdArgs)) {
+        processGone(Settings::invalidCommandMessage());
+        return;
+    }
     const QString helper=QCoreApplication::applicationDirPath()+"/liquid-cli-session";
     unit="liquid-cli-"+QUuid::createUuid().toString(QUuid::Id128)+".scope";
     socketPath=QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)+"/lc-"+QUuid::createUuid().toString(QUuid::Id128)+".sock";
     server=new QLocalServer(this);server->setSocketOptions(QLocalServer::UserAccessOption);
     if(!QFileInfo(helper).isExecutable()||!server->listen(socketPath)){processGone(QStringLiteral("缺少会话清理组件，未启动 Codex"));return;}
-    connect(server,&QLocalServer::newConnection,this,[this,helper]{
+    connect(server,&QLocalServer::newConnection,this,[this,helper,cmdArgs]() mutable {
         while(server&&server->hasPendingConnections()) {
             auto *connection=server->nextPendingConnection();struct ucred peer{};socklen_t n=sizeof(peer);
             if(getsockopt(int(connection->socketDescriptor()),SOL_SOCKET,SO_PEERCRED,&peer,&n)||peer.uid!=getuid()||peer.pid!=guardPid){connection->deleteLater();continue;}
@@ -105,7 +110,10 @@ void CodexClient::launch() {
                 processGone(stderrTail.isEmpty()?QStringLiteral("Codex 进程已退出"):"Codex 进程已退出："+stderrTail.last().left(240));
             });
             connect(process,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){if(e==QProcess::FailedToStart)processGone(QStringLiteral("无法启动 Codex"));});
-            process->start(helper,{"--run",unit,hex(settings.directory),hex("exec "+settings.command+" app-server")});
+            cmdArgs << QStringLiteral("app-server");
+            QStringList guardArgs{QStringLiteral("--run-argv"), unit, hex(settings.directory)};
+            for (const QString &arg : cmdArgs) guardArgs << hex(arg);
+            process->start(helper, guardArgs);
             phase=Initializing;
             request("initialize",{{"clientInfo",QJsonObject{{"name","liquid_cli"},{"title","AI小站"},{"version",QCoreApplication::applicationVersion()}}},
                 {"capabilities",QJsonObject{{"experimentalApi",false},{"requestAttestation",false}}}},

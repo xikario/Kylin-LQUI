@@ -1,5 +1,6 @@
 """One on-demand Rust worker per indexing/search process, with Python fallback."""
 import atexit
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -20,13 +21,21 @@ def close():
     global _process
     child, _process = _process, None
     if child:
-        child.stdin.close()
+        if child.stdin:
+            with contextlib.suppress(OSError):
+                child.stdin.close()
         try:
             child.wait(timeout=0.15)
         except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait(timeout=0.5)
-        child.stdout.close()
+            with contextlib.suppress(OSError):
+                child.kill()
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                child.wait(timeout=0.5)
+        except OSError:
+            pass
+        if child.stdout:
+            with contextlib.suppress(OSError):
+                child.stdout.close()
 
 
 atexit.register(close)
@@ -159,7 +168,7 @@ def digest(data):
 
 def records(spec):
     """Separate stream: chunk indexing and OCR may use the resident worker between reads."""
-    if spec["kind"] == "text" and os.stat(spec["path"]).st_size <= 65536:
+    if spec["kind"] == "text" and os.lstat(spec["path"]).st_size <= 65536:
         rows = request("small_text", spec)
         if isinstance(rows, list):
             yield from rows

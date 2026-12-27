@@ -3,8 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' qrc:; img-src 'self' data:; font-src 'self' data:;">
     <title>Peony Manager — 麒麟系统插件管理器</title>
-    <!-- 避免使用 Tailwind JS CDN（Qt 5.12 Chromium 不支持），使用静态 CSS -->
+    <!-- 避免使用 Tailwind JS CDN（Qt 5.12 Chromium 不支持），使用本地静态 CSS -->
     <link href="assets/tailwind.min.css" rel="stylesheet">
     <!-- FontAwesome -->
     <link href="assets/fontawesome/css/all.min.css" rel="stylesheet">
@@ -15,7 +16,7 @@
         .cli-form button {padding:8px 11px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;background:white;}
         .cli-form .cli-primary {background:#2563eb;color:white;border-color:#2563eb;}
         body {
-            font-family: 'Noto Sans CJK SC', 'Noto Sans', sans-serif;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
         }
         html, body {
             width: 100%;
@@ -669,9 +670,10 @@
             }
 
             // Source Class
-            let sourceBadge = `<span class="px-1.5 py-0.5 bg-blue-50 text-blue-600 border border-blue-100 rounded text-[9px]">${plugin.source}</span>`;
+            const safeSource = escapeCliHtml(plugin.source || "");
+            let sourceBadge = `<span class="px-1.5 py-0.5 bg-blue-50 text-blue-600 border border-blue-100 rounded text-[9px]">${safeSource}</span>`;
             if (plugin.source === "第三方插件" || plugin.source === "用户自定义") {
-                sourceBadge = `<span class="px-1.5 py-0.5 bg-purple-50 text-purple-600 border border-purple-100 rounded text-[9px]">${plugin.source}</span>`;
+                sourceBadge = `<span class="px-1.5 py-0.5 bg-purple-50 text-purple-600 border border-purple-100 rounded text-[9px]">${safeSource}</span>`;
             }
 
             // Highlight special plugin "复制完整路径"
@@ -684,21 +686,23 @@
                 ? `<span class="inline-flex items-center px-2 py-1 rounded-full bg-green-50 text-green-700 border border-green-100 text-[10px] font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-green-500 mr-1"></span>已启用</span>`
                 : `<span class="inline-flex items-center px-2 py-1 rounded-full bg-gray-100 text-gray-500 border border-gray-200 text-[10px] font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-gray-400 mr-1"></span>已禁用</span>`;
 
+            const safeId = escapeCliHtml(plugin.id || "");
             const rowHTML = `
                 <div 
-                    onclick="selectPlugin('${plugin.id}')"
+                    data-plugin-id="${safeId}"
+                    onclick="selectPlugin(this.dataset.pluginId)"
                     class="px-4 py-3 border-b ${rowBorderClass} flex items-center justify-between hover:bg-slate-50 cursor-pointer transition-all duration-150 ${highlightBorder}"
                 >
                     <!-- Left info metadata -->
                     <div class="flex-1 min-w-0 pr-4 space-y-1">
                         <div class="flex items-center space-x-2 flex-wrap gap-y-1">
-                            <h3 class="text-xs font-bold text-gray-900 ${plugin.id === 'peony-copy-path' ? 'text-blue-800' : ''}">${plugin.name}</h3>
-                            <span class="px-1.5 py-0.5 bg-gray-100 text-gray-500 rounded text-[9px] font-mono">${plugin.package}</span>
+                            <h3 class="text-xs font-bold text-gray-900 ${plugin.id === 'peony-copy-path' ? 'text-blue-800' : ''}">${escapeCliHtml(plugin.name || "")}</h3>
+                            <span class="px-1.5 py-0.5 bg-gray-100 text-gray-500 rounded text-[9px] font-mono">${escapeCliHtml(plugin.package || "")}</span>
                             ${sourceBadge}
                             <span class="px-1.5 py-0.5 border rounded text-[9px] ${riskBadgeClass}">${plugin.riskLevel === 'high' ? '高风险' : plugin.riskLevel === 'medium' ? '中风险' : '低风险'}</span>
                             ${modifiedLabel}
                         </div>
-                        <p class="text-[11px] text-gray-500 line-clamp-1">${plugin.description}</p>
+                        <p class="text-[11px] text-gray-500 line-clamp-1">${escapeCliHtml(plugin.description || "")}</p>
                     </div>
 
                     <!-- Read-only state indicator -->
@@ -871,10 +875,10 @@
         }
 
         // Render Dependencies list tags
-        const depHTML = plugin.dependencies.map(dep => `
+        const depHTML = (Array.isArray(plugin.dependencies) ? plugin.dependencies : []).map(dep => `
             <span class="inline-flex items-center space-x-1 px-1.5 py-0.5 bg-[#f3f4f6] text-gray-600 rounded text-[9px] font-mono border border-gray-200">
                 <i class="fa-solid fa-circle-nodes text-[8px] text-gray-400"></i>
-                <span>${dep}</span>
+                <span>${escapeCliHtml(dep)}</span>
             </span>
         `).join("");
 
@@ -901,11 +905,18 @@
                             <span>构建状态</span>
                         </button>
                         <button 
+                            onclick="chooseAndInstallCopyPathPlugin()"
+                            class="px-2.5 py-1.5 bg-white hover:bg-blue-50 text-blue-700 border border-blue-100 rounded text-xs transition-all font-medium focus:outline-none"
+                            title="选择 libpeony-copy-path.so 并提权安装"
+                        >
+                            <span>选择 .so</span>
+                        </button>
+                        <button
                             onclick="installBuiltCopyPathPlugin()"
                             class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white border border-blue-600 rounded text-xs transition-all font-medium shadow-sm focus:outline-none"
-                            title="启用已安装系统插件包中的扩展"
+                            title="安装项目内置构建产物"
                         >
-                            <span>${plugin.installed ? '更新扩展' : '启用扩展'}</span>
+                            <span>${plugin.installed ? '重装内置' : '安装内置'}</span>
                         </button>
                     </div>
             `
@@ -920,7 +931,8 @@
                     </button>
 
                     <button 
-                        onclick="forceEnableDisable('${plugin.id}')"
+                        data-plugin-id="${escapeCliHtml(plugin.id || "")}"
+                        onclick="forceEnableDisable(this.dataset.pluginId)"
                         class="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-500 border border-gray-200 rounded text-xs transition-all font-medium focus:outline-none"
                         title="当前版本暂不写入 disabled-extensions"
                     >
@@ -936,9 +948,9 @@
                         <div>
                             <h2 class="text-xs font-bold text-gray-900 flex items-center space-x-1">
                                 ${isCoreFeatured ? '<i class="fa-solid fa-star text-amber-500"></i>' : ''}
-                                <span>${plugin.name}</span>
+                                <span>${escapeCliHtml(plugin.name || "")}</span>
                             </h2>
-                            <span class="text-[9px] text-gray-400 font-mono inline-block mt-0.5">${plugin.package}</span>
+                            <span class="text-[9px] text-gray-400 font-mono inline-block mt-0.5">${escapeCliHtml(plugin.package || "")}</span>
                         </div>
                         <span class="px-2 py-0.5 rounded text-[9px] font-semibold border ${statusLabelClass}">
                             ${statusLabelText}
@@ -953,7 +965,7 @@
                     <div class="space-y-1">
                         <h3 class="text-[10px] font-bold text-gray-400 uppercase">功能说明</h3>
                         <p class="text-xs text-gray-700 leading-relaxed bg-[#f8f9fa] p-2.5 rounded border border-[#e5e7eb]">
-                            ${plugin.description}
+                            ${escapeCliHtml(plugin.description || "")}
                         </p>
                     </div>
 
@@ -962,7 +974,7 @@
                         <h3 class="text-[10px] font-bold text-gray-400 uppercase">菜单出现条件</h3>
                         <div class="p-2.5 bg-[#f0f9ff] text-blue-800 rounded border border-blue-100 text-xs flex items-start space-x-1.5">
                             <i class="fa-solid fa-circle-info text-[11px] mt-0.5 text-blue-500"></i>
-                            <div class="text-[11px] leading-relaxed">${plugin.conditions}</div>
+                            <div class="text-[11px] leading-relaxed">${escapeCliHtml(plugin.conditions || "")}</div>
                         </div>
                     </div>
 
@@ -970,7 +982,7 @@
                     <div class="space-y-1">
                         <h3 class="text-[10px] font-bold text-gray-400 uppercase">插件文件链接路径</h3>
                         <div class="p-2 bg-[#f8f9fa] border border-[#e5e7eb] rounded text-[9px] font-mono text-gray-500 break-all select-all leading-normal">
-                            ${plugin.path}
+                            ${escapeCliHtml(plugin.path || "")}
                         </div>
                     </div>
 
@@ -978,14 +990,14 @@
                     <div class="grid grid-cols-2 gap-2 text-[10px]">
                         <div class="bg-[#f8f9fa] p-2 rounded border border-[#e5e7eb]">
                             <div class="text-gray-400">包版本号</div>
-                            <div class="font-bold text-gray-700 font-mono mt-0.5">${plugin.version}</div>
+                            <div class="font-bold text-gray-700 font-mono mt-0.5">${escapeCliHtml(plugin.version || "")}</div>
                         </div>
                         <div class="bg-[#f8f9fa] p-2 rounded border border-[#e5e7eb]">
                             <div class="text-gray-400">安全防护评估</div>
                             <div class="font-bold mt-0.5 text-[9px] ${
                                 plugin.riskLevel === 'high' ? 'text-red-600' : plugin.riskLevel === 'medium' ? 'text-amber-600' : 'text-green-600'
                             }">
-                                ${plugin.riskText}
+                                ${escapeCliHtml(plugin.riskText || "")}
                             </div>
                         </div>
                     </div>
@@ -1075,7 +1087,7 @@
                   <p class="text-xs text-gray-500 mt-2" style="word-break:break-all">配置：${escapeCliHtml(result.configPath)}</p>
                   <div class="flex flex-wrap gap-2 mt-4">
                     <button class="cli-primary" onclick="saveCliPanelSettings()">保存配置</button>
-                    <button onclick="installCliPanelPlugin()" ${result.installable ? '' : 'disabled'}>${result.installed ? '更新插件' : '安装插件'}</button>
+                    <button onclick="installCliPanelPlugin()" ${result.built ? '' : 'disabled'}>${result.installed ? '更新插件' : '安装插件'}</button>
                     ${result.installed ? '<button onclick="removeCliPanelPlugin()">移除入口</button>' : ''}
                   </div>
                   <p id="cli-result" role="status" class="text-xs text-gray-500 mt-3"></p>
@@ -1282,11 +1294,35 @@
             });
     }
 
+    function chooseAndInstallCopyPathPlugin() {
+        showToast("请选择已编译的 libpeony-copy-path.so");
+        bridgeCall("chooseAndInstallCopyPathPlugin").then(function(result) {
+            if (result.success) {
+                showToast("复制完整路径插件已加载，Peony 已重启");
+                return bridgeCall("scanPlugins");
+            }
+            if (result.code !== "cancelled") {
+                showToast(result.error || "加载失败", true);
+            }
+            return null;
+        }).then(function(data) {
+            if (!data) return;
+            plugins = (data.plugins || []).map(normalizePlugin);
+            selectedPluginId = "peony-copy-path";
+            renderCategories();
+            showMainInterface();
+            updateFooterStats();
+            checkPendingRestartRequirements();
+        }).catch(function(err) {
+            showToast("加载失败: " + err.message, true);
+        });
+    }
+
     function installBuiltCopyPathPlugin() {
         showToast("正在安装内置复制完整路径插件...");
         bridgeCall("installCopyPathPlugin", [""]).then(function(result) {
             if (result.success) {
-                showToast(result.requiresRestart ? "扩展已安装；文管未能重启，请稍后手动重启。" : "复制完整路径插件已安装，Peony 已重启", !!result.requiresRestart);
+                showToast("复制完整路径插件已安装，Peony 已重启");
                 return bridgeCall("scanPlugins");
             }
             showToast(result.error || "安装失败", true);
@@ -1308,7 +1344,7 @@
         showToast("正在移除复制完整路径插件...");
         bridgeCall("removeCopyPathPlugin").then(function(result) {
             if (result.success) {
-                showToast(result.requiresRestart ? "扩展已移除；请稍后手动重启文管。" : "复制完整路径插件已移除，Peony 已重启", !!result.requiresRestart);
+                showToast("复制完整路径插件已移除，Peony 已重启");
                 return bridgeCall("scanPlugins");
             }
             showToast(result.error || "移除失败", true);

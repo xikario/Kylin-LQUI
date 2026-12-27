@@ -14,6 +14,8 @@ int main(int argc, char **argv)
     second->setOptics(6, .8, .2, .7);
     const QImage baseline = first->renderPanel(QRect(0, 0, 320, 220), 16);
     if (requireGpu && !first->usedGpu()) return 77;
+    const QImage otherPanel = second->renderPanel(QRect(0, 0, 500, 260), 16);
+    if (otherPanel.isNull() || (requireGpu && !second->usedGpu())) return 6;
     const QImage other = second->renderControl(QRect(0, 0, 500, 120), 28, true);
     if (baseline.isNull() || other.isNull() || baseline.pixelColor(160, 110).red()
         <= baseline.pixelColor(160, 110).blue() + 40
@@ -21,6 +23,7 @@ int main(int argc, char **argv)
     // Sizes, source textures, optics, radius and control mode all change on the
     // shared program. Rendering again must restore every uniform and FBO size.
     if (first->renderPanel(QRect(0, 0, 320, 220), 16) != baseline) return 2;
+    if (second->renderPanel(QRect(0, 0, 500, 260), 16) != otherPanel) return 7;
     first.reset();
     if (second->renderControl(QRect(0, 0, 500, 120), 28, true) != other) return 3;
     second.reset();

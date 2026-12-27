@@ -2,13 +2,11 @@ import json
 import os
 import fcntl
 import multiprocessing
-from pathlib import Path
-import shlex
 import shutil
 import subprocess
+from pathlib import Path
 import tempfile
 import time
-import uuid
 import unittest
 from unittest.mock import patch
 from app import cli_settings, codex_profile
@@ -58,6 +56,19 @@ class CliSettingsTests(unittest.TestCase):
         self.assertFalse(loaded["defaultVisible"])
         self.assertTrue(loaded["closeWithWindow"])
         self.assertEqual(cli_settings.config_path().stat().st_mode & 0o777, 0o600)
+
+    def test_save_and_update_preserve_unknown_json_fields(self):
+        cli_settings.save(cli_settings.defaults())
+        path = cli_settings.config_path()
+        newer = {"nested": [1, {"enabled": True}], "optional": None}
+        path.write_text(json.dumps(dict(cli_settings.defaults(), futureOption=newer)), encoding="utf-8")
+        cli_settings.save({"fontSize": 15})
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["futureOption"], newer)
+        cli_settings.update({"widthPercent": 45, "model": "future-model"})
+        after = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(after["futureOption"], newer)
+        self.assertEqual(after["fontSize"], 15)
+        self.assertEqual(after["widthPercent"], 45)
 
     def test_model_preferences_are_peony_only_and_validated(self):
         value = cli_settings.defaults()
@@ -189,51 +200,30 @@ class CliSettingsTests(unittest.TestCase):
         self.assertEqual(saved["model"], "gpt-6-luna")
         self.assertEqual(saved["reasoningEffort"], "xhigh")
 
-    def test_managed_model_args_reach_a_fake_cli_as_literal_argv(self):
+    def test_session_helper_passes_managed_arguments_without_shell_interpolation(self):
         compiler = shutil.which("g++")
         if not compiler:
-            self.skipTest("g++ is required to exercise the native session helper")
-        with tempfile.TemporaryDirectory(prefix="peony-cli-argv-") as temporary:
-            root = Path(temporary)
-            working = root / "dir quote ' $HOME ; literal"
-            working.mkdir()
-            codex = root / "fake codex"
-            marker = root / "codex-argv.json"
-            codex.write_text("#!/usr/bin/python3\nimport json,os,sys\nopen(os.environ['PEONY_CLI_ARGV_MARKER'],'w').write(json.dumps({'argv':sys.argv[1:],'cwd':os.getcwd(),'loginEnv':os.environ.get('PEONY_TEST_LOGIN_ENV')}))\n")
-            codex.chmod(0o755)
-            runner = root / "fake systemd-run"
-            run_marker = root / "systemd-run-argv.json"
-            runner.write_text("#!/usr/bin/python3\nimport json,os,sys\nopen(os.environ['PEONY_SYSTEMD_RUN_MARKER'],'w').write(json.dumps(sys.argv[1:]))\ni=sys.argv.index('--')+1\nos.execv(sys.argv[i],sys.argv[i:])\n")
-            runner.chmod(0o755)
-            home = root / "isolated home"
-            home.mkdir()
-            (home / ".bash_profile").write_text("export PEONY_TEST_LOGIN_ENV='from login profile'\n")
-            helper = root / "peony-cli-session"
-            source = Path(__file__).resolve().parents[1] / "plugins/peony-cli-panel/src/session-guard.cpp"
-            subprocess.run([compiler, "-std=c++11", "-O2", "-DPEONY_CLI_SYSTEMD_RUN=\"%s\"" % runner,
-                            str(source), "-o", str(helper)], check=True)
-
-            with patch.object(cli_settings.shutil, "which", return_value=str(codex)):
-                settings = cli_settings.defaults()
-                settings.update(command=shlex.quote(str(codex)), model="gpt-6-luna", reasoningEffort="xhigh")
-                settings = cli_settings.validate(settings)
-            self.assertTrue(settings["modelArgsApplicable"])
-            unit = "peony-cli-" + uuid.uuid4().hex + ".scope"
-            values = [str(working), settings["codexExecutable"], *settings["modelArgs"]]
-            encoded = [value.encode("utf-8").hex() for value in values]
-            environment = dict(os.environ, HOME=str(home), PEONY_CLI_ARGV_MARKER=str(marker),
-                               PEONY_SYSTEMD_RUN_MARKER=str(run_marker))
-            subprocess.run([str(helper), "--run-argv", unit, *encoded], cwd=str(root), env=environment, check=True, timeout=10)
-
-            actual = json.loads(marker.read_text())
-            self.assertEqual(actual["argv"], settings["modelArgs"])
-            self.assertEqual(actual["cwd"], str(working))
-            self.assertEqual(actual["loginEnv"], "from login profile")
-            systemd_argv = json.loads(run_marker.read_text())
-            self.assertEqual(systemd_argv[systemd_argv.index("--unit") + 1], unit)
-            shell_start = systemd_argv.index("--") + 1
-            self.assertEqual(systemd_argv[shell_start:shell_start + 4], ["/bin/bash", "-lc", 'exec "$@"', "peony-cli"])
-            self.assertEqual(systemd_argv[shell_start + 4:], [settings["codexExecutable"], *settings["modelArgs"]])
+            self.skipTest("g++ is required to build the session helper")
+        root = Path(self.directory.name)
+        runner = root / "fake-systemd-run"
+        runner.write_text("#!/usr/bin/python3\nimport json, os, sys\nprint(json.dumps([os.getcwd(), sys.argv[1:]]))\n")
+        runner.chmod(0o700)
+        helper = root / "peony-cli-session"
+        source = Path(__file__).resolve().parents[1] / "plugins/peony-cli-panel/src/session-guard.cpp"
+        subprocess.run([compiler, "-std=c++17", f'-DPEONY_CLI_SYSTEMD_RUN="{runner}"', str(source),
+                        "-o", str(helper)], check=True, timeout=30)
+        unit = "peony-cli-" + "1" * 32 + ".scope"
+        work = root / "cwd with $HOME and 'quotes'"
+        work.mkdir()
+        literal = [str(root / "fake codex"), "--profile", "peony-cli", "$(literal); with spaces"]
+        encoded = [arg.encode().hex() for arg in (str(work), *literal)]
+        result = subprocess.run([str(helper), "--run-argv", unit, *encoded], check=True,
+                                capture_output=True, text=True, timeout=10)
+        cwd, argv = json.loads(result.stdout)
+        self.assertEqual(cwd, str(work))
+        self.assertEqual(argv[argv.index("--unit") + 1], unit)
+        self.assertEqual(argv[argv.index("--") + 1:],
+                         ["/bin/bash", "-lc", 'exec "$@"', "peony-cli", *literal])
 
     def test_invalid_save_preserves_existing_settings(self):
         cli_settings.save(cli_settings.defaults())

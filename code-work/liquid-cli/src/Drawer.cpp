@@ -4,7 +4,11 @@
 #include "PetEntry.h"
 #include <QDBusConnection>
 #include "DockPopupMotion.h"
-#include "../../ukui-liquid-desktop/shared/effects/EffectsPolicy.h"
+#include "EffectsPolicy.h"
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <cerrno>
 #include "PopupStyle.h"
 #include "LiquidPopup.h"
 #include "StationDrop.h"
@@ -658,8 +662,8 @@ void Drawer::paintEvent(QPaintEvent *) {
     if(!material.isNull()) {
         if(fade<1&&!previousMaterial.isNull())p.drawImage(rect(),previousMaterial);
         p.setOpacity(previousMaterial.isNull()?1.:fade);p.drawImage(rect(),material);p.setOpacity(1);
-        PopupStyle::paintEdge(p,QRectF(rect()),PopupStyle::Radius,LquiEffects::lightGlass());
-    } else PopupStyle::paintFallback(p,QRectF(rect()),PopupStyle::Radius,LquiEffects::lightGlass());
+        PopupStyle::paintEdge(p,QRectF(rect()),PopupStyle::Radius,lightSurface);
+    } else PopupStyle::paintFallback(p,QRectF(rect()),PopupStyle::Radius,lightSurface);
 }
 
 QRect Drawer::openingAnchor(const QRect &supplied) const {
@@ -754,10 +758,27 @@ bool Drawer::ImportDropActionAt(const QString &manifest,const QString &action,in
     for(const auto &value:payload.value("files").toArray()) {
         const QString path=value.toString();if(!QDir::isAbsolutePath(path))continue;const QFileInfo info(path);
         if(info.isFile()&&StationDrop::isImageFile(path)){keepImage(path);continue;}
-        QFile file(path);
-        if(info.isFile()&&info.size()<=InlineTextBytes&&types.mimeTypeForFile(info).inherits("text/plain")&&file.open(QIODevice::ReadOnly))
-            parts<<"【文件："+info.fileName()+"】\n"+QString::fromUtf8(file.readAll());
-        else parts<<"文件："+path;
+        bool inlined = false;
+        if(info.isFile()&&!info.isSymLink()&&types.mimeTypeForFile(info).inherits("text/plain")) {
+            const QByteArray encoded=QFile::encodeName(path);
+            const int fd=::open(encoded.constData(),O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+            if(fd>=0) {
+                struct stat st{};
+                if(::fstat(fd,&st)==0 && S_ISREG(st.st_mode) && st.st_size>=0 && st.st_size<=InlineTextBytes) {
+                    QByteArray raw;raw.reserve(int(st.st_size));char buf[8192];bool ok=true;
+                    while(raw.size()<=InlineTextBytes) {
+                        const ssize_t n=::read(fd,buf,sizeof(buf));
+                        if(n>0){if(raw.size()+n>InlineTextBytes){ok=false;break;}raw.append(buf,int(n));}
+                        else if(n==0)break;
+                        else if(errno==EINTR)continue;
+                        else{ok=false;break;}
+                    }
+                    if(ok){parts<<"【文件："+info.fileName()+"】\n"+QString::fromUtf8(raw);inlined=true;}
+                }
+                ::close(fd);
+            }
+        }
+        if(!inlined) parts<<"文件："+path;
     }
     const QString text=payload.value("text").toString();if(!text.isEmpty())parts.prepend(text);
     const QString prompt=DropActions::prompt(action,settings.translationLanguage,parts.join("\n\n"),!images.isEmpty());
@@ -876,12 +897,13 @@ void Drawer::syncFolderCli() {
         QString text;
         if (result==FolderCli::Link::Custom) text="文件夹 CLI 使用自定义命令";
         if (result==FolderCli::Link::Error) text="文件夹 CLI 配置读写失败";
+        if (result==FolderCli::Link::InvalidCommand) text="文件夹 CLI 启动命令无效";
         if (result==FolderCli::Link::Locked) {
             text="正在同步文件夹 CLI…";
             folderCliRetry.start(500);
         }
         folderCliLabel->setText(text);
-        folderCliLabel->setToolTip({});
+        folderCliLabel->setToolTip(result==FolderCli::Link::InvalidCommand?Settings::invalidCommandMessage():QString());
     }
 }
 void Drawer::updateReplyMode() {

@@ -1,5 +1,5 @@
 #include "StartButton.h"
-#include <QPointer>
+#include <QCursor>
 #include "StartMenu.h"
 #include "TaskbarDetector.h"
 #include "StartMenuTheme.h"
@@ -81,6 +81,10 @@ StartButton::StartButton(StartMenu *menu,bool nativeIntegration)
         connect(watch,&QDBusServiceWatcher::serviceOwnerChanged,this,[this,update](const QString &,const QString &,const QString &owner){if(owner.isEmpty()){++m_bridgeRevision;setNativeMode(false);}else update();});
         update();
     }
+    m_contextReleaseTimer.setInterval(25);
+    m_contextWatchTimer.setInterval(50);
+    connect(&m_contextReleaseTimer, &QTimer::timeout, this, &StartButton::popupContextMenuWhenReleased);
+    connect(&m_contextWatchTimer, &QTimer::timeout, this, &StartButton::watchContextMenuPointer);
     TaskbarDetector::onChanged(this,[this]{if(!m_nativeMode)positionOnTaskbar();});
     if(!m_nativeMode){watchTaskbar();positionOnTaskbar();}
 }
@@ -102,6 +106,9 @@ QString StartButton::State() const {
 
 StartButton::~StartButton()
 {
+    stopContextMenuWatch();
+    if (m_contextMenu)
+        m_contextMenu->close();
     delete m_panelNotifier;
     if(m_watchDisplay)XCloseDisplay(static_cast<Display *>(m_watchDisplay));
 }
@@ -301,14 +308,25 @@ void StartButton::contextMenuEvent(QContextMenuEvent *e)
 
 void StartButton::showContextMenu(const QPoint &pos)
 {
-    // Close any existing menu
-    if (m_contextMenu) {
-        qApp->removeEventFilter(this);
-        QPointer<QMenu> previous=m_contextMenu;
-        m_contextMenu=nullptr;
-        previous->close();
-        if(previous)previous->deleteLater();
+    if (m_contextMenu)
+        m_contextMenu->close();
+    m_contextPos = pos;
+    if (isX11Platform() && !m_contextDisplay)
+        m_contextDisplay = XOpenDisplay(nullptr);
+    m_contextElapsed.start();
+    popupContextMenuWhenReleased();
+}
+
+void StartButton::popupContextMenuWhenReleased()
+{
+    if (queryPointer() != Qt::NoButton) {
+        if (m_contextElapsed.elapsed() >= 1500)
+            stopContextMenuWatch();
+        else if (!m_contextReleaseTimer.isActive())
+            m_contextReleaseTimer.start();
+        return;
     }
+    m_contextReleaseTimer.stop();
 
     m_contextMenu = new QMenu(this);
     m_contextMenu->setAttribute(Qt::WA_DeleteOnClose);
@@ -406,23 +424,68 @@ void StartButton::showContextMenu(const QPoint &pos)
         QString::fromUtf8("关机"));
     connect(actPower, &QAction::triggered, m_menu, &StartMenu::poweroffSystem);
 
-    // Cleanup when menu hides
     connect(m_contextMenu, &QMenu::aboutToHide, this, [this] {
-        qApp->removeEventFilter(this);
+        stopContextMenuWatch();
+        m_contextMenu->deleteLater();
         m_contextMenu = nullptr;
-        // Tell StartMenu it can resume auto-closing
         if (m_menu) m_menu->setProperty("contextMenuOpen", false);
     });
-
-    // Tell StartMenu to suppress auto-close while context menu is open
     if (m_menu) m_menu->setProperty("contextMenuOpen", true);
 
-    // Install event filter to catch clicks outside the menu
+    m_contextButtons = Qt::NoButton;
+    m_contextElapsed.restart();
     qApp->installEventFilter(this);
+    m_contextMenu->popup(m_contextPos);
+    if (m_contextMenu && m_contextMenu->isVisible())
+        m_contextWatchTimer.start();
+}
 
-    // Use popup() instead of exec() — exec()'s X11 pointer grab
-    // fails because StartButton has X11BypassWindowManagerHint.
-    m_contextMenu->popup(pos);
+Qt::MouseButtons StartButton::queryPointer(QPoint *globalPos) const
+{
+    if (auto *display = static_cast<Display *>(m_contextDisplay)) {
+        Window root, child;
+        int x, y, localX, localY;
+        unsigned int mask;
+        for (int screen = 0; screen < ScreenCount(display); ++screen) {
+            if (!XQueryPointer(display, RootWindow(display, screen), &root, &child,
+                               &x, &y, &localX, &localY, &mask))
+                continue;
+            if (globalPos) *globalPos = QPoint(x, y);
+            Qt::MouseButtons buttons;
+            if (mask & Button1Mask) buttons |= Qt::LeftButton;
+            if (mask & Button2Mask) buttons |= Qt::MiddleButton;
+            if (mask & Button3Mask) buttons |= Qt::RightButton;
+            return buttons;
+        }
+    }
+    if (globalPos) *globalPos = QCursor::pos();
+    return QGuiApplication::mouseButtons() & (Qt::LeftButton | Qt::MiddleButton | Qt::RightButton);
+}
+
+void StartButton::watchContextMenuPointer()
+{
+    QPoint pos;
+    const auto buttons = queryPointer(&pos);
+    const auto pressed = buttons & ~m_contextButtons;
+    m_contextButtons = buttons;
+    if (pressed && m_contextElapsed.elapsed() >= 100) {
+        // Qt supplies the logical pointer position on scaled X11 screens.
+        if (m_contextDisplay && qApp->devicePixelRatio() != 1.0)
+            pos = QCursor::pos();
+        if (!isPointInMenuOrSubmenus(pos))
+            m_contextMenu->close();
+    }
+}
+
+void StartButton::stopContextMenuWatch()
+{
+    m_contextReleaseTimer.stop();
+    m_contextWatchTimer.stop();
+    qApp->removeEventFilter(this);
+    if (m_contextDisplay) {
+        XCloseDisplay(static_cast<Display *>(m_contextDisplay));
+        m_contextDisplay = nullptr;
+    }
 }
 
 bool StartButton::isPointInMenuOrSubmenus(const QPoint &globalPos) const
@@ -447,7 +510,10 @@ bool StartButton::eventFilter(QObject *watched, QEvent *event)
     if (!m_contextMenu)
         return false;
 
-    if (event->type() == QEvent::MouseButtonPress) {
+    if (event->type() == QEvent::ApplicationDeactivate) {
+        if (m_contextElapsed.elapsed() >= 150)
+            m_contextMenu->close();
+    } else if (event->type() == QEvent::MouseButtonPress) {
         auto *me = static_cast<QMouseEvent *>(event);
         if (!isPointInMenuOrSubmenus(me->globalPos())) {
             m_contextMenu->close();

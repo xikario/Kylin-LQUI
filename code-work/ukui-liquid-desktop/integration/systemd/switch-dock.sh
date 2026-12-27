@@ -62,7 +62,7 @@ Terminal=false
 Type=Application
 Icon=panel
 X-UKUI-AutoRestart=$autorestart
-OnlyShowIn=UKUI
+OnlyShowIn=UKUI;
 NoDisplay=true
 X-UKUI-Autostart-Phase=Panel
 X-LiquidPanel-Managed=true
@@ -110,6 +110,16 @@ case "$mode" in
                 mkdir -p "$AUTOSTART"
                 if [ -f "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/kylin-liquid-dock-user.desktop" ]; then
                     install -m 0644 "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/kylin-liquid-dock-user.desktop" "$DOCK_DESKTOP"
+                elif [ ! -f "$DOCK_DESKTOP" ]; then
+                    cat > "$DOCK_DESKTOP" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Kylin Liquid Dock
+Exec=systemctl --user --no-block start kylin-liquid-dock.service
+OnlyShowIn=UKUI;
+NoDisplay=true
+X-UKUI-Autostart-Phase=Panel
+EOF
                 fi
                 set_desktop_hidden "$DOCK_DESKTOP" false
                 systemctl --user daemon-reload
@@ -120,6 +130,7 @@ case "$mode" in
                 ;;
             liquid-panel)
                 stop_independent
+                stop_native_panel
                 systemctl --user disable kylin-liquid-dock.service >/dev/null 2>&1 || true
                 set_desktop_hidden "$DOCK_DESKTOP" true
                 set_desktop_hidden "$SESSION_DESKTOP" false

@@ -41,7 +41,19 @@ int main(int argc, char **argv)
         qCritical() << "SDF mismatch" << mismatches << "maxDelta" << maxDelta;
         return 2;
     }
-    qInfo() << "PASS shapeField AABB prune; vertices" << vertices
+    // Shift the outline across tile edges and outside the image, at fractional
+    // and integer DPR, and use a hole with its own expanded edge bounds.
+    path.translate(-12.5, 7.25);
+    path.addEllipse(QRectF(101.25, 49.75, 88.5, 57));
+    for (qreal dpr : {1.0, 1.5, 2.0}) {
+        const QSize scaled = pixels * dpr;
+        if (LiquidOpticsDetail::shapeFieldBrute(path, scaled, dpr)
+                != LiquidOpticsDetail::shapeField(path, scaled, dpr)) {
+            qCritical() << "SDF mismatch on translated outline with a hole, DPR" << dpr;
+            return 3;
+        }
+    }
+    qInfo() << "PASS shapeField tile buckets; vertices" << vertices
             << "bruteMs" << bruteMs << "prunedMs" << prunedMs
             << "speedup" << (prunedMs > 0 ? bruteMs / double(prunedMs) : 0);
     return 0;

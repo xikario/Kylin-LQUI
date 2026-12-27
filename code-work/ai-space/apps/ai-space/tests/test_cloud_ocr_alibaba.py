@@ -28,6 +28,44 @@ def make_png(path: Path, size=(640, 480), color=(240, 240, 240)) -> None:
     path.write_bytes(buf.getvalue())
 
 
+class CloudOcrSettingsTests(unittest.TestCase):
+    def test_credentials_stay_with_their_endpoint(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = Path(root) / "ocr.json"
+            config.write_text(json.dumps({"base_url": "https://ui.example/v1", "api_key": "ui-key"}), encoding="utf-8")
+            args = cloud_ocr.build_parser().parse_args(["--config", str(config)])
+
+            def pair(stdin_cfg=None):
+                settings = cloud_ocr.load_settings(args, stdin_cfg)
+                return settings["api_key"], settings["base_url"]
+
+            with mock.patch.dict(os.environ, {"DASHSCOPE_API_KEY": "env-key"}, clear=True):
+                self.assertEqual(pair(), ("env-key", cloud_ocr.DEFAULT_BASE_URL))
+                os.environ["DASHSCOPE_BASE_URL"] = "https://env.example/v1/models"
+                self.assertEqual(pair(), ("env-key", "https://env.example/v1"))
+                self.assertEqual(pair({"api_key": "preview-key", "base_url": "https://preview.example/v1"}),
+                                 ("preview-key", "https://preview.example/v1"))
+                self.assertEqual(pair({"base_url": "https://preview.example/v1"}),
+                                 ("", "https://preview.example/v1"))
+                args.base_url = "https://other.example/v1"
+                self.assertEqual(pair(), ("", args.base_url))
+                args.api_key = "explicit-key"
+                self.assertEqual(pair(), ("explicit-key", args.base_url))
+                del os.environ["DASHSCOPE_API_KEY"]
+                args.base_url = args.api_key = ""
+                self.assertEqual(pair(), ("ui-key", "https://ui.example/v1"))
+
+    def test_http_is_limited_to_exact_loopback_hosts(self):
+        for url in ("https://service.example/v1", "http://127.0.0.1:5000/v1",
+                    "http://localhost/v1", "http://[::1]:5000/v1"):
+            self.assertEqual(cloud_ocr._validate_remote_url(url), url)
+        for url in ("http://192.168.1.2/v1", "http://127.0.0.2/v1", "http://localhost.example/v1"):
+            with self.subTest(url=url), mock.patch.object(cloud_ocr, "_urlopen_no_redirect") as send:
+                with self.assertRaisesRegex(ValueError, "必须使用 https://"):
+                    cloud_ocr.fetch_remote_models(url, "fixture-key")
+                send.assert_not_called()
+
+
 class CloudOcrAlibabaTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="cloud-ocr-test-")
@@ -151,7 +189,7 @@ class CloudOcrAlibabaTests(unittest.TestCase):
         self.temp.cleanup()
 
     def run_cli(self, *extra):
-        env = dict(os.environ, DASHSCOPE_API_KEY="test-key-secret")
+        env = dict(os.environ, DASHSCOPE_API_KEY="test-key-secret", DASHSCOPE_BASE_URL=self.base_url)
         return subprocess.run(
             [
                 sys.executable,

@@ -320,10 +320,13 @@ QSize CandidateWindow::layoutContent(int maxWidth) {
 void CandidateWindow::refresh() {
     if (!hasContent() || !state.hasSpot) { dismissComposition(); return; }
     QScreen *screen=QGuiApplication::screenAt(state.spot.topLeft());
+    if (!screen) screen=QGuiApplication::screenAt(state.spot.bottomLeft());
+    if (!screen) screen=QGuiApplication::screenAt(state.spot.center());
     if (!screen) screen=QGuiApplication::primaryScreen();
     if (!screen) return;
     m_scale=qBound(1.0,screen->logicalDotsPerInch()/96.0,3.0);
     QRect available=screen->availableGeometry().adjusted(px(3),px(3),-px(3),-px(3));
+    const int shadow=px(m_config.shadowSize);
     int layoutWidth=m_config.windowWidth>0
         ? qMin(px(m_config.windowWidth),available.width())
         : qMin(px(m_config.maxWindowWidth),available.width());
@@ -335,6 +338,8 @@ void CandidateWindow::refresh() {
     QSize size=layoutContent(layoutWidth);
     if (m_config.windowWidth>0) size.setWidth(layoutWidth);
     if (m_config.windowHeight>0) size.setHeight(px(m_config.windowHeight));
+    size.setWidth(qMax(size.width(), 2*shadow + px(80)));
+    size.setHeight(qMax(size.height(), 2*shadow + px(24)));
     // Fcitx supplies at most 33 candidates; wrapped rows stay inside the workarea.
     const QRect target=place(size,state.spot,available,px(4));
     const bool opening=!isVisible();

@@ -315,7 +315,11 @@ FenceIconPicker::Choice FenceIconPicker::choose(QWidget *parent,
         const auto roots = QIcon::themeSearchPaths();
         const auto themes = QStringList{QIcon::themeName(), QIcon::fallbackThemeName(), "hicolor"};
         const auto fallbackRoots = QIcon::fallbackSearchPaths();
-        BackgroundTask::run(&dialog,
+        const auto failed = [&catalogStarted, status] {
+            catalogStarted = false;
+            status->setText(QStringLiteral("无法读取系统图标"));
+        };
+        if (!BackgroundTask::run(&dialog,
             [roots,themes,fallbackRoots,cancelled] {return collectIconNames(roots,themes,fallbackRoots,cancelled);},
             [=](const QStringList &names) {
                 if (cancelled->load()) return;
@@ -326,7 +330,7 @@ FenceIconPicker::Choice FenceIconPicker::choose(QWidget *parent,
                 const int index = names.indexOf(themeName);
                 if (index >= 0)
                     systemView->setCurrentIndex(proxy->mapFromSource(systemModel->index(index,0)));
-            });
+            },failed)) failed();
     };
     QObject::connect(tabs,&QTabWidget::currentChanged,&dialog,loadCatalog);
     loadCatalog();

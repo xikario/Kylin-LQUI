@@ -1,4 +1,5 @@
 #include "Drawer.h"
+#include "BackgroundTask.h"
 #include "FolderCli.h"
 #include <cstring>
 #include "SettingsBridge.h"
@@ -21,7 +22,9 @@ int main(int argc,char **argv) {
     // A fixed threshold returns them to the system: about 66 -> 15 MiB measured.
     mallopt(M_MMAP_THRESHOLD,128*1024);mallopt(M_TRIM_THRESHOLD,128*1024);
     QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
-    QApplication app(argc,argv);app.setQuitOnLastWindowClosed(false);app.setApplicationName("liquid-cli");app.setApplicationDisplayName("AI小站");app.setApplicationVersion("0.2.5");app.setDesktopFileName("liquid-cli");
+    QApplication app(argc,argv);
+    BackgroundTask::ApplicationScope backgroundScope;
+    app.setQuitOnLastWindowClosed(false);app.setApplicationName("liquid-cli");app.setApplicationDisplayName("AI小站");app.setApplicationVersion("0.2.5");app.setDesktopFileName("liquid-cli");
     QCommandLineParser parser;parser.setApplicationDescription("AI小站 · Codex / Claude Code / DeepSeek Harness / Command Code / WorkBuddy Code");parser.addHelpOption();parser.addVersionOption();
     parser.addOption({"resident","登录时保持界面常驻，不展开、不连接模型"});
     parser.addOption({"show","展开并开始输入"});parser.addOption({"hide","收起"});parser.addOption({"toggle","展开或收起（适合绑定快捷键）"});

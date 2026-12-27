@@ -22,6 +22,21 @@ struct SystemMonitorTestAccess {
         check(settings.value("systemMonitor/apiKey").toString()=="unused-legacy-fixture","removing diagnosis leaves legacy stored credentials untouched");
         const int realCores=monitor.m_coreCount;
         const auto own=SystemMonitor::readProcessDetails(getpid());
+        check(own.valid && own.threadCount>0 && own.rssMb>0.0,"process details read /proc/<pid>/status pseudo-file");
+        {
+            QFile ds(QStringLiteral("/proc/diskstats"));
+            bool hasActiveDisk=false;
+            static const QRegularExpression dp(QStringLiteral("^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme\\d+n\\d+|mmcblk\\d+)$"));
+            if(ds.open(QIODevice::ReadOnly|QIODevice::Text)){
+                for(const QByteArray &raw:ds.readAll().split('\n')){
+                    const auto f=raw.simplified().split(' ');
+                    if(f.size()>=14&&dp.match(QString::fromLatin1(f.value(2))).hasMatch()
+                        &&(f.value(5).toULongLong()+f.value(9).toULongLong())>0){hasActiveDisk=true;break;}
+                }
+            }
+            const auto totals=SystemMonitor::readDiskIoTotals();
+            check(!hasActiveDisk||(totals.readSectors+totals.writeSectors)>0,"disk I/O totals read /proc/diskstats pseudo-file");
+        }
         ProcessInfo ownFixture;ownFixture.pid=getpid();ownFixture.startTicks=own.startTicks;
         ownFixture.executablePath="/fixture/ukui-fences";ownFixture.uid=getuid();ownFixture.state="S";
         auto framework=SystemMonitor::readFrameworkSnapshot({ownFixture});
@@ -68,13 +83,16 @@ struct SystemMonitorTestAccess {
             for(int cores:{1,8,16,32,64}) {
                 monitor.m_coreCount=cores;monitor.grab();
                 const QRect card(monitor.MARGIN,monitor.HEADER_H+14,(monitor.logicalWidth()-monitor.MARGIN*2-24)/3,156);
+                check(monitor.m_footerRect.isEmpty()==compact,"footer hover area exists only in expanded mode");
                 check(monitor.m_coreRects.size()==qMin(cores,monitor.CORE_LIMIT),"CPU tracks represent all supported cores");
                 for(const auto &rect:monitor.m_coreRects)check(card.contains(rect),"CPU tracks remain inside their card");
             }
         }
         monitor.m_coreCount=realCores;monitor.m_compact=false;monitor.resize(monitor.baseSize());
         monitor.m_cpuPercent=38.;monitor.m_memPercent=56.;monitor.m_cpuHistory={12.,60.,38.};monitor.m_memHistory={42.,62.,56.};
-        monitor.m_lastUpdated=QDateTime::currentDateTime();monitor.m_loads={1.5,1.1,.8};monitor.m_swapUsedGb=.25;monitor.m_diskReadMb=18.5;monitor.m_diskWriteMb=3.2;
+        monitor.m_lastUpdated=QDateTime::currentDateTime();monitor.m_loads={1.5,1.1,.8};monitor.m_swapUsedGb=.25;monitor.m_swapTotalGb=4.;
+        monitor.m_diskReadMb=18.5;monitor.m_diskWriteMb=3.2;monitor.m_diskReadPeakMb=42.;monitor.m_diskWritePeakMb=5.;
+        monitor.m_diskDevices=QStringList{QStringLiteral("nvme0n1")};
         monitor.m_topProcs={{"多核应用","/fixture/application",230.,768.,99,123,true},{"第二应用","/fixture/second",15.,256.,100,124,true}};
         monitor.grab();
         monitor.m_framework=framework;monitor.grab();
@@ -93,6 +111,12 @@ struct SystemMonitorTestAccess {
         check(!snapshot.contains("DeepSeek")&&!snapshot.contains("unused-legacy-fixture"),"local snapshot contains no provider or credential data");
         monitor.copyResourceSnapshot();check(QApplication::clipboard()->text()==snapshot,"copy action copies the measured local snapshot");
         const QString selected=monitor.resourceSnapshotText(&monitor.m_topProcs.first());check(selected.contains("多核应用")&&!selected.contains("第二应用"),"selected-process copy has the requested scope");
+        const QString footerTip=monitor.tooltipAt(monitor.m_footerRect.center());
+        check(monitor.m_footerRect.isValid() && footerTip.contains("系统负载") &&
+            footerTip.contains("交换内存") && footerTip.contains("0.25 / 4.00 GB") &&
+            footerTip.contains("整盘实时读写（nvme0n1）") && footerTip.contains("读 42.00 MB/s · 写 5.00 MB/s") &&
+            footerTip.contains("读 18.50 MB/s · 写 3.20 MB/s") &&
+            footerTip.contains("0.05 MB/s"),"footer hover explains load, swap and disk sampling");
         check(monitor.tooltipAt(monitor.m_processRowRects.first().center()).contains("单核 100%"),"process hover explains its CPU accounting");
         monitor.openResourceSnapshot();settle(80);
         auto *details=monitor.findChild<QDialog *>("monitorResourceSnapshot");check(details&&details->isVisible(),"local detail window opens");

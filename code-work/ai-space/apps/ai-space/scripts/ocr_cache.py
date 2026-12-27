@@ -161,4 +161,13 @@ def save(target, text, limit):
     cache = _CACHES.get(folder)
     if cache is None:
         cache = _CACHES[folder] = PageCache(folder)
-    cache.save(target, text, limit)
+    try:
+        cache.save(target, text, limit)
+    except Exception:
+        stale = _CACHES.pop(folder, None)
+        if stale is not None:
+            try:
+                stale.db.close()
+            except Exception:
+                pass
+        raise

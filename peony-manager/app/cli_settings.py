@@ -27,7 +27,7 @@ def lock_path():
 @contextmanager
 def _config_lock(path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(path) + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+    fd = os.open(str(path) + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     os.fchmod(fd, 0o600)
     with os.fdopen(fd, "r+") as stream:
         fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
@@ -157,19 +157,21 @@ def _save_locked(raw, profile_changes=None):
     path = config_path()
     explicit_keys = set(raw) if isinstance(raw, dict) else set()
     candidate = dict(raw) if isinstance(raw, dict) else raw
-    if isinstance(candidate, dict) and path.exists():
-        # Older Peony pages submit their known fields only. Keep the new model
-        # preferences unless the caller explicitly sends an empty value.
-        previous = _read_unlocked(path)
-        for key in ("model", "reasoningEffort"):
-            if key not in candidate:
-                candidate[key] = previous[key]
-    result = validate(candidate)
+    previous_raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    previous = validate(previous_raw)
+    if isinstance(candidate, dict) and follows_station(previous):
+        if any(k in candidate and candidate[k] != previous.get(k) for k in ("command", "name", "menuLabel", "model", "reasoningEffort")):
+            raise ValueError("启动设置已由 AI 小站管理，请刷新页面")
+    # Merge with validated values for known fields, but keep the raw object
+    # around: validate() intentionally drops fields that this version doesn't know.
+    result = validate({**previous, **candidate} if isinstance(candidate, dict) else candidate)
+    for k, v in previous_raw.items():
+        if k not in result:
+            result[k] = v
     if profile_changes is None:
         profile_changes = {key: result[key] for key in ("model", "reasoningEffort")
                            if key in explicit_keys}
     if profile_changes:
-        previous = _read_unlocked(path) if path.exists() else defaults()
         codex_profile.update_preferences(
             profile_changes,
             seed={"model": previous["model"], "reasoningEffort": previous["reasoningEffort"]},
@@ -221,11 +223,7 @@ def status():
     from app import paths
     directories = paths.get_plugin_dirs()
     target = Path(directories[0] if directories else "/usr/lib/%s-linux-gnu/peony-extensions" % paths.get_arch()) / FILE_NAME
-    payload=Path('/usr/share/kylin-lqui/peony-plugins')
-    parts=[payload/FILE_NAME]+[payload/'peony-cli-panel'/name for name in ('libpeony-cli-terminal.so','libqtermwidget5.so.0','libutf8proc.so.2','peony-cli-session','data/kb-layouts/default.keytab')]
-    packaged=all(part.is_file() for part in parts)
-    helper=Path('/usr/libexec/kylin-lqui/peony-manager-helper').is_file()
-    return {"packagedPayloadReady":packaged,"helperReady":helper,"installable":packaged and helper,"configPath": str(config_path()), "installed": target.is_file(),
+    return {"configPath": str(config_path()), "installed": target.is_file(),
             "targetPath": str(target), "built": (BUILD / FILE_NAME).is_file(),
             "sourcePath": str(BUILD / FILE_NAME), "engine": "原生 Qt / QTermWidget，点击后加载",
             "settings": read()}

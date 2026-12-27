@@ -16,8 +16,12 @@ QString quote(QString value) {
     return "'" + value.replace("'", "'\\''") + "'";
 }
 
-QString launchCommand(const Settings &s) {
-    QString program = s.command;
+QString tomlEscape(QString value) {
+    return value.replace('\\', "\\\\").replace('"', "\\\"");
+}
+
+QString launchCommand(const Settings &s, QStringList cmdTokens) {
+    QString program;
     QStringList args;
     if (s.backend == "deepseek" || s.backend == "claude") {
         // Reuse the ACP launch command, including any provider-specific wrapper.
@@ -25,12 +29,14 @@ QString launchCommand(const Settings &s) {
         program += s.backend == "claude" ? " --folder-claude" : " --folder-harness";
         args << s.command << s.model << s.reasoningEffort << s.sessionMode;
     } else {
+        program = quote(cmdTokens.takeFirst());
+        args << cmdTokens;
         if (!s.model.isEmpty()) args << "--model" << s.model;
         if (s.backend == "codex") {
             if (!s.reasoningEffort.isEmpty())
-                args << "-c" << ("model_reasoning_effort=\"" + s.reasoningEffort + "\"");
+                args << "-c" << ("model_reasoning_effort=\"" + tomlEscape(s.reasoningEffort) + "\"");
             if (!s.serviceTierForTurn.isEmpty())
-                args << "-c" << ("service_tier=\"" + s.serviceTierForTurn + "\"");
+                args << "-c" << ("service_tier=\"" + tomlEscape(s.serviceTierForTurn) + "\"");
         } else if (s.backend == "commandcode-cli" && !s.reasoningEffort.isEmpty()) {
             args << "--effort" << s.reasoningEffort;
         }
@@ -59,7 +65,9 @@ FolderCli::Link FolderCli::sync(const Settings &s) {
     if (!previous.startsWith(prefix) &&
         (previous.isEmpty() || previous != next.value("managedCommand").toString()))
         return Link::Custom;
-    const QString command = launchCommand(s);
+    QStringList cmdTokens;
+    if (!Settings::splitCommandArgs(s.command, &cmdTokens)) return Link::InvalidCommand;
+    const QString command = launchCommand(s, cmdTokens);
     if (command.size() > 4096 || command.contains(QChar::Null)) return Link::Error;
     next["command"] = command;
     next["name"] = s.cliName + " CLI";

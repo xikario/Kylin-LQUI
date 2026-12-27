@@ -536,6 +536,8 @@ QJsonObject Bridge::snapshot(const QString &page)
     QJsonObject result{{"ok", true},     {"module", module},
                        {"page", page},   {"fields", fields},
                        {"dirty", dirty}, {"modalActive", bool(QApplication::activeModalWidget())}};
+    if (root->property("lquiDiscardOnLeave").toBool())
+        result["discardOnLeave"] = true;
     if (root->property("settingsCommit").isValid()) {
         result["commitControl"] = root->property("settingsCommit").toString();
         bool applying = false;
@@ -619,13 +621,16 @@ QString Bridge::Set(const QString &page, const QString &id, const QString &encod
             value.toDouble() < slider->minimum() || value.toDouble() > slider->maximum())
             return error("数值超出范围");
         slider->setValue(value.toInt());
-        QMetaObject::invokeMethod(slider, "sliderReleased", Qt::DirectConnection);
+        if (widget)
+            QMetaObject::invokeMethod(slider, "sliderReleased", Qt::DirectConnection);
     } else if (auto *combo = qobject_cast<QComboBox *>(widget.data())) {
         if (value.isString() && combo->isEditable()) {
-            if (combo->lineEdit() && value.toString().size() > combo->lineEdit()->maxLength())
+            if (!combo->lineEdit())
+                return error("此设置项不可编辑");
+            if (value.toString().size() > combo->lineEdit()->maxLength())
                 return error("文本过长");
             combo->setEditText(value.toString());
-            if (combo->lineEdit())
+            if (widget && combo->lineEdit())
                 QMetaObject::invokeMethod(combo->lineEdit(), "editingFinished",
                                           Qt::DirectConnection);
         } else {
@@ -636,13 +641,15 @@ QString Bridge::Set(const QString &page, const QString &id, const QString &encod
                   Qt::ItemIsEnabled))
                 return error("选项已经变化或不可用，请刷新");
             combo->setCurrentIndex(index);
-            QMetaObject::invokeMethod(combo, "activated", Qt::DirectConnection, Q_ARG(int, index));
+            if (widget)
+                QMetaObject::invokeMethod(combo, "activated", Qt::DirectConnection, Q_ARG(int, index));
         }
     } else if (auto *edit = qobject_cast<QLineEdit *>(widget.data())) {
         if (edit->isReadOnly() || !value.isString() || value.toString().size() > edit->maxLength())
             return error("无效的文本值");
         edit->setText(value.toString());
-        QMetaObject::invokeMethod(edit, "editingFinished", Qt::DirectConnection);
+        if (widget)
+            QMetaObject::invokeMethod(edit, "editingFinished", Qt::DirectConnection);
     } else if (auto *tabs = qobject_cast<QTabBar *>(widget.data())) {
         const int index = value.toInt(-1);
         if (index < 0 || index >= tabs->count() || !tabs->isTabEnabled(index))
@@ -686,14 +693,22 @@ QString Bridge::Set(const QString &page, const QString &id, const QString &encod
                 selection.select(index, index);
             }
             list->setCurrentRow(row, QItemSelectionModel::NoUpdate);
-            list->selectionModel()->select(selection, QItemSelectionModel::ClearAndSelect);
+            if (!widget)
+                return json(snapshot(page));
+            if (list->selectionModel())
+                list->selectionModel()->select(selection, QItemSelectionModel::ClearAndSelect);
         } else {
             if (!change["selected"].isBool())
                 return error("无效的选择");
             if (list->selectionMode() == QAbstractItemView::SingleSelection)
                 list->clearSelection();
+            if (!widget)
+                return json(snapshot(page));
             list->setCurrentRow(row, QItemSelectionModel::NoUpdate);
-            item->setSelected(change["selected"].toBool());
+            if (!widget)
+                return json(snapshot(page));
+            if (auto *liveItem = list->item(row))
+                liveItem->setSelected(change["selected"].toBool());
         }
     } else
         return error("此设置项不可修改");

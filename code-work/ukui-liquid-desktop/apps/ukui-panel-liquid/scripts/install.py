@@ -10,6 +10,7 @@ import tempfile
 import fcntl
 import base64
 import configparser
+import subprocess
 
 CALENDAR_FILES = ('calendar_popup.py', 'calendar_data.py', 'drop_todo.py', 'calendar_snapshot.py',
                   'chinese_calendar.py', 'holiday_sync.py', 'lunar_hko_reference.json', 'china_holidays_2026.json',
@@ -70,6 +71,33 @@ def login_files(root, home, system_desktop, direct_login):
     return restore, extra
 
 
+def host_abi_libraries(system_binary):
+    """Find installed ABI dependencies, preferring the panel loader's choices."""
+    def output(argv):
+        try:
+            return subprocess.check_output(argv, text=True, stderr=subprocess.DEVNULL, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return ''
+
+    exact = ('libKF5WindowSystem.so.5', 'libQt5DBus.so.5')
+    resolved = {}
+    # ldd and ldconfig -p both report `soname ... => /absolute/path`.
+    for argv in (['/usr/bin/ldd', str(system_binary)], ['/sbin/ldconfig', '-p']):
+        for line in output(argv).splitlines():
+            name, arrow, target = line.strip().partition(' => ')
+            if not arrow or not name:
+                continue
+            name = name.split()[0]
+            if name in resolved or not (name in exact or name.startswith('libkysdk-waylandhelper.so.')):
+                continue
+            library = Path(target.split(' (', 1)[0])
+            if library.is_absolute() and library.is_file():
+                # Hash the resolved file through its loader path so a future
+                # soname symlink retarget also invalidates the manifest.
+                resolved[name] = library
+    return resolved.values()
+
+
 def prepare(root, home, system_desktop, system_binary, direct_login=False):
     """Read every required input before creating a backup or touching user files."""
     paths = destinations(home)
@@ -87,7 +115,7 @@ def prepare(root, home, system_desktop, system_binary, direct_login=False):
     binary_hash = hashlib.sha256(system_binary.read_bytes()).hexdigest()
     host={str(system_binary):binary_hash}
     if system_binary==Path('/usr/bin/ukui-panel'):
-        for library in Path('/usr/lib').glob('*/ukui-panel/*.so'):
+        for library in (*Path('/usr/lib').glob('*/ukui-panel/*.so'), *host_abi_libraries(system_binary)):
             host[str(library)]=hashlib.sha256(library.read_bytes()).hexdigest()
     wrapper=wrapper.replace(b'@LQUI_HOST_MANIFEST@',base64.b64encode(json.dumps(host,sort_keys=True).encode()))
     wrapper=wrapper.replace(b'@LQUI_PLUGIN_SHA256@',hashlib.sha256(plugin).hexdigest().encode())

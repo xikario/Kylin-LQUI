@@ -14,9 +14,17 @@ COMMAND=ROOT/'bin/kylin-lqui-recovery'
 
 def put(path,contents,mode=0o755):
     path.parent.mkdir(parents=True,exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as out:
-        out.write(contents);os.fchmod(out.fileno(),mode)
-    os.replace(out.name,path)
+    tmp=None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as out:
+            tmp=out.name
+            out.write(contents);os.fchmod(out.fileno(),mode)
+        os.replace(tmp,path)
+        tmp=None
+    finally:
+        if tmp:
+            try:os.unlink(tmp)
+            except OSError:pass
 
 
 def install():
@@ -29,7 +37,8 @@ def install():
     for char in ('\\','"','`','$'):
         escaped=escaped.replace(char,'\\'+char)
     exec_cmd='"'+escaped.replace('\\','\\\\')+'"'
-    put(ROOT/'share/applications/kylin-lqui-recovery.desktop',f'''[Desktop Entry]
+    data_home=Path(os.environ.get('XDG_DATA_HOME') or (ROOT/'share'))
+    put(data_home/'applications/kylin-lqui-recovery.desktop',f'''[Desktop Entry]
 Type=Application
 Name=桌面与恢复
 Comment=恢复桌面文件、任务栏和开始菜单 (Ctrl+Alt+Shift+P)
@@ -45,7 +54,7 @@ Categories=System;
     put(config/'autostart/kylin-lqui-recovery-key.desktop',b"""[Desktop Entry]
 Type=Application
 Name=Kylin-LQUI recovery shortcut
-Exec=/bin/sh -c "systemctl --user import-environment DISPLAY XAUTHORITY; systemctl --user --no-block start kylin-lqui-recovery-key.service"
+Exec=/bin/sh -c "systemctl --user is-enabled --quiet kylin-lqui-recovery-key.service || exit 0; systemctl --user import-environment DISPLAY XAUTHORITY; systemctl --user --no-block start kylin-lqui-recovery-key.service"
 NoDisplay=true
 OnlyShowIn=UKUI;
 """,0o644)

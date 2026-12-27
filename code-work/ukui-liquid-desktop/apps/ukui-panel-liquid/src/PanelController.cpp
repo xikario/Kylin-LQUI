@@ -225,6 +225,7 @@ PanelController::PanelController(QObject *parent):QObject(parent) {
     qApp->setProperty("liquidSystemControlsEnabled",s.value("controls/compact",true).toBool());
     qApp->setProperty("liquidDockTemperature",s.value("controls/showTemperature",true).toBool());
     qApp->setProperty("liquidDockBandwidth",s.value("controls/showBandwidth",true).toBool());
+    qApp->setProperty("liquidDockClaudeQuota",s.value("controls/showClaudeQuota",false).toBool());
     qApp->setProperty("liquidHideOemAssistant",s.value("controls/hideOemAssistant",true).toBool());
     new PanelSystemControls(this);
     qApp->setProperty("liquidNotificationHistory",s.value("controls/notificationHistory",true).toBool());
@@ -362,9 +363,15 @@ void PanelController::addMenu(QMenu *menu) {
     connect(showNet,&QAction::triggered,this,[this](bool on){
         setMetricVisible("liquidDockBandwidth",QStringLiteral("controls/showBandwidth"),on);
     });
-    connect(appearance,&QMenu::aboutToShow,this,[showTemp,showNet,metricEnabled]{
+    auto *showQuota=appearance->addAction("显示 Claude 用量");
+    showQuota->setObjectName("liquidPanelShowClaudeQuotaAction");showQuota->setCheckable(true);showQuota->setChecked(qApp->property("liquidDockClaudeQuota").toBool());
+    connect(showQuota,&QAction::triggered,this,[this](bool on){
+        setMetricVisible("liquidDockClaudeQuota",QStringLiteral("controls/showClaudeQuota"),on);
+    });
+    connect(appearance,&QMenu::aboutToShow,this,[showTemp,showNet,showQuota,metricEnabled]{
         showTemp->setChecked(metricEnabled("liquidDockTemperature"));
         showNet->setChecked(metricEnabled("liquidDockBandwidth"));
+        showQuota->setChecked(qApp->property("liquidDockClaudeQuota").toBool());
     });
     appearance->addSeparator();
     auto *settings=appearance->addAction("液态外观设置…");settings->setObjectName("liquidPanelSettingsAction");
@@ -592,6 +599,14 @@ void PanelController::settingsDialog(QWidget *owner) {
                  "关闭后立即回收任务栏宽度并停止温度采样，适合任务栏较拥挤或小屏设备。");
     metricToggle("显示实时上下行网速","liquidDockBandwidth","controls/showBandwidth",
                  "关闭后立即回收任务栏宽度并停止网速采样，适合任务栏较拥挤或小屏设备。");
+    auto *claudeQuotaCheck=new QCheckBox("显示 Claude 用量（5 小时 / 7 天）",layoutForm->parentWidget());
+    claudeQuotaCheck->setObjectName("liquidDockClaudeQuota");
+    claudeQuotaCheck->setChecked(qApp->property("liquidDockClaudeQuota").toBool());
+    claudeQuotaCheck->setToolTip("每 1 分钟通过本机 Magpie 远程缓存刷新 5 小时与 7 天剩余百分比，关闭后立即停止刷新并回收任务栏宽度。");
+    layoutForm->addRow(claudeQuotaCheck);
+    connect(claudeQuotaCheck,&QCheckBox::toggled,dialog,[this](bool show){
+        setMetricVisible("liquidDockClaudeQuota",QStringLiteral("controls/showClaudeQuota"),show);
+    });
     metricToggle("隐藏系统自带 AI 助手图标","liquidHideOemAssistant","controls/hideOemAssistant",
                  "启用 Liquid 任务栏时自动隐藏麒麟自带的 AI 助手图标，无需卸载系统包或使用 LD_PRELOAD。");
     auto *history=new QCheckBox("保留最近通知（最多 200 条）",layoutForm->parentWidget());history->setObjectName("liquidNotificationHistory");history->setChecked(qApp->property("liquidNotificationHistory").toBool());history->setToolTip("用于控制中心的通知历史；关闭后不再记录新通知，已有记录可在控制中心清空。");layoutForm->addRow(history);
@@ -642,12 +657,13 @@ void PanelController::settingsDialog(QWidget *owner) {
 bool PanelController::eventFilter(QObject *obj,QEvent *e) {
     if(obj==qApp&&e->type()==QEvent::DynamicPropertyChange){
         const auto name=static_cast<QDynamicPropertyChangeEvent*>(e)->propertyName();
-        if(name=="liquidDockTemperature"||name=="liquidDockBandwidth"||name=="liquidHideOemAssistant"){
+        if(name=="liquidDockTemperature"||name=="liquidDockBandwidth"||name=="liquidDockClaudeQuota"||name=="liquidHideOemAssistant"){
             if(m_dialog){
                 if(auto *check=m_dialog->findChild<QCheckBox*>(QString::fromLatin1(name))){
                     const QSignalBlocker block(check);
                     const auto v=qApp->property(name.constData());
-                    check->setChecked(!v.isValid()||v.toBool());
+                    const bool checked=(name=="liquidDockClaudeQuota")?v.toBool():(!v.isValid()||v.toBool());
+                    check->setChecked(checked);
                 }
             }
             for(auto it=m_cache.begin();it!=m_cache.end();++it){
@@ -732,7 +748,10 @@ bool PanelController::eventFilter(QObject *obj,QEvent *e) {
         QImage &image=m_cache[w];
         const bool resizing=w->property("liquidDockResizing").toBool();
         const bool light=LquiEffects::lightGlass();
-        if((m_materialDirty.contains(w)&&!resizing) || image.isNull() || image.devicePixelRatio()!=w->devicePixelRatioF()
+        // Compare against the last request, not the cached image: a failed
+        // render can leave an old-DPR image (or no image) in the cache.
+        if((m_materialDirty.contains(w)&&!resizing)
+            || !qFuzzyCompare(w->property("liquidMaterialDpr").toDouble(),w->devicePixelRatioF())
             || w->property("liquidMaterialLight").toBool()!=light) {
             if(qEnvironmentVariableIsSet("UKUI_LIQUID_PANEL_MATERIAL_TRACE"))qInfo()<<"material build"<<w->geometry()<<image.size()<<image.devicePixelRatio()<<w->devicePixelRatioF()<<m_materialDirty.contains(w);
             m_materialDirty.remove(w);
@@ -765,9 +784,10 @@ bool PanelController::eventFilter(QObject *obj,QEvent *e) {
                     if(!sameMaterialRect(requested,QRect(guard->mapToGlobal(QPoint()),guard->size())) || !qFuzzyCompare(dpr,guard->devicePixelRatioF())){
                         invalidateMaterial(guard);guard->update();return;
                     }
-                    if(!rendered.isNull())m_cache[guard]=rendered;
-                    guard->setProperty("liquidOpticalGpu",gpu&&!rendered.isNull());
                     guard->setProperty("liquidMaterialReady",true);
+                    if(rendered.isNull())return; // The current fallback is already painted.
+                    m_cache[guard]=rendered;
+                    guard->setProperty("liquidOpticalGpu",gpu);
                     syncOutline(guard);guard->update();
                 });
             }
@@ -861,7 +881,7 @@ void PanelController::refreshBackdrop(bool force) {
     if (m_wallpaperLoading) { m_wallpaperPending = true; return; }
     m_wallpaperLoading = true; m_wallpaperPending = false;
     auto old = m_wallpaper;
-    BackgroundTask::run(this, [old]() mutable {
+    if (!BackgroundTask::run(this, [old]() mutable {
         const bool changed = old.reload();
         return qMakePair(old, changed);
     }, [this](const QPair<WallpaperBackdrop, bool> &result) {
@@ -872,7 +892,10 @@ void PanelController::refreshBackdrop(bool force) {
         m_wallpaperForce = false;
         if (invalidate)
             for (auto i=m_cache.begin();i!=m_cache.end();++i) { invalidateMaterial(i.key()); i.key()->update(); }
-    });
+    }, [this] {
+        m_wallpaperLoading = false;
+        if (m_wallpaperPending) refreshBackdrop(m_wallpaperForce);
+    })) m_wallpaperLoading = false;
 }
 void PanelController::updatePointer(QWidget *panel,const QPointF &pos) {
     const QPointF old=m_pointers.value(panel,QPointF(-1000,-1000));

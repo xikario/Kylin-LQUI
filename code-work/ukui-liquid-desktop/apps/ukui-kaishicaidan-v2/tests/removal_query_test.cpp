@@ -59,6 +59,18 @@ exit 1
             write(entry.desktopPath, "[Desktop Entry]\nType=Application\nName=Fixture\nExec=fixture-nonexistent-command\n");
         StartMenu menu;
         menu.show(); QApplication::processEvents();
+        {
+            QMenu popup(&menu);
+            popup.addAction(QStringLiteral("Fixture context action"));
+            QTimer::singleShot(0, &popup, [&] {
+                check(popup.isVisible(), "child context menu is open");
+                menu.hideMenu();
+                check(!popup.isVisible(), "hideMenu closes its child context menu immediately");
+                popup.close(); // Don't hang the test if the regression returns.
+            });
+            popup.exec(menu.mapToGlobal(QPoint(24, 24)));
+        }
+        menu.hide(); menu.show(); QApplication::processEvents();
         QPointer<QAction> oldAction, discardedAction;
         auto current = [] { return qobject_cast<QMenu *>(QApplication::activePopupWidget()); };
         QTimer first; first.setInterval(10);
@@ -294,7 +306,7 @@ int main(int argc, char **argv) {
         QCoreApplication helper(argc,argv);
         return launchDesktopFile(helper.arguments().at(2));
     }
-    QTemporaryDir isolated("/tmp/launcher-removal-query-XXXXXX");
+    QTemporaryDir isolated;
     if (!isolated.isValid()) return 2;
     qputenv("HOME", isolated.path().toUtf8());
     qputenv("XDG_CONFIG_HOME", (isolated.path() + "/config").toUtf8());

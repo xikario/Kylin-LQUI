@@ -1094,8 +1094,21 @@ Source #8
         self.assertEqual(set(result),{'audio'});self.assertEqual(result['audio']['selected']['volume'],42)
     def test_wifi_connection_uses_typed_dbus_and_memory_policy(self):
         b=SystemBackend();calls=[];b.wifi=lambda:{'networks':[{'id':'/ap','device':'/dev','ssid':'TEST','profile':'','security':'psk'}]};b.props=lambda *a:{'Ssid':b'TEST'};b.snapshot=lambda:{};b.call=lambda *a:calls.append(a)
-        b.action('connect',{'id':'/ap','password':'test-password','remember':False})
-        call=calls[0];self.assertEqual(call[3],'AddAndActivateConnection2');params=call[4].unpack();self.assertEqual(params[3]['persist'],'memory');self.assertFalse(params[0]['connection']['autoconnect']);self.assertEqual(params[0]['802-11-wireless-security']['psk'],'test-password')
+        with patch('system_backend.pwd.getpwuid') as lookup:
+            lookup.return_value.pw_name='wifi-tester'
+            for remember in (False, True):
+                b.action('connect',{'id':'/ap','password':'test-password','remember':remember})
+                call=calls.pop();self.assertEqual(call[3],'AddAndActivateConnection2')
+                params=call[4].unpack()
+                self.assertEqual(params[3]['persist'],'disk' if remember else 'memory')
+                self.assertEqual(params[0]['connection']['autoconnect'],remember)
+                self.assertEqual(params[0]['connection']['permissions'],['user:wifi-tester:'])
+                self.assertEqual(params[0]['802-11-wireless-security']['psk'],'test-password')
+                lookup.assert_called_with(os.getuid())
+            lookup.side_effect=KeyError
+            with self.assertRaisesRegex(RuntimeError,'用户名'):
+                b.action('connect',{'id':'/ap','password':'test-password','remember':True})
+        self.assertEqual(calls,[])
     def test_actual_state_needed_for_connection(self):
         b=SystemBackend()
         def props(service,path,interface):

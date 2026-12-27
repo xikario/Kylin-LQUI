@@ -56,7 +56,7 @@ bool startup(bool on,const QString &bin){
     QSaveFile file(autoPath());return file.open(QIODevice::WriteOnly)&&file.write(data)==data.size()&&file.commit();
 }
 const QString service="org.kylin.Lqui.ResourceBar";
-bool running(){return QDBusConnection::sessionBus().interface()->isServiceRegistered(service).value();}
+bool running(){auto *iface=QDBusConnection::sessionBus().interface();return iface&&iface->isServiceRegistered(service).value();}
 bool activate(const StripOptions &o,const QString &bin){
     if(running()){
         auto m=QDBusMessage::createMethodCall(service,"/ResourceBar",service,o.enabled?"Reload":"Quit");

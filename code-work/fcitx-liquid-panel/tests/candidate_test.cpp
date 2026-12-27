@@ -12,6 +12,9 @@
 #include <QSettings>
 #include <QProcess>
 #include <QComboBox>
+#include <QPlainTextEdit>
+#include <QJsonDocument>
+#include "SettingsBridge.h"
 #include <QScrollArea>
 
 class CandidateTest : public QObject {
@@ -154,6 +157,56 @@ private slots:
         const auto saved=patch.readAll();QVERIFY(saved.contains("menu/page_size: 9"));patch.close();
         count->setValue(3);dialog.reject();
         QCOMPARE(live.config().pageSize,9);QVERIFY(patch.open(QIODevice::ReadOnly));QCOMPARE(patch.readAll(),saved);
+    }
+    void rimeOrderingSettingsAndBridge() {
+        if (!qEnvironmentVariableIsSet("FCITX_LIQUID_CONFIG_TEST")) QSKIP("Requires isolated configuration root");
+        QTemporaryDir config;
+        QVERIFY(config.isValid());
+        const auto previous = qgetenv("XDG_CONFIG_HOME");
+        qputenv("XDG_CONFIG_HOME", config.path().toUtf8());
+        const auto restore = qScopeGuard([&] {
+            if (previous.isNull()) qunsetenv("XDG_CONFIG_HOME");
+            else qputenv("XDG_CONFIG_HOME", previous);
+        });
+        QVERIFY(QDir(config.path()).mkpath("fcitx/rime"));
+        QFile custom(config.filePath("fcitx/rime/rime_ice.custom.yaml"));
+        QVERIFY(custom.open(QIODevice::WriteOnly));
+        custom.write("patch:\n  translator/enable_user_dict: false\n  engine/translators: [script_translator]\n");
+        custom.close();
+
+        CandidateWindow live;
+        SettingsDialog dialog(live);
+        LquiSettings::Bridge bridge("input", [&dialog](const QString &) { return &dialog; },
+            [] { return QJsonArray{QJsonObject{{"id", "general"}}}; });
+        const auto parse = [](const QString &json) { return QJsonDocument::fromJson(json.toUtf8()).object(); };
+        const auto field = [](const QJsonObject &page, const QString &key, const QString &value) {
+            for (const auto &item : page.value("fields").toArray())
+                if (item.toObject().value(key) == value) return item.toObject();
+            return QJsonObject();
+        };
+        const auto page = parse(bridge.Page("general"));
+        const auto tabs = field(page, "kind", "tabs");
+        QCOMPARE(tabs.value("options").toArray().size(), 6);
+        const auto ordering = parse(bridge.Set("general", tabs.value("id").toString(), R"({"value":5})"));
+        QVERIFY(!ordering.value("dirty").toBool());
+        const auto sort = field(ordering, "name", "rimeSortMode");
+        const auto pinned = field(ordering, "name", "rimePinnedRules");
+        QCOMPARE(sort.value("kind").toString(), QStringLiteral("choice"));
+        QCOMPARE(sort.value("value").toInt(-1), 2);
+        QCOMPARE(pinned.value("kind").toString(), QStringLiteral("multiline"));
+        QCOMPARE(pinned.value("ui").toObject().value("group").toString(), QStringLiteral("Ordering"));
+        QVERIFY(!field(ordering, "name", "rimeOrderingHelp").isEmpty());
+        QVERIFY(parse(bridge.Set("general", pinned.value("id").toString(),
+            QStringLiteral("{\"value\":\"youxi=游戏 有戏\"}"))).value("dirty").toBool());
+        QVERIFY(parse(bridge.Set("general", sort.value("id").toString(), R"({"value":1})")).value("dirty").toBool());
+
+        QSignalSpy redeploy(&live, &CandidateWindow::rimeSettingsChanged);
+        QVERIFY(dialog.applySettings());
+        QTRY_COMPARE_WITH_TIMEOUT(redeploy.size(), 1, 5000);
+        QVERIFY(!dialog.property("settingsDirty").toBool());
+        SettingsDialog reopened(live);
+        QCOMPARE(reopened.findChild<QComboBox *>("rimeSortMode")->currentData().toString(), QStringLiteral("frequency"));
+        QCOMPARE(reopened.findChild<QPlainTextEdit *>("rimePinnedRules")->toPlainText(), QStringLiteral("youxi=游戏 有戏"));
     }
     void candidatePinyinAndIndependentHeader() {
         CandidateWindow window;PanelAgent agent(window);CandidateConfig cfg;cfg.showPreedit=false;window.setConfiguration(cfg);

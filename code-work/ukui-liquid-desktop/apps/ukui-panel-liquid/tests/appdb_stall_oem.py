@@ -4,7 +4,7 @@ import json,os,shutil,signal,subprocess,tempfile,time
 from pathlib import Path
 import dbus
 ROOT=Path(__file__).resolve().parents[1]
-OUT=ROOT/'build/artifacts'/('appdb-timeout'+('-native' if os.environ.get('TEST_NATIVE') else '')+('-guard' if os.environ.get('TEST_GUARD') else '')+('-fallback-call' if os.environ.get('TEST_PRIMARY_EMPTY') else ''));OUT.mkdir(parents=True,exist_ok=True)
+OUT=Path(os.environ.get('LQUI_TEST_ARTIFACT_DIR') or (Path(tempfile.gettempdir())/'lqui-panel-artifacts'))/('appdb-timeout'+('-native' if os.environ.get('TEST_NATIVE') else '')+('-guard' if os.environ.get('TEST_GUARD') else '')+('-fallback-call' if os.environ.get('TEST_PRIMARY_EMPTY') else ''));OUT.mkdir(parents=True,exist_ok=True)
 assert os.environ.get('LQUI_OFFLINE_ISOLATED')=='1'
 bus=dbus.SessionBus();children=[]
 def spawn(cmd,env,log):

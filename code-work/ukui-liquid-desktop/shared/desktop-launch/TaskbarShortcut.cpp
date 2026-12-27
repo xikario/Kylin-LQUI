@@ -113,15 +113,17 @@ void TaskbarShortcut::pin(const QString &path, QObject *context, std::function<v
 {
     // Resolving a renamed copy may need to inspect locally unpacked applications.
     const auto resolved = [context, onError](const QString &target) {
-        if (target.isEmpty()) { onError(); return; }
+        if (target.isEmpty()) { if (onError) onError(); return; }
         callPanel("CheckIfExist", target, context, [target, context, onError](const QDBusPendingReply<bool> &check) {
-            if (check.isError()) { onError(); return; }
+            if (check.isError()) { if (onError) onError(); return; }
             if (check.value()) return;
             callPanel("AddToTaskbar", target, context, [onError](const QDBusPendingReply<bool> &added) {
-                if (added.isError() || !added.value()) onError();
+                if (added.isError() || !added.value()) { if (onError) onError(); }
             });
         });
     };
-    if (!BackgroundTask::run(context, [path] { return pinPath(path); }, resolved))
-        onError();
+    if (!BackgroundTask::run(context, [path] { return pinPath(path); }, resolved,
+            [onError] { if (onError) onError(); })) {
+        if (onError) onError();
+    }
 }

@@ -57,7 +57,13 @@ def tracked_components():
 
 def check(locked=False):
     errors = []
-    for component in json.loads((MAIN/'integration/components.json').read_text())['components']:
+    manifest = MAIN / 'integration/components.json'
+    try:
+        components = json.loads(manifest.read_text())['components']
+    except FileNotFoundError:
+        errors.append('Missing manifest: ' + os.path.relpath(manifest, WORKSPACE))
+        components = []
+    for component in components:
         path = component.get('source')
         if path and not (MAIN/path).exists():
             errors.append('Missing source: '+component['id'])

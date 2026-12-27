@@ -91,6 +91,7 @@ private:QHash<QString,QString> values;
 };
 inline bool setIcon(const QString &path,QString icon) {
     QFile input(path);if(!input.open(QIODevice::ReadOnly))return false;
+    const QFileDevice::Permissions originalPerms=input.permissions();
     QByteArray bytes=input.readAll();input.close();
     QList<QByteArray> lines=bytes.split('\n');bool entry=false,found=false,group=false;
     icon.replace("\\","\\\\");icon.replace("\n","\\n");icon.replace("\r","\\r");icon.replace("\t","\\t");
@@ -100,13 +101,18 @@ inline bool setIcon(const QString &path,QString icon) {
         if(trimmed.startsWith('[')) {
             if(entry&&!found){lines.insert(i++,replacement);found=true;}
             entry=trimmed=="[Desktop Entry]";group|=entry;
-        } else if(entry&&trimmed.left(trimmed.indexOf('=')).trimmed()=="Icon") {
-            if(!found){lines[i]=replacement;found=true;}else lines.removeAt(i--);
+        } else if(entry) {
+            const int eq=trimmed.indexOf('=');
+            if(eq>0&&trimmed.left(eq).trimmed()=="Icon") {
+                if(!found){lines[i]=replacement;found=true;}else lines.removeAt(i--);
+            }
         }
     }
     if(!group)return false;
     if(!found)lines.append(replacement);
     bytes=lines.join('\n');QSaveFile output(path);
-    return output.open(QIODevice::WriteOnly)&&output.write(bytes)==bytes.size()&&output.commit();
+    if(!output.open(QIODevice::WriteOnly))return false;
+    output.setPermissions(originalPerms);
+    return output.write(bytes)==bytes.size()&&output.commit();
 }
 }

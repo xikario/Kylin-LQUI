@@ -28,6 +28,7 @@
 namespace {
 const QString official=QStringLiteral("https://api.commandcode.ai/provider/v1");
 const QString chat="openai-completions",responses="openai-responses",messages="anthropic-messages";
+const QString endpointPolicy = QStringLiteral("请输入有效的 API 地址：仅允许 https://；本机回环地址（127.0.0.1、localhost、[::1]）可使用 http://。");
 QString normalizedBase(const QString &input) {
     QUrl url(input.trimmed(),QUrl::StrictMode);
     if(!url.isValid()||url.host().isEmpty()||!url.userInfo().isEmpty()||url.hasQuery()||url.hasFragment()
@@ -38,6 +39,8 @@ QString normalizedBase(const QString &input) {
         if(path.endsWith(suffix)){path.chop(suffix.size());break;}
     url.setPath(path);
     if((url.scheme()=="https"&&url.port()==443)||(url.scheme()=="http"&&url.port()==80))url.setPort(-1);
+    const QString host=url.host().toLower();
+    if(url.scheme()=="http"&&host!="127.0.0.1"&&host!="localhost"&&host!="::1")return {};
     return url.toString(QUrl::FullyEncoded|QUrl::NormalizePathSegments);
 }
 QString providerId(const QString &base) {
@@ -175,7 +178,7 @@ void showCommandCodeEndpoint(QWidget *owner,const QString &selectedModel,
     auto *network=new QNetworkAccessManager(dialog);
     auto enable=[=](bool on){for(QWidget *w:QList<QWidget*>{url,key,wire,model,fetch,save})w->setEnabled(on);};
     QObject::connect(fetch,&QPushButton::clicked,dialog,[=]{
-        const QString base=normalizedBase(url->text());if(base.isEmpty()){note->setText("请输入有效的 HTTP(S) API 地址。");return;}
+        const QString base=normalizedBase(url->text());if(base.isEmpty()){note->setText(endpointPolicy);return;}
         QJsonObject auth;if(!readObject(QDir(directory).filePath("auth.json"),auth)){note->setText("无法读取 Command Code 登录配置。");return;}
         const QString token=availableKey(auth,base,key->text().trimmed());
         if(token.contains(QRegularExpression("\\s"))){note->setText("API Key 中包含空白，请重新粘贴。");return;}
@@ -213,7 +216,8 @@ void showCommandCodeEndpoint(QWidget *owner,const QString &selectedModel,
     });
     QObject::connect(save,&QPushButton::clicked,dialog,[=]{
         const QString base=normalizedBase(url->text()),selected=model->currentText().trimmed(),typed=key->text().trimmed();
-        if(base.isEmpty()||!validModel(selected)||typed.contains(QRegularExpression("\\s"))){note->setText("请检查 API 地址、密钥和模型 ID。");return;}
+        if(base.isEmpty()){note->setText(endpointPolicy);return;}
+        if(!validModel(selected)||typed.contains(QRegularExpression("\\s"))){note->setText("请检查 API 密钥和模型 ID。");return;}
         QString value,error;
         if(!saveRoute(directory,base,wire->currentData().toString(),typed,*declared,selected,value,error)){note->setText(error);return;}
         if(!onSaved(value)){note->setText("CLI 服务已保存，小站模型选择保存失败，请检查小站配置文件权限。");return;}

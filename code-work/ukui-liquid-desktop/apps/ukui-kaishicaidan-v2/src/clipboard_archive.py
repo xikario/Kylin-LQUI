@@ -1,6 +1,7 @@
 """Private worker for the launcher's encrypted clipboard. Binary payloads use pipes only."""
 import ctypes as C
 import hashlib
+import ctypes.util
 import os
 from pathlib import Path
 import sqlite3
@@ -28,7 +29,18 @@ class Cipher:
         if len(key) != 32:
             raise InvalidArchive()
         self.key = key
-        self.lib = C.CDLL("libsodium.so.23")
+        sodium_lib = None
+        for candidate in ("libsodium.so.26", "libsodium.so.23", ctypes.util.find_library("sodium")):
+            if not candidate:
+                continue
+            try:
+                sodium_lib = C.CDLL(candidate)
+                break
+            except OSError:
+                continue
+        if sodium_lib is None:
+            raise RuntimeError("libsodium unavailable")
+        self.lib = sodium_lib
         if self.lib.sodium_init() < 0:
             raise RuntimeError("sodium_init")
         ptr, length = C.c_void_p, C.c_ulonglong

@@ -94,6 +94,8 @@ private:
                     if(view->model()==request.index.model())view->viewport()->update(view->visualRect(request.index));
             }
             pump();
+        },[this] {
+            busy=false;activePath.clear();pump();
         });
         if(!submitted){busy=false;activePath.clear();queue.clear();queued.clear();}
     }

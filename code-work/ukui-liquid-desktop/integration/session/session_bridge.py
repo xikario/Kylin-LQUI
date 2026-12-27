@@ -15,9 +15,18 @@ import time
 
 from gi.repository import Gio, GLib
 
+def normalize_display(value):
+    host, sep, rest = value.rpartition(":")
+    if sep and host in ("", "unix"):
+        parts = rest.split(".")
+        if parts[0].isdigit() and (len(parts) == 1 or (len(parts) == 2 and parts[1] == "0")):
+            return ":" + parts[0]
+    return value
+
+
 NATIVE = "/usr/bin/peony-qt-desktop"
 NATIVE_UNIT = "ukui-fences-native.service"
-DISPLAY = os.environ.get("DISPLAY", "")
+DISPLAY = normalize_display(os.environ.get("DISPLAY", ""))
 KEY = hashlib.sha256(DISPLAY.encode()).hexdigest()[:12]
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or str(Path.home()/".local/state")) / "ukui-liquid-desktop"
 STATE = STATE_DIR / ("desktop-trial-"+KEY+".json")
@@ -32,7 +41,13 @@ def process_identity(pid):
         fields = (proc/"stat").read_text().rsplit(") ", 1)[1].split()
         if fields[0] == "Z":
             return None
-        if ("DISPLAY="+DISPLAY).encode() not in (proc/"environ").read_bytes().split(b"\0"):
+        matched = False
+        for entry in (proc/"environ").read_bytes().split(b"\0"):
+            if entry.startswith(b"DISPLAY="):
+                if normalize_display(entry[8:].decode("utf-8", "ignore")) == DISPLAY:
+                    matched = True
+                    break
+        if not matched:
             return None
         return {"pid": int(pid), "startTicks": fields[19], "executable": os.readlink(proc/"exe")}
     except (OSError, ValueError, IndexError):

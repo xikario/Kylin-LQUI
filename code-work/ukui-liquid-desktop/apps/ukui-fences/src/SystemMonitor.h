@@ -1,10 +1,12 @@
 #pragma once
 class PointerEffect;
 
+#include <QPainterPath>
 #include <QColor>
 #include <QByteArray>
 #include <QHash>
 #include <QPoint>
+#include <QStringList>
 #include <QPointer>
 #include <QTimer>
 #include <QVector>
@@ -90,10 +92,13 @@ protected:
     void wheelEvent(QWheelEvent *) override;
     void showEvent(QShowEvent *) override;
     void hideEvent(QHideEvent *) override;
+    void focusOutEvent(QFocusEvent *) override;
+    bool event(QEvent *event) override;
     void moveEvent(QMoveEvent *) override;
     void resizeEvent(QResizeEvent *) override;
 
 private:
+    void cancelPointerInteraction();
     void publishVideoCutout();
     friend struct SystemMonitorTestAccess;
     struct CpuTotals {
@@ -115,6 +120,7 @@ private:
     struct DiskIoTotals {
         quint64 readSectors = 0;
         quint64 writeSectors = 0;
+        QStringList devices;
     };
 
     struct ProcessDetails {
@@ -208,6 +214,11 @@ private:
     void showSettingsDialog();
     QFont uiFont(int sizeOffset = 0, bool bold = false) const;
     void updateHitRects();
+    int headerCenter() const;
+    void drawSettingsButton(QPainter &p, const Palette &colors);
+    qreal cardRadius() const;
+    int cardGlareInset(const QRect &rect) const;
+    QPainterPath cardPath(const QRect &rect, qreal plainRadius) const;
     QSize baseSize() const;
     int logicalWidth() const;
     int logicalHeight() const;
@@ -247,6 +258,9 @@ private:
     QElapsedTimer m_sampleClock;
     QDateTime m_lastUpdated;
     double m_diskReadMb=0,m_diskWriteMb=0,m_swapUsedGb=0;
+    double m_swapTotalGb=0,m_diskReadPeakMb=0,m_diskWritePeakMb=0;
+    QStringList m_diskDevices;
+    QRect m_footerRect;
     bool m_sortByMemory=false;
     bool m_showFramework=true;
     QVector<Sample::FrameworkInfo> m_framework;

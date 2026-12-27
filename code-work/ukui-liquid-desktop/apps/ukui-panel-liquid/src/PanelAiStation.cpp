@@ -10,6 +10,7 @@
 #include <QKeyEvent>
 #include <QBuffer>
 #include "StationMetrics.h"
+#include "ClaudeQuota.h"
 #include "StartQilin.h"
 #include "TaskbarPetLayout.h"
 #include "TaskbarPetDailies.h"
@@ -35,7 +36,9 @@
 #include <QDBusReply>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
+#include <functional>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -58,6 +61,11 @@
 #include <QDate>
 #include <QPointer>
 #include <QToolTip>
+#include <QUrl>
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
 #undef FontChange
@@ -802,6 +810,66 @@ private:
     QPointer<QWidget> calendar,button;QSize calendarMin,calendarMax,buttonMin,buttonMax;QString time,dateText;
 };
 namespace {
+bool claudeQuotaEnabled() {
+    return qApp->property("liquidDockClaudeQuota").toBool();
+}
+QColor quotaRemainingColor(int rem, bool light) {
+    if (rem < 0) return QColor(light ? QStringLiteral("#475569") : QStringLiteral("#64748b"));
+    if (rem > 60) return QColor(light ? QStringLiteral("#0284c7") : QStringLiteral("#38bdf8"));
+    if (rem > 30) return QColor(light ? QStringLiteral("#d97706") : QStringLiteral("#fbbf24"));
+    return QColor(light ? QStringLiteral("#dc2626") : QStringLiteral("#f87171"));
+}
+bool containsControlChar(const QString &value) {
+    for (const QChar ch : value) {
+        if (ch == QLatin1Char('\0') || ch == QLatin1Char('\r') || ch == QLatin1Char('\n'))
+            return true;
+    }
+    return false;
+}
+bool isLoopbackHost(const QString &host) {
+    const QString lower = host.trimmed().toLower();
+    return lower == QStringLiteral("localhost")
+        || lower == QStringLiteral("127.0.0.1")
+        || lower == QStringLiteral("::1");
+}
+QByteArray readLocalQuotaFile(const QString &path, qint64 maxBytes) {
+    const QByteArray encoded = QFile::encodeName(path);
+    const int fd = ::open(encoded.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return {};
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > maxBytes) {
+        ::close(fd);
+        return {};
+    }
+    QByteArray out;
+    out.reserve(int(qMin<qint64>(st.st_size, maxBytes)));
+    char buf[8192];
+    while (out.size() <= maxBytes) {
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n > 0) {
+            if (out.size() + n > maxBytes) {
+                ::close(fd);
+                return {};
+            }
+            out.append(buf, int(n));
+        } else if (n == 0) {
+            break;
+        } else if (errno == EINTR) {
+            continue;
+        } else {
+            ::close(fd);
+            return {};
+        }
+    }
+    ::close(fd);
+    return out;
+}
+QString escapeCurlConfig(const QString &value) {
+    QString out = value;
+    out.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+    out.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+    return out;
+}
 void setDockMetricVisible(const char *property, const QString &key, bool show) {
     QSettings settings(QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
                        + QStringLiteral("/ukui/liquid-panel.ini"), QSettings::IniFormat);
@@ -812,24 +880,31 @@ void setDockMetricVisible(const char *property, const QString &key, bool show) {
 }
 class Readout final : public QWidget {
 public:
+    std::function<void()> onRefreshQuota;
     explicit Readout(QWidget *parent):QWidget(parent) {
-        setAccessibleName(QStringLiteral("温度与网速监控"));
+        setAccessibleName(QStringLiteral("温度、网速与 Claude 用量监控"));
         setFocusPolicy(Qt::NoFocus);
         setCursor(Qt::ArrowCursor);
-        setObjectName("aiStationReadout");setMinimumHeight(36);setFont(metricFont(11));setToolTip("当前温度与近 5 分钟峰值\n实时下行 / 上行速率");
+        setObjectName("aiStationReadout");setMinimumHeight(36);setFont(metricFont(11));
         const QFontMetrics number(metricFont(11,true)),small(metricFont(10)),normal(metricFont(11));
         labelWidth=normal.horizontalAdvance("TEMP");valueWidth=number.horizontalAdvance("150°C");
         thermalWidth=qMax(labelWidth+4+valueWidth,small.horizontalAdvance("PEAK 150°C"));
         numberWidth=normal.horizontalAdvance("9999");unitWidth=normal.horizontalAdvance("MB/s");
-        setChannels(true,true);
+        quotaWidth=kRingSize*2+kRingGap;
+        setChannels(true,true,false);
         setProperty("stationStyle","minimal");setMouseTracking(true);
     }
-    void setChannels(bool temperature,bool bandwidth){
-        showHeat=temperature;showNet=bandwidth;
-        networkX=showHeat?thermalWidth+17:0;
-        setFixedWidth((showHeat?thermalWidth+17:0)+(showNet?11+numberWidth+3+unitWidth+16:0));
-        setVisible(showHeat||showNet);
-        setToolTip(showHeat&&showNet?"温度、峰值与上下行网速":showHeat?"当前温度与近 5 分钟峰值":"实时上下行网速");
+    void setChannels(bool temperature,bool bandwidth,bool claudeQuota=false){
+        showHeat=temperature;showNet=bandwidth;showQuota=claudeQuota;
+        int x=0;
+        if(showHeat)x+=thermalWidth+17;
+        networkX=x;
+        if(showNet)x+=11+numberWidth+3+unitWidth+16;
+        quotaX=x;
+        if(showQuota)x+=quotaWidth+12;
+        setFixedWidth(x);
+        setVisible(showHeat||showNet||showQuota);
+        refreshToolTip();
         update();
     }
     void setValues(const StationMetrics::Thermal &t,const StationMetrics::Rates &r) {
@@ -838,10 +913,42 @@ public:
             r.valid?StationMetrics::rate(r.down):"—",r.valid?StationMetrics::rate(r.up):"—"};
         if(next!=lines){lines=next;update();}
     }
+    void setQuota(const ClaudeQuota &q) {
+        if (q == quota) return;
+        quota = q;
+        rem5h = q.rem5h >= 0 ? qBound(0, q.rem5h, 100) : (q.used5h >= 0 ? qBound(0, 100 - q.used5h, 100) : -1);
+        rem7d = q.rem7d >= 0 ? qBound(0, q.rem7d, 100) : (q.used7d >= 0 ? qBound(0, 100 - q.used7d, 100) : -1);
+        quotaText5h = (q.valid && rem5h >= 0) ? QString::number(rem5h) : QStringLiteral("—");
+        quotaText7d = (q.valid && rem7d >= 0) ? QString::number(rem7d) : QStringLiteral("—");
+        if (q.valid && (rem5h >= 0 || rem7d >= 0)) {
+            QStringList parts;
+            if (rem5h >= 0) {
+                QString p5 = QStringLiteral("5h 剩 %1%").arg(rem5h);
+                if (!q.reset5h.isEmpty()) p5 += QStringLiteral(" (%1)").arg(q.reset5h);
+                parts << p5;
+            }
+            if (rem7d >= 0) {
+                QString p7 = QStringLiteral("7d 剩 %1%").arg(rem7d);
+                if (!q.reset7d.isEmpty()) p7 += QStringLiteral(" (%1)").arg(q.reset7d);
+                parts << p7;
+            }
+            quotaDetail = parts.join(QStringLiteral(" · "));
+        } else {
+            quotaDetail = QStringLiteral("Claude 用量：暂无数据");
+        }
+        setAccessibleDescription(quotaDetail);
+        refreshToolTip();
+        update();
+    }
 protected:
     void contextMenuEvent(QContextMenuEvent *e) override {
         auto *m = new QMenu(this);
         m->setAttribute(Qt::WA_DeleteOnClose);
+        if (showQuota && !quotaDetail.isEmpty()) {
+            auto *info = m->addAction(quotaDetail);
+            info->setEnabled(false);
+            m->addSeparator();
+        }
         auto *temp = m->addAction(QStringLiteral("显示温度与近 5 分钟峰值"));
         temp->setObjectName(QStringLiteral("liquidDockTemperatureAction"));
         temp->setCheckable(true);
@@ -856,12 +963,27 @@ protected:
         connect(net, &QAction::triggered, this, [](bool on) {
             setDockMetricVisible("liquidDockBandwidth", QStringLiteral("controls/showBandwidth"), on);
         });
+        auto *qAct = m->addAction(QStringLiteral("显示 Claude 用量 (5H / 7D)"));
+        qAct->setObjectName(QStringLiteral("liquidDockClaudeQuotaAction"));
+        qAct->setCheckable(true);
+        qAct->setChecked(showQuota);
+        connect(qAct, &QAction::triggered, this, [](bool on) {
+            setDockMetricVisible("liquidDockClaudeQuota", QStringLiteral("controls/showClaudeQuota"), on);
+        });
+        if (showQuota && onRefreshQuota) {
+            auto *refreshQ = m->addAction(QStringLiteral("立即刷新 Claude 用量"));
+            refreshQ->setObjectName(QStringLiteral("liquidDockRefreshClaudeQuotaAction"));
+            connect(refreshQ, &QAction::triggered, this, [this] {
+                if (onRefreshQuota) onRefreshQuota();
+            });
+        }
         m->addSeparator();
-        auto *hideAll = m->addAction(QStringLiteral("隐藏温度与网速"));
+        auto *hideAll = m->addAction(QStringLiteral("隐藏全部监控项"));
         hideAll->setObjectName(QStringLiteral("liquidDockHideMetricsAction"));
         connect(hideAll, &QAction::triggered, this, [] {
             setDockMetricVisible("liquidDockTemperature", QStringLiteral("controls/showTemperature"), false);
             setDockMetricVisible("liquidDockBandwidth", QStringLiteral("controls/showBandwidth"), false);
+            setDockMetricVisible("liquidDockClaudeQuota", QStringLiteral("controls/showClaudeQuota"), false);
         });
         auto *settings = m->addAction(QStringLiteral("任务栏布局设置…"));
         settings->setObjectName(QStringLiteral("liquidDockLayoutSettingsAction"));
@@ -872,40 +994,90 @@ protected:
         e->accept();
     }
     void paintEvent(QPaintEvent *) override {
-        if(lines.size()!=4)return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
+        const bool hasSys = (lines.size() == 4);
+        if (!hasSys && !showQuota) return;
+        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
         const int top=(height()-28)/2;
         const bool light=LquiEffects::lightGlass();
-        if(showHeat){
-        p.setFont(metricFont(11));p.setPen(QColor(light?QStringLiteral("#3c5064"):QStringLiteral("#94a3b8")));p.drawText(QRect(0,top,labelWidth,15),Qt::AlignLeft|Qt::AlignVCenter,"TEMP");
-        p.setFont(metricFont(11,true));p.setPen(QColor(light?QStringLiteral("#b45309"):QStringLiteral("#fcd34d")));p.drawText(QRect(labelWidth+4,top,valueWidth,15),Qt::AlignRight|Qt::AlignVCenter,lines[0]);
-        p.setFont(metricFont(10));p.setPen(QColor(light?QStringLiteral("#475569"):QStringLiteral("#64748b")));p.drawText(QRect(0,top+15,thermalWidth,13),Qt::AlignLeft|Qt::AlignVCenter,lines[1]);
-        if(showNet){p.setPen(light?QColor(20,38,58,42):QColor("#334155"));p.drawLine(thermalWidth+8,(height()-20)/2,thermalWidth+8,(height()+20)/2);}
+        const QColor divider(light?QColor(20,38,58,42):QColor("#334155"));
+        if(showHeat && hasSys){
+            p.setFont(metricFont(11));p.setPen(QColor(light?QStringLiteral("#3c5064"):QStringLiteral("#94a3b8")));p.drawText(QRect(0,top,labelWidth,15),Qt::AlignLeft|Qt::AlignVCenter,"TEMP");
+            p.setFont(metricFont(11,true));p.setPen(QColor(light?QStringLiteral("#b45309"):QStringLiteral("#fcd34d")));p.drawText(QRect(labelWidth+4,top,valueWidth,15),Qt::AlignRight|Qt::AlignVCenter,lines[0]);
+            p.setFont(metricFont(10));p.setPen(QColor(light?QStringLiteral("#475569"):QStringLiteral("#64748b")));p.drawText(QRect(0,top+15,thermalWidth,13),Qt::AlignLeft|Qt::AlignVCenter,lines[1]);
+            if(showNet||showQuota){p.setPen(divider);p.drawLine(thermalWidth+8,(height()-20)/2,thermalWidth+8,(height()+20)/2);}
         }
-        for(int i=0;showNet&&i<2;++i) {
-            const QColor ink(i==0?(light?QStringLiteral("#0e7490"):QStringLiteral("#22d3ee")):(light?QStringLiteral("#3c5064"):QStringLiteral("#94a3b8")));const qreal cy=top+(i==0?7.5:21.5),cx=networkX+3,dir=i==0?1:-1;
-            p.setPen(QPen(ink,1.15,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
-            p.drawLine(QPointF(cx,cy-dir*3),QPointF(cx,cy+dir*3));
-            p.drawLine(QPointF(cx-2.2,cy+dir*.8),QPointF(cx,cy+dir*3));p.drawLine(QPointF(cx+2.2,cy+dir*.8),QPointF(cx,cy+dir*3));
-            const auto cells=lines[i+2].split(' ');p.setFont(metricFont(11));p.setPen(ink);
-            const QRect row(networkX+11,top+(i==0?0:15),numberWidth, i==0?15:13);
-            p.drawText(row,Qt::AlignRight|Qt::AlignVCenter,cells.value(0));
-            p.drawText(QRect(row.right()+4,row.top(),unitWidth,row.height()),Qt::AlignLeft|Qt::AlignVCenter,cells.value(1));
+        if(showNet && hasSys){
+            for(int i=0;i<2;++i) {
+                const QColor ink(i==0?(light?QStringLiteral("#0e7490"):QStringLiteral("#22d3ee")):(light?QStringLiteral("#3c5064"):QStringLiteral("#94a3b8")));const qreal cy=top+(i==0?7.5:21.5),cx=networkX+3,dir=i==0?1:-1;
+                p.setPen(QPen(ink,1.15,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+                p.drawLine(QPointF(cx,cy-dir*3),QPointF(cx,cy+dir*3));
+                p.drawLine(QPointF(cx-2.2,cy+dir*.8),QPointF(cx,cy+dir*3));p.drawLine(QPointF(cx+2.2,cy+dir*.8),QPointF(cx,cy+dir*3));
+                const auto cells=lines[i+2].split(' ');p.setFont(metricFont(11));p.setPen(ink);
+                const QRect row(networkX+11,top+(i==0?0:15),numberWidth, i==0?15:13);
+                p.drawText(row,Qt::AlignRight|Qt::AlignVCenter,cells.value(0));
+                p.drawText(QRect(row.right()+4,row.top(),unitWidth,row.height()),Qt::AlignLeft|Qt::AlignVCenter,cells.value(1));
+            }
+            if(showQuota){const int dx=networkX+11+numberWidth+3+unitWidth+8;p.setPen(divider);p.drawLine(dx,(height()-20)/2,dx,(height()+20)/2);}
         }
-        p.setPen(light?QColor(20,38,58,42):QColor("#334155"));p.drawLine(width()-8,(height()-20)/2,width()-8,(height()+20)/2);
+        if(showQuota){
+            auto drawRing = [&](int rx, int rem, const QString &text, const QString &tag) {
+                const int ry = (height() - kRingSize) / 2;
+                const QRectF arcRect(rx + 1.5, ry + 1.5, kRingSize - 3.0, kRingSize - 3.0);
+                const QColor track(light ? QColor(20, 38, 58, 36) : QColor(148, 163, 184, 54));
+                const QColor color = quotaRemainingColor(quota.valid ? rem : -1, light);
+                p.setBrush(Qt::NoBrush);
+                p.setPen(QPen(track, 2.1, Qt::SolidLine, Qt::RoundCap));
+                p.drawEllipse(arcRect);
+                if (quota.valid && rem > 0) {
+                    const int span = -qRound(16.0 * 360.0 * qBound(0, rem, 100) / 100.0);
+                    p.setPen(QPen(color, 2.2, Qt::SolidLine, Qt::RoundCap));
+                    p.drawArc(arcRect, 90 * 16, span);
+                }
+                p.setFont(metricFont(text.size() >= 3 ? 8 : 9, true));
+                p.setPen(color);
+                p.drawText(QRectF(rx, ry + 3.0, kRingSize, 13.0), Qt::AlignHCenter | Qt::AlignVCenter, text);
+                p.setFont(metricFont(7));
+                p.setPen(QColor(light ? QStringLiteral("#475569") : QStringLiteral("#94a3b8")));
+                p.drawText(QRectF(rx, ry + 14.5, kRingSize, 10.0), Qt::AlignHCenter | Qt::AlignVCenter, tag);
+            };
+            drawRing(quotaX, rem5h, quotaText5h, QStringLiteral("5h"));
+            drawRing(quotaX + kRingSize + kRingGap, rem7d, quotaText7d, QStringLiteral("7d"));
+        }
+        if(width()>8){p.setPen(divider);p.drawLine(width()-8,(height()-20)/2,width()-8,(height()+20)/2);}
     }
-private:bool showHeat=true,showNet=true;QStringList lines;int labelWidth=0,valueWidth=0,thermalWidth=0,numberWidth=0,unitWidth=0,networkX=0;
+private:
+    static constexpr int kRingSize = 28;
+    static constexpr int kRingGap = 5;
+    void refreshToolTip() {
+        QStringList parts;
+        if (showHeat && showNet) parts << QStringLiteral("温度、峰值与上下行网速");
+        else if (showHeat) parts << QStringLiteral("当前温度与近 5 分钟峰值");
+        else if (showNet) parts << QStringLiteral("实时上下行网速");
+        if (showQuota) parts << QStringLiteral("Claude Pro 用量");
+        setToolTip(parts.join(QStringLiteral(" · ")));
+    }
+    bool showHeat=true,showNet=true,showQuota=false;
+    QStringList lines;
+    ClaudeQuota quota;
+    int rem5h=-1,rem7d=-1;
+    QString quotaText5h=QStringLiteral("—"),quotaText7d=QStringLiteral("—");
+    QString quotaDetail=QStringLiteral("Claude 用量：暂无数据");
+    int labelWidth=0,valueWidth=0,thermalWidth=0,numberWidth=0,unitWidth=0,networkX=0;
+    int quotaWidth=0,quotaX=0;
 };
 class Cluster final : public QWidget {
 public:
     explicit Cluster(QWidget *date,QWidget *parent):QWidget(parent),calendar(date) {
         setObjectName("aiStationCluster");setProperty("stationStyle","minimal");setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Expanding);setMouseTracking(true);
         auto *layout=new QHBoxLayout(this);layout->setContentsMargins(10,0,2,0);layout->setSpacing(0);
-        readout=new Readout(this);layout->addWidget(readout);face=new MinimalClock(date,this);
+        readout=new Readout(this);readout->onRefreshQuota=[this]{fetchClaudeQuota();};layout->addWidget(readout);face=new MinimalClock(date,this);
         layout->addWidget(date,0,Qt::AlignVCenter);date->show();layout->addSpacing(18);
         orb=new Orb(this);layout->addWidget(orb,0,Qt::AlignVCenter);
         readout->installEventFilter(this);date->installEventFilter(this);
         minute.setSingleShot(true);minute.setTimerType(Qt::PreciseTimer);
         connect(&minute,&QTimer::timeout,this,[this]{refreshClock();});
+        quotaTimer.setInterval(60000);
+        connect(&quotaTimer,&QTimer::timeout,this,[this]{fetchClaudeQuota();});
         connect(&ResourceHub::instance()->frames,&ResourceFrames::available,this,[this](const QJsonObject &v){
             if(!isVisible()||readout->isHidden())return;
             StationMetrics::Thermal heat;heat.current=v["temperature"].toDouble(-1);heat.peak=v["peak"].toDouble(-1);
@@ -915,11 +1087,137 @@ public:
         });
         syncChannels();
     }
+    ~Cluster() override {
+        if (auto *proc = quotaProc.data()) {
+            quotaProc = nullptr;
+            proc->disconnect(this);
+            if (proc->state() != QProcess::NotRunning) {
+                proc->setParent(QCoreApplication::instance());
+                connect(proc, &QProcess::stateChanged, proc, [proc](QProcess::ProcessState state) {
+                    if (state == QProcess::NotRunning) proc->deleteLater();
+                });
+                proc->kill();
+            } else {
+                proc->deleteLater();
+            }
+        }
+    }
+    void clearQuota(){quotaTime={};readout->setQuota(ClaudeQuota{});}
+    // One missed refresh keeps the last reading; a long outage must not.
+    void quotaFailed(){
+        const qint64 age=quotaTime.isValid()?quotaTime.secsTo(QDateTime::currentDateTime()):-1;
+        if(age<0||age>=15*60)clearQuota();
+    }
+    void fetchClaudeQuota(){
+        if(!isVisible()||!claudeQuotaEnabled()||quotaProc)return;
+        constexpr qint64 kMaxQuotaBytes = 262144;
+        const QString envPath=QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
+            +QStringLiteral("/ukui/claude-quota.env");
+        QFile f(envPath);
+        if(!f.open(QIODevice::ReadOnly|QIODevice::Text)){clearQuota();return;}
+        QString url,key;
+        while(!f.atEnd()){
+            const QString line=QString::fromUtf8(f.readLine()).trimmed();
+            if(line.isEmpty()||line.startsWith(QLatin1Char('#')))continue;
+            const int eq=line.indexOf(QLatin1Char('='));
+            if(eq<=0)continue;
+            const QString k=line.left(eq).trimmed();
+            QString v=line.mid(eq+1).trimmed();
+            if(v.size()>=2&&((v.front()==QLatin1Char('"')&&v.back()==QLatin1Char('"'))||(v.front()==QLatin1Char('\'')&&v.back()==QLatin1Char('\''))))
+                v=v.mid(1,v.size()-2);
+            if(k==QStringLiteral("MAGPIE_QUOTA_URL"))url=v;
+            else if(k==QStringLiteral("MAGPIE_QUOTA_KEY"))key=v;
+        }
+        if(url.isEmpty()||containsControlChar(url)||containsControlChar(key)){clearQuota();return;}
+        const QUrl parsed(url);
+        if(parsed.isLocalFile()){
+            const QByteArray payload=readLocalQuotaFile(parsed.toLocalFile(),kMaxQuotaBytes);
+            const auto q=!payload.isEmpty()?ClaudeQuota::parse(payload):ClaudeQuota{};
+            if(q.valid){quotaTime=QDateTime::currentDateTime();readout->setQuota(q);}
+            else quotaFailed();
+            return;
+        }
+        const QString scheme=parsed.scheme().toLower();
+        const bool allowedHttps=(scheme==QStringLiteral("https"));
+        const bool allowedLoopbackHttp=(scheme==QStringLiteral("http")&&isLoopbackHost(parsed.host()));
+        if(!parsed.isValid()||parsed.host().isEmpty()||(!allowedHttps&&!allowedLoopbackHttp)){
+            quotaFailed();
+            return;
+        }
+        auto *proc=new QProcess(this);
+        quotaProc=proc;
+        auto buffer=std::make_shared<QByteArray>();
+        auto overflow=std::make_shared<bool>(false);
+        auto finishedHandled=std::make_shared<bool>(false);
+        auto *timeout=new QTimer(proc);
+        timeout->setSingleShot(true);
+        timeout->start(6000);
+        const QByteArray cfgBytes=([&]{
+            QString cfg=QStringLiteral("url = \"%1\"\n").arg(escapeCurlConfig(url));
+            if(!key.isEmpty())
+                cfg+=QStringLiteral("header = \"Authorization: Bearer %1\"\n").arg(escapeCurlConfig(key));
+            return cfg.toUtf8();
+        })();
+        connect(timeout,&QTimer::timeout,proc,[proc]{
+            if(proc->state()!=QProcess::NotRunning)proc->kill();
+        });
+        connect(proc,&QProcess::started,this,[proc,cfgBytes]{
+            proc->write(cfgBytes);
+            proc->closeWriteChannel();
+        });
+        connect(proc,&QProcess::readyReadStandardOutput,this,[proc,buffer,overflow,kMaxQuotaBytes]{
+            const QByteArray chunk=proc->readAllStandardOutput();
+            if(buffer->size()+chunk.size()>kMaxQuotaBytes){
+                *overflow=true;
+                proc->kill();
+                return;
+            }
+            buffer->append(chunk);
+        });
+        connect(proc,&QProcess::errorOccurred,this,[this,proc,finishedHandled](QProcess::ProcessError err){
+            if(err!=QProcess::FailedToStart||*finishedHandled)return;
+            *finishedHandled=true;
+            quotaFailed();
+            if(quotaProc==proc)quotaProc=nullptr;
+            proc->deleteLater();
+        });
+        connect(proc,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,
+                [this,proc,buffer,overflow,finishedHandled,kMaxQuotaBytes](int exitCode,QProcess::ExitStatus exitStatus){
+            if(*finishedHandled)return;
+            *finishedHandled=true;
+            const QByteArray tail=proc->readAllStandardOutput();
+            if(buffer->size()+tail.size()>kMaxQuotaBytes)*overflow=true;
+            else buffer->append(tail);
+            const auto q=!*overflow && exitStatus==QProcess::NormalExit && exitCode==0
+                ? ClaudeQuota::parse(*buffer) : ClaudeQuota{};
+            if(q.valid){quotaTime=QDateTime::currentDateTime();readout->setQuota(q);}
+            else quotaFailed();
+            if(quotaProc==proc)quotaProc=nullptr;
+            proc->deleteLater();
+        });
+        const QString proto=allowedHttps?QStringLiteral("=https"):QStringLiteral("=http");
+        proc->start(QStringLiteral("/usr/bin/curl"),{
+            QStringLiteral("--disable"),
+            QStringLiteral("-fsS"),
+            QStringLiteral("--proto"),proto,
+            QStringLiteral("--proto-redir"),QStringLiteral("=https"),
+            QStringLiteral("--max-redirs"),QStringLiteral("3"),
+            QStringLiteral("--max-time"),QStringLiteral("4"),
+            QStringLiteral("--max-filesize"),QString::number(kMaxQuotaBytes),
+            QStringLiteral("-K"),QStringLiteral("-")
+        });
+    }
     void syncChannels(){
         auto enabled=[](const char *key){const auto v=qApp->property(key);return !v.isValid()||v.toBool();};
-        const bool heat=enabled("liquidDockTemperature"),net=enabled("liquidDockBandwidth");
-        readout->setChannels(heat,net);
+        const bool heat=enabled("liquidDockTemperature"),net=enabled("liquidDockBandwidth"),quota=claudeQuotaEnabled();
+        readout->setChannels(heat,net,quota);
         ResourceHub::instance()->demand(this,isVisible()?((heat?ResourceHub::Thermal:0)|(net?ResourceHub::Network:0)):0);
+        if(isVisible()&&quota){
+            if(!quotaTimer.isActive())quotaTimer.start(60000);
+            fetchClaudeQuota();
+        }else{
+            quotaTimer.stop();
+        }
         if (auto *l = layout()) l->activate();
         updateGeometry();
         if (auto *p = parentWidget()) {
@@ -951,7 +1249,7 @@ protected:
         orb->refreshPet();
         refreshClock();syncChannels();
     }
-    void hideEvent(QHideEvent *) override {minute.stop();ResourceHub::instance()->demand(this,0);}
+    void hideEvent(QHideEvent *) override {minute.stop();quotaTimer.stop();ResourceHub::instance()->demand(this,0);}
     void enterEvent(QEvent *event) override {update();QWidget::enterEvent(event);}
     void leaveEvent(QEvent *event) override {update();QWidget::leaveEvent(event);}
     bool eventFilter(QObject *,QEvent *event) override {if(event->type()==QEvent::Enter||event->type()==QEvent::Leave||event->type()==QEvent::MouseMove)update();return false;}
@@ -966,7 +1264,7 @@ protected:
     }
 private:
     QPointer<QWidget> calendar;Orb *orb=nullptr;MinimalClock *face=nullptr;
-    Readout *readout;QTimer minute;
+    Readout *readout;QTimer minute;QTimer quotaTimer;QPointer<QProcess> quotaProc;QDateTime quotaTime;
 };
 class DesktopCorner final : public QAbstractButton {
 public:
@@ -1217,7 +1515,7 @@ void PanelAiStation::queueCalendarEdit(QWidget *calendar,const QString &id) {
 bool PanelAiStation::eventFilter(QObject *o,QEvent *e) {
     if(o==qApp && e->type()==QEvent::DynamicPropertyChange){
         const auto key=static_cast<QDynamicPropertyChangeEvent*>(e)->propertyName();
-        if(key=="liquidDockTemperature" || key=="liquidDockBandwidth")
+        if(key=="liquidDockTemperature" || key=="liquidDockBandwidth" || key=="liquidDockClaudeQuota")
             for(auto w:widgets)if(w)static_cast<Cluster*>(w.data())->syncChannels();
         if(key=="liquidHideOemAssistant")
             syncOemAssistants();

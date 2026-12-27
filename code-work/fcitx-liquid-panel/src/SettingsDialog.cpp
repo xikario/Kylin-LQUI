@@ -21,6 +21,7 @@
 #include <QScrollArea>
 #include <QDialogButtonBox>
 #include <QComboBox>
+#include <QPlainTextEdit>
 #include <QMessageBox>
 #include <QScreen>
 #include <QGuiApplication>
@@ -106,6 +107,41 @@ SettingsDialog::SettingsDialog(CandidateWindow &live,QWidget *parent)
         auto *scroll=new QScrollArea; scroll->setWidgetResizable(true); scroll->setWidget(page);
         tabs->addTab(scroll,names[i]);
     }
+    auto *orderingPage = new QWidget;
+    auto *orderingForm = new QFormLayout(orderingPage);
+    orderingForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    m_sortMode = new QComboBox(orderingPage);
+    m_sortMode->setObjectName("rimeSortMode");
+    m_sortMode->addItem(QStringLiteral("智能调频 — 频率与最近选择综合（默认）"), "smart");
+    m_sortMode->addItem(QStringLiteral("高频稳定 — 保留词频学习，关闭语境联想波动"), "frequency");
+    m_sortMode->addItem(QStringLiteral("固定词典顺序 — 关闭动态调频，常用词始终排前"), "fixed");
+    orderingForm->addRow(QStringLiteral("候选排序规则"), m_sortMode);
+    m_pinnedRules = new QPlainTextEdit(orderingPage);
+    m_pinnedRules->setObjectName("rimePinnedRules");
+    m_pinnedRules->setPlaceholderText(QStringLiteral("youxi=游戏 有戏"));
+    orderingForm->addRow(QStringLiteral("置顶候选"), m_pinnedRules);
+    const QString pinnedHelp = QStringLiteral("每行一条，例如 youxi=游戏 有戏。编码与候选词之间用 =、冒号或 Tab，"
+        "候选词之间用空格或逗号；以 # 开头的行是注释。清空后取消置顶，不会修改自定义短语。");
+    m_pinnedRules->setToolTip(pinnedHelp);
+    auto *orderingHelp = new QLabel(pinnedHelp, orderingPage);
+    orderingHelp->setObjectName("rimeOrderingHelp");
+    orderingHelp->setWordWrap(true);
+    orderingForm->addRow(orderingHelp);
+    m_orderingLoaded = loadRimeOrdering(m_rimeOrdering);
+    if (m_orderingLoaded) {
+        m_sortMode->setCurrentIndex(m_sortMode->findData(m_rimeOrdering.sortMode));
+        m_pinnedRules->setPlainText(m_rimeOrdering.pinnedRules);
+    } else {
+        m_sortMode->setEnabled(false);
+        m_pinnedRules->setEnabled(false);
+        orderingHelp->setText(QStringLiteral("无法读取 Rime 候选排序，请检查配置后重新打开设置。"));
+    }
+    connect(m_sortMode, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { changed(); });
+    connect(m_pinnedRules, &QPlainTextEdit::textChanged, this, [this] { changed(true); });
+    auto *orderingScroll = new QScrollArea;
+    orderingScroll->setWidgetResizable(true);
+    orderingScroll->setWidget(orderingPage);
+    tabs->addTab(orderingScroll, QStringLiteral("候选排序"));
     auto *previewTitle=new QLabel(QStringLiteral("候选窗示例预览"));
     previewTitle->setWordWrap(true); layout->addWidget(previewTitle);
     auto *scroll=new QScrollArea; scroll->setObjectName("previewScroll"); scroll->setMinimumHeight(180);
@@ -158,7 +194,7 @@ SettingsDialog::SettingsDialog(CandidateWindow &live,QWidget *parent)
     setProperty("settingsCommit", "applySettings");
     setProperty("lquiDiscardOnLeave", true);
     QVariantList uiGroups;
-    for(const auto &group:QList<QPair<QString,QString>>{{"setup","使用前"},{"options","候选窗设置"},{"preview","示例预览"},{"actions",""}})
+    for(const auto &group:QList<QPair<QString,QString>>{{"setup","使用前"},{"options","候选窗设置"},{"Ordering","候选排序"},{"preview","示例预览"},{"actions",""}})
         uiGroups.append(QVariantMap{{"key",group.first},{"title",group.second},{"order",uiGroups.size()*10},{"columns",1}});
     setProperty("settingsUiGroups",uiGroups);
     const auto mark=[](QWidget *widget,const QString &group,int order,const QString &role){
@@ -169,6 +205,8 @@ SettingsDialog::SettingsDialog(CandidateWindow &live,QWidget *parent)
     mark(installHint,"setup",0,"warning");mark(intro,"setup",1,"help");mark(presets,"options",0,"control");
     mark(tabs->tabBar(),"options",1,"control");int controlOrder=10;
     for(const auto &field:candidateFields())mark(m_controls.value(field.key),"options",controlOrder++,"control");
+    mark(m_sortMode,"Ordering",0,"control");mark(m_pinnedRules,"Ordering",1,"control");
+    mark(orderingHelp,"Ordering",2,"help");
     mark(previewTitle,"preview",0,"heading");mark(background,"preview",1,"control");mark(m_preview,"preview",2,"preview");mark(m_status,"preview",3,"status");
     mark(reset,"actions",0,"action");mark(apply,"actions",1,"action");mark(save,"actions",2,"action");mark(cancel,"actions",3,"action");
 }
@@ -209,7 +247,7 @@ void SettingsDialog::changed(bool coalescePreview) {
         const QSignalBlocker block(width);
         width->setValue(m_draft.maxWindowWidth);
     }
-    bool dirty = false;
+    bool dirty = orderingDirty();
     for (const auto &field : candidateFields()) {
         if (field.get(m_draft) != field.get(m_live.config())) { dirty = true; break; }
     }
@@ -225,6 +263,13 @@ void SettingsDialog::flushPreview() {
     m_preview->setConfiguration(m_draft);
     m_preview->refresh();
     m_preview->repaint();
+}
+RimeOrdering SettingsDialog::orderingDraft() const {
+    return {m_sortMode->currentData().toString(), m_pinnedRules->toPlainText()};
+}
+bool SettingsDialog::orderingDirty() const {
+    const auto draft = orderingDraft();
+    return m_orderingLoaded && (draft.sortMode != m_rimeOrdering.sortMode || draft.pinnedRules != m_rimeOrdering.pinnedRules);
 }
 void SettingsDialog::resetDefaults() {
     m_draft=CandidateConfig();
@@ -247,15 +292,20 @@ bool SettingsDialog::applySettings() {
     }
     setProperty("settingsIssue", QString());
     setProperty("settingsApplyBusy", true);
-    const QJsonObject payload{{"appearance",QString::fromUtf8(file.readAll())},{"pageSize",m_draft.pageSize},{"pinyin",m_draft.showCandidatePinyin}};
+    QJsonObject payload{{"appearance",QString::fromUtf8(file.readAll())},{"pageSize",m_draft.pageSize},{"pinyin",m_draft.showCandidatePinyin}};
+    const auto ordering = orderingDraft();
+    if (orderingDirty()) {
+        payload["sortMode"] = ordering.sortMode;
+        payload["pinnedRules"] = ordering.pinnedRules;
+    }
     const CandidateConfig pending=m_draft;
     m_saving=true;setEnabled(false);m_status->setText(QStringLiteral("正在保存外观与 Rime 配置…"));
     auto *process=new QProcess(this);auto *timer=new QTimer(process);timer->setSingleShot(true);
     auto completed=std::make_shared<bool>(false);
-    auto finish=[this,process,timer,pending,completed](bool ok){
+    auto finish=[this,process,timer,pending,ordering,completed](bool ok){
         if(*completed)return;*completed=true;timer->stop();m_saving=false;setEnabled(true);
         const auto result=QJsonDocument::fromJson(process->readAllStandardOutput()).object();
-        if(ok){m_live.setConfiguration(pending);if(result.value("changed").toBool())emit m_live.rimeSettingsChanged();m_status->setText(QStringLiteral("已保存并应用；无需重启输入法。"));}
+        if(ok){if(m_orderingLoaded)m_rimeOrdering=ordering;m_live.setConfiguration(pending);if(result.value("changed").toBool())emit m_live.rimeSettingsChanged();m_status->setText(QStringLiteral("已保存并应用；无需重启输入法。"));}
         else m_status->setText(QStringLiteral("配置未保存，原配置已保留。请重试；若曾中断保存，下次保存会先恢复配置。\n")+QString::fromUtf8(process->readAllStandardError()).left(500));
         setProperty("settingsApplyBusy", false);
         setProperty("settingsDirty", !ok);
@@ -266,8 +316,7 @@ bool SettingsDialog::applySettings() {
     connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[finish](int code,QProcess::ExitStatus status){finish(status==QProcess::NormalExit&&code==0);});
     connect(process,&QProcess::errorOccurred,this,[finish](QProcess::ProcessError error){if(error==QProcess::FailedToStart)finish(false);});
     connect(timer,&QTimer::timeout,process,[process]{process->kill();});
-    const QString helper=QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../manage.py");
-    process->start("/usr/bin/python3",{helper,"save-settings"});
+    process->start("/usr/bin/python3",{rimeSettingsHelper(),"save-settings"});
     process->write(QJsonDocument(payload).toJson(QJsonDocument::Compact));process->closeWriteChannel();timer->start(15000);
     return true;
 }

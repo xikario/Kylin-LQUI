@@ -1,4 +1,6 @@
 """Installer transactions against an isolated home and fake system files."""
+import base64
+import hashlib
 import importlib.util
 import os
 import json
@@ -34,6 +36,33 @@ class InstallTest(unittest.TestCase):
 
     def run_install(self, direct=False):
         return installer.install(self.root, self.home, self.desktop, self.binary, direct_login=direct)
+
+    def test_system_panel_manifest_includes_available_abi_libraries(self):
+        fixture = self.base / 'libs'
+        fixture.mkdir()
+        deps = [fixture / soname for soname in ('libKF5WindowSystem.so.5',
+                'libkysdk-waylandhelper.so.1', 'libQt5DBus.so.5')]
+        other = fixture / 'libQt5DBus.so.5.12.12'
+        for dep in (*deps[:2], other):
+            dep.write_bytes(dep.name.encode())
+        deps[2].symlink_to(other.name)
+        plugin = fixture / 'libpanel-plugin.so'
+        plugin.write_bytes(b'plugin')
+        mock_binary = Path('/usr/bin/ukui-panel')
+        read_bytes = Path.read_bytes
+        (self.root / 'scripts/ukui-panel-liquid').write_bytes(b'@LQUI_HOST_MANIFEST@')
+        ldd = f'{deps[0].name} => {deps[0]} (0x123)\n{deps[2].name} => not found\n'
+        ldconfig = '\n'.join(f'{dep.name} (libc6) => {dep}' for dep in deps[1:])
+        ldconfig += f'\nlibkysdk-waylandhelper.so.2 (libc6) => {fixture}/missing.so'
+        with patch.object(Path, 'read_bytes', lambda path: read_bytes(self.binary if path == mock_binary else path)), \
+             patch.object(Path, 'glob', return_value=[plugin]), \
+             patch.object(installer.subprocess, 'check_output', side_effect=[ldd, ldconfig]) as probe:
+            plan, binary_hash = installer.prepare(self.root, self.home, self.desktop, mock_binary)
+        host = json.loads(base64.b64decode(plan[1][1]))
+        self.assertEqual(probe.call_args_list[0].args[0], ['/usr/bin/ldd', str(mock_binary)])
+        self.assertEqual(host, {str(mock_binary): binary_hash, **{
+            str(dep): hashlib.sha256(dep.read_bytes()).hexdigest() for dep in (*deps, plugin)
+        }})
 
     def test_optional_login_and_restore(self):
         for name in ('restore.py', 'panel-login.py'):

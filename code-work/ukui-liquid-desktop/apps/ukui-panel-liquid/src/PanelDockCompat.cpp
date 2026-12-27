@@ -1,4 +1,5 @@
 #include "PanelDockCompat.h"
+#include "TaskButtonAbi.h"
 #include "PanelLayoutCompat.h"
 #include "DockIndicatorState.h"
 #include "DockIconPaint.h"
@@ -48,36 +49,10 @@ bool gridMatches(QLayout *layout,QSize size) {
     return !minimum||!maximum||(minimum(layout)==size&&maximum(layout)==size);
 }
 void *native(QObject *object,const char *name) {
-    if(void *symbol=dlsym(RTLD_DEFAULT,name))return symbol;
-    Dl_info info{};if(!object||!dladdr(object->metaObject(),&info)||!info.dli_fname)return nullptr;
-    void *module=dlopen(info.dli_fname,RTLD_LAZY|RTLD_NOLOAD);if(!module)return nullptr;
-    void *symbol=dlsym(module,name);dlclose(module);return symbol;
+    return LquiTaskButtonAbi::resolveNativeSymbol(object,name);
 }
-// V10 returns QVariant by value. V11 returns const QVariant& through WindowProxy::getId().
-// The mangled name is identical, so the host ABI has to be detected before the call.
 qulonglong taskButtonWindowId(const QWidget *button) {
-    if(!button)return 0;
-    void *symbol=native(const_cast<QWidget*>(button),"_ZNK14UKUITaskButton8windowIdEv");
-    if(!symbol)return 0;
-    static int abi=0;
-    if(!abi){
-        abi=1;
-        Dl_info info{};
-        if(dladdr(symbol,&info)&&info.dli_fname){
-            void *module=dlopen(info.dli_fname,RTLD_LAZY|RTLD_NOLOAD);
-            if(!module)module=dlopen(info.dli_fname,RTLD_LAZY|RTLD_LOCAL);
-            if(module){
-                if(dlsym(module,"_ZNK11WindowProxy5getIdEv"))abi=2;
-                dlclose(module);
-            }
-        }
-        if(abi==1&&dlsym(RTLD_DEFAULT,"_ZNK11WindowProxy5getIdEv"))abi=2;
-    }
-    if(abi==2){
-        const auto *id=reinterpret_cast<const QVariant *(*)(const QWidget*)>(symbol)(button);
-        return id?id->toULongLong():0;
-    }
-    return reinterpret_cast<QVariant (*)(const QWidget*)>(symbol)(button).toULongLong();
+    return LquiTaskButtonAbi::windowId(button);
 }
 constexpr int trayQuietMs=2200; // blank frames in an uninterrupted reminder are about 1s apart
 constexpr int flashHalfPeriodMs=500;
@@ -412,7 +387,7 @@ bool PanelDockCompat::handleBubbleEvent(QObject *object, QEvent *event)
                     w->move(-10000,-10000);
                     m_hidingNativeTip=false;
                     QPointer<QWidget> tip(w);
-                    QTimer::singleShot(0,w,[this,tip]{
+                    QTimer::singleShot(0,this,[this,tip]{
                         if(!tip||m_hidingNativeTip)return;
                         QWidget *under=QApplication::widgetAt(QCursor::pos());
                         const bool allowTray=under&&isTrayOrSystemControl(under,m_panel)
@@ -855,7 +830,7 @@ bool PanelDockCompat::eventFilter(QObject *object,QEvent *event) {
     if(!m_panel)return false;
     if(object==qApp&&event->type()==QEvent::DynamicPropertyChange){
         const auto name=static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName();
-        if(name=="liquidDockTemperature"||name=="liquidDockBandwidth"||name=="liquidHideOemAssistant")schedule();
+        if(name=="liquidDockTemperature"||name=="liquidDockBandwidth"||name=="liquidDockClaudeQuota"||name=="liquidHideOemAssistant")schedule();
         return false;
     }
     if(object==m_panel&&event->type()==QEvent::DynamicPropertyChange){

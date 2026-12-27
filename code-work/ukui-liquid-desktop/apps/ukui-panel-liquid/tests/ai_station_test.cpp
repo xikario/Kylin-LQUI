@@ -4,6 +4,7 @@
 #include "StartQilinScenes.h"
 #include "PanelAiStation.h"
 #include "StationMetrics.h"
+#include "ClaudeQuota.h"
 #include <QtTest>
 #include <QApplication>
 #include <QAbstractButton>
@@ -14,6 +15,9 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QLabel>
+#include <QProcess>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QPushButton>
 #include <QScreen>
 #include <QTemporaryDir>
@@ -80,6 +84,22 @@ class StationTest:public QObject {
     QTemporaryDir cacheHome;
     static void write(const QString &path,const QByteArray &data){QDir().mkpath(QFileInfo(path).path());QFile f(path);QVERIFY(f.open(QIODevice::WriteOnly));f.write(data);}
 private slots:
+    void claudeQuotaWindows() {
+        QCOMPARE(ClaudeQuota::windowKind("5h"),5);QCOMPARE(ClaudeQuota::windowKind("7d"),7);
+        QCOMPARE(ClaudeQuota::windowKind("7 天"),7);QCOMPARE(ClaudeQuota::windowKind("opus 4.5 7d"),7);
+        QCOMPARE(ClaudeQuota::windowKind("15m"),0);QCOMPARE(ClaudeQuota::windowKind("monthly"),0);
+        const auto window=[](const char *name,int used){return QJsonObject{{"name",name},{"used",used},{"remaining",100-used}};};
+        const auto json=[](const QJsonArray &windows){return QJsonDocument(QJsonObject{{"data",QJsonArray{
+            QJsonObject{{"provider","other"},{"windows",QJsonArray{QJsonObject{{"name","5h"},{"used",99}}}}},
+            QJsonObject{{"provider","claude"},{"windows",windows}}}}}).toJson();};
+        // A model-specific window never replaces the plain one, in any order.
+        for(const auto &windows:{QJsonArray{window("5h",20),window("7d",30),window("7d opus",90)},
+                                 QJsonArray{window("7d opus",90),window("7d",30),window("5h",20)}}) {
+            const auto q=ClaudeQuota::parse(json(windows));
+            QVERIFY(q.valid);QCOMPARE(q.rem5h,80);QCOMPARE(q.rem7d,70);
+        }
+        QVERIFY(!ClaudeQuota::parse("not json").valid);QVERIFY(!ClaudeQuota::parse(json({})).valid);
+    }
     void initTestCase(){
         QVERIFY(cacheHome.isValid());
         QVERIFY(qputenv("XDG_CACHE_HOME",cacheHome.path().toUtf8()));
@@ -414,6 +434,49 @@ private slots:
         panel.move(oldPosition);QTRY_COMPARE(cluster->layout()->contentsMargins().right(),2);
         auto *readout=cluster->findChild<QWidget*>("aiStationReadout");QVERIFY(readout);QCOMPARE(readout->property("stationStyle").toString(),QString("minimal"));
         QCOMPARE(calendar->height(),36);QTRY_VERIFY(readout->geometry().right()<calendar->geometry().left());QVERIFY(readout->width()<170);
+        {
+            // Real refresh path against a local file, without any network.
+            QTemporaryDir quotaHome;QVERIFY(quotaHome.isValid());QDir().mkpath(quotaHome.path()+"/ukui");
+            const auto oldConfig=qgetenv("XDG_CONFIG_HOME");qputenv("XDG_CONFIG_HOME",quotaHome.path().toUtf8());
+            const QString reply=quotaHome.path()+"/reply.json",env=quotaHome.path()+"/ukui/claude-quota.env";
+            const auto write=[](const QString &path,const QByteArray &body){QFile f(path);return f.open(QIODevice::WriteOnly)&&f.write(body)==body.size();};
+            const auto refresh=[&]{qApp->setProperty("liquidDockClaudeQuota",false);qApp->setProperty("liquidDockClaudeQuota",true);};
+            const auto idle=[&]{return cluster->findChildren<QProcess*>().isEmpty();};
+            QVERIFY(write(env,"MAGPIE_QUOTA_URL=file://"+reply.toUtf8()+"\n"));
+            QVERIFY(write(reply,R"({"data":[{"provider":"claude","windows":[{"name":"5h","used":20,"remaining":80},{"name":"7d","used":30,"remaining":70}]}]})"));
+            refresh();QTRY_VERIFY(readout->accessibleDescription().contains("80%"));QVERIFY(readout->accessibleDescription().contains("70%"));QTRY_VERIFY(idle());
+            QVERIFY(QFile::remove(reply));
+            refresh();QVERIFY(idle());
+            QVERIFY2(readout->accessibleDescription().contains("80%"),"one failed refresh keeps the last quota");
+            // Serve a different quota over loopback and observe the real curl
+            // request, including its credential, before completing the refresh.
+            QTcpServer server;
+            QVERIFY(server.listen(QHostAddress::LocalHost));
+            QByteArray request;
+            const QByteArray quota = R"({"data":[{"provider":"claude","windows":[{"name":"5h","used":35,"remaining":65},{"name":"7d","used":45,"remaining":55}]}]})";
+            connect(&server,&QTcpServer::newConnection,&server,[&]{
+                auto *socket=server.nextPendingConnection();
+                connect(socket,&QTcpSocket::readyRead,&server,[&,socket]{
+                    request+=socket->readAll();
+                    if(!request.contains("\r\n\r\n"))return;
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+                                  +QByteArray::number(quota.size())+"\r\n\r\n"+quota);
+                    socket->disconnectFromHost();
+                });
+            });
+            QVERIFY(write(env,"MAGPIE_QUOTA_URL=http://127.0.0.1:"+QByteArray::number(server.serverPort())
+                              +"/quota\nMAGPIE_QUOTA_KEY=loopback-fixture\n"));
+            refresh();QVERIFY(!idle());
+            QTRY_VERIFY(readout->accessibleDescription().contains("65%"));
+            QVERIFY(readout->accessibleDescription().contains("55%"));
+            QVERIFY(request.startsWith("GET /quota HTTP/"));
+            QVERIFY(request.toLower().contains("\r\nauthorization: bearer loopback-fixture\r\n"));
+            QTRY_VERIFY(idle());
+            QVERIFY(QFile::remove(env));
+            refresh();QVERIFY2(!readout->accessibleDescription().contains("65%"),"removing the configuration clears the quota");
+            qApp->setProperty("liquidDockClaudeQuota",false);
+            if(oldConfig.isNull())qunsetenv("XDG_CONFIG_HOME");else qputenv("XDG_CONFIG_HOME",oldConfig);
+        }
         QEvent enter(QEvent::Enter);QApplication::sendEvent(orb,&enter);QTest::qWait(180);QCOMPARE(fake.calls,0);
         auto *accent=orb->findChild<QWidget*>("aiStationOrbAccent");QVERIFY(accent);QVERIFY(accent->property("animating").toBool());
         QTest::qWait(300);QVERIFY(!accent->property("animating").toBool());QVERIFY(!accent->isVisible());

@@ -136,7 +136,8 @@ QString Inventory::Processes(){
             if(birth(p.pid)==p.startTicks)rows.append(row);
         }
         return QString::fromUtf8(QJsonDocument(rows).toJson(QJsonDocument::Compact));
-    },[request,bus](const QString &rows){bus.send(request.createReply(rows));});
+    },[request,bus](const QString &rows){bus.send(request.createReply(rows));},
+      [request,bus]{bus.send(request.createErrorReply(QDBusError::Failed,"资源采样失败"));});
     if(!started)bus.send(request.createErrorReply(QDBusError::Failed,"资源采样正在退出"));
     return {};
 }

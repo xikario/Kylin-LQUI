@@ -15,9 +15,41 @@
 #include <QUuid>
 #include <memory>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <cerrno>
 #include <unistd.h>
 
 namespace {
+QByteArray readRegularBounded(const QString &path, qint64 maxBytes) {
+    const QByteArray encoded = QFile::encodeName(path);
+    const int fd = ::open(encoded.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return {};
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > maxBytes) {
+        ::close(fd);
+        return {};
+    }
+    QByteArray out;
+    out.reserve(int(qMin<qint64>(st.st_size, maxBytes)));
+    char buf[8192];
+    while (out.size() <= maxBytes) {
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n > 0) {
+            if (out.size() + n > maxBytes) { ::close(fd); return {}; }
+            out.append(buf, int(n));
+        } else if (n == 0) {
+            break;
+        } else if (errno == EINTR) {
+            continue;
+        } else {
+            ::close(fd);
+            return {};
+        }
+    }
+    ::close(fd);
+    return out;
+}
 QString hex(const QString &s){return QString::fromLatin1(s.toUtf8().toHex());}
 QString key(const QJsonValue &id){return QString::fromUtf8(QJsonDocument(QJsonArray{id}).toJson(QJsonDocument::Compact));}
 QJsonArray values(const QJsonArray &options) {
@@ -54,12 +86,17 @@ void AcpClient::discoverModels() {
 void AcpClient::launch() {
     phase=Launching;capabilities={};configOptions={};legacyModels={};legacyModes={};compactCommand.clear();baselineModel.clear();baselineEffort.clear();
     emit status("正在连接 "+settings.cliName+"…");
+    QStringList cmdArgs;
+    if (!Settings::splitCommandArgs(settings.command, &cmdArgs)) {
+        processGone(Settings::invalidCommandMessage());
+        return;
+    }
     const QString helper=QCoreApplication::applicationDirPath()+"/liquid-cli-session";
     unit="liquid-cli-"+QUuid::createUuid().toString(QUuid::Id128)+".scope";
     socketPath=QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)+"/lc-"+QUuid::createUuid().toString(QUuid::Id128)+".sock";
     server=new QLocalServer(this);server->setSocketOptions(QLocalServer::UserAccessOption);
     if(!QFileInfo(helper).isExecutable()||!server->listen(socketPath)){processGone("缺少会话清理组件，未启动后台");return;}
-    connect(server,&QLocalServer::newConnection,this,[this,helper]{
+    connect(server,&QLocalServer::newConnection,this,[this,helper,cmdArgs]() mutable {
         while(server&&server->hasPendingConnections()) {
             auto *connection=server->nextPendingConnection();struct ucred peer{};socklen_t n=sizeof(peer);
             if(getsockopt(int(connection->socketDescriptor()),SOL_SOCKET,SO_PEERCRED,&peer,&n)||peer.uid!=getuid()||peer.pid!=guardPid){connection->deleteLater();continue;}
@@ -77,11 +114,13 @@ void AcpClient::launch() {
             });
             connect(process,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,[this]{processGone(settings.cliName+" 已退出；请检查 CLI 安装和登录配置");});
             connect(process,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){if(e==QProcess::FailedToStart)processGone("无法启动 "+settings.cliName);});
-            QString suffix;
-            if (settings.backend == "deepseek") suffix = " --profile acp";
-            else if (settings.backend == "qwen" || settings.backend == "workbuddy") suffix = " --acp";
-            else if (settings.backend == "commandcode-cli") suffix = " acp";
-            process->start(helper,{"--run",unit,hex(settings.directory),hex("exec "+settings.command+suffix)});
+            if (settings.backend == "deepseek") cmdArgs << QStringLiteral("--profile") << QStringLiteral("acp");
+            else if (settings.backend == "qwen" || settings.backend == "workbuddy") cmdArgs << QStringLiteral("--acp");
+            else if (settings.backend == "commandcode-cli") cmdArgs << QStringLiteral("acp");
+            QStringList guardArgs{QStringLiteral("--run-argv"), unit, hex(settings.directory)};
+            for (const QString &arg : cmdArgs) guardArgs << hex(arg);
+            m_nonJsonLines = 0;
+            process->start(helper, guardArgs);
             phase=Initializing;initialize();
         }
     });
@@ -221,8 +260,9 @@ void AcpClient::runQueued() {
         QJsonArray prompt;if(!queuedText.isEmpty())prompt<<QJsonObject{{"type","text"},{"text",queuedText}};
         if(!queuedImages.isEmpty()&&!capabilities.value("promptCapabilities").toObject().value("image").toBool()){finishTurn("failed","当前 CLI / 模型未声明支持图片输入，请选择支持图片的后台或移除附件");return;}
         for(const auto &path:queuedImages) {
-            QFile f(path);if(!f.open(QIODevice::ReadOnly)||f.size()>20*1024*1024){finishTurn("failed","无法读取图片，或图片超过 20 MiB");return;}
-            const auto bytes=f.readAll();const QString mime=QMimeDatabase().mimeTypeForData(bytes).name();
+            const QByteArray bytes=readRegularBounded(path,20*1024*1024);
+            if(bytes.isEmpty()){finishTurn("failed","无法读取图片，或图片超过 20 MiB");return;}
+            const QString mime=QMimeDatabase().mimeTypeForData(bytes).name();
             if(!mime.startsWith("image/")){finishTurn("failed","附件不是可识别的图片");return;}
             prompt<<QJsonObject{{"type","image"},{"mimeType",mime},{"data",QString::fromLatin1(bytes.toBase64())}};
         }
@@ -251,7 +291,11 @@ void AcpClient::readLines() {
     while(process&&(nl=buffer.indexOf('\n'))>=0) {
         const auto line=buffer.left(nl).trimmed();buffer.remove(0,nl+1);if(line.isEmpty())continue;
         const auto m=QJsonDocument::fromJson(line).object();
-        if(m.value("jsonrpc").toString()!="2.0"){processGone("CLI 输出不是 ACP 数据，请检查启动命令及插件配置");return;}
+        if(m.value("jsonrpc").toString()!="2.0"){
+            if(++m_nonJsonLines>32){processGone("CLI 输出不是 ACP 数据，请检查启动命令及插件配置");return;}
+            continue;
+        }
+        m_nonJsonLines=0;
         const auto id=m.value("id");const QString method=m.value("method").toString();
         if(!method.isEmpty()&&m.contains("id"))serverRequest(id,method,m.value("params").toObject());
         else if(!method.isEmpty())notification(method,m.value("params").toObject());

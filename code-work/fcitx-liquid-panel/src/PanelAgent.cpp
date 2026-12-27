@@ -198,13 +198,13 @@ bool PanelAgent::start() {
 #undef CONNECT_SIGNAL
     // Register methods before claiming the name, so introspection always works.
     if (!m_bus.registerObject(path,this,QDBusConnection::ExportScriptableSlots)) return false;
-    m_backendOwner=m_bus.interface()->serviceOwner(backend).value();
-    if (!m_bus.registerService("org.kde.impanel")) return false;
-    m_backendStarted=true;
     auto *watcher=new QDBusServiceWatcher(backend,m_bus,QDBusServiceWatcher::WatchForOwnerChange,this);
     connect(watcher,&QDBusServiceWatcher::serviceOwnerChanged,this,[this](const QString &,const QString &,const QString &owner){
         handleBackendOwnerChanged(owner);
     });
+    m_backendOwner=m_bus.interface()?m_bus.interface()->serviceOwner(backend).value():QString();
+    if (!m_bus.registerService("org.kde.impanel")) return false;
+    m_backendStarted=true;
     if(!m_keyboardLocks.start()) qWarning()<<"[liquid-candidate] Caps Lock indicator is unavailable";
     refreshTray();
     m_trayProbe.setSingleShot(true);

@@ -66,7 +66,6 @@ void Settings::normalize() {
     if(animation!="none"&&animation!="float"&&animation!="slide")animation="float";
     if(permissions!="config"&&permissions!="ask"&&permissions!="workspace"&&permissions!="full")permissions="config";
     if(!QDir(directory).exists())directory=QDir::homePath();
-    if(command.trimmed().isEmpty()||command.contains(QChar(0)))command=defaultCommand(backend);
     translationLanguage=translationLanguage.trimmed().left(80);if(translationLanguage.isEmpty())translationLanguage="简体中文";
     model=model.trimmed();reasoningEffort=reasoningEffort.trimmed();sessionMode=sessionMode.trimmed();
     quickModel=quickModel.trimmed();if(quickModel.isEmpty())quickModel="gpt-6-luna";
@@ -74,6 +73,83 @@ void Settings::normalize() {
 }
 QString Settings::backendName(const QString &id) {return id=="claude"?QString("Claude Code"):id=="qwen"?QString("千问 Qwen Code"):id=="deepseek"?QString("DeepSeek Harness"):id=="commandcode-cli"?QString("Command Code"):id=="workbuddy"?QString("WorkBuddy Code"):QString("Codex");}
 QString Settings::defaultCommand(const QString &id) {return id=="claude"?QString("claude-agent-acp"):id=="qwen"?QString("qwen"):id=="deepseek"?QString("dsh"):id=="commandcode-cli"?QString("cmd"):id=="workbuddy"?QString("codebuddy"):QString("codex");}
+QString Settings::invalidCommandMessage() {
+    return QStringLiteral("CLI 启动命令为空、引号不匹配或包含不支持的字符；请填写可执行文件和参数，不要使用 Shell 管道、重定向或变量（可执行文件路径开头的 ~/ 和 $HOME 除外）。");
+}
+bool Settings::splitCommandArgs(const QString &command, QStringList *out) {
+    if (out) out->clear();
+    if (command.trimmed().isEmpty() || command.contains(QChar(0))) return false;
+    QStringList args;
+    QString current;
+    bool inSingle = false, inDouble = false, hasToken = false;
+    for (int i = 0; i < command.size(); ++i) {
+        const QChar ch = command.at(i);
+        if (inSingle) {
+            if (ch == QLatin1Char('\'')) inSingle = false;
+            else current.append(ch);
+            continue;
+        }
+        // Only this literal prefix is expanded; no shell or general variable
+        // interpolation is used, and arguments retain their original values.
+        if (ch == QLatin1Char('$') && args.isEmpty() && current.isEmpty()
+            && command.midRef(i, 5) == QLatin1String("$HOME")) {
+            const QChar next = i + 5 < command.size() ? command.at(i + 5) : QChar();
+            if (next.isNull() || next == QLatin1Char('/')
+                || (inDouble ? next == QLatin1Char('"') : next.isSpace())) {
+                current.append(QLatin1String("$HOME"));
+                i += 4;
+                hasToken = true;
+                continue;
+            }
+        }
+        if (inDouble) {
+            if (ch == QLatin1Char('"')) {
+                inDouble = false;
+            } else if (ch == QLatin1Char('\\') && i + 1 < command.size()) {
+                current.append(command.at(++i));
+            } else if (ch == QLatin1Char('$') || ch == QLatin1Char('`')
+                       || ch == QLatin1Char('\n') || ch == QLatin1Char('\r')) {
+                return false;
+            } else {
+                current.append(ch);
+            }
+            continue;
+        }
+        if (ch == QLatin1Char('\'')) {
+            inSingle = true; hasToken = true;
+        } else if (ch == QLatin1Char('"')) {
+            inDouble = true; hasToken = true;
+        } else if (ch == QLatin1Char('\\')) {
+            if (i + 1 >= command.size()) return false;
+            current.append(command.at(++i));
+            hasToken = true;
+        } else if (ch.isSpace()) {
+            if (ch == QLatin1Char('\n') || ch == QLatin1Char('\r')) return false;
+            if (hasToken) {
+                args.append(current);
+                current.clear();
+                hasToken = false;
+            }
+        } else if (ch == QLatin1Char(';') || ch == QLatin1Char('|') || ch == QLatin1Char('&')
+                   || ch == QLatin1Char('`') || ch == QLatin1Char('$')
+                   || ch == QLatin1Char('>') || ch == QLatin1Char('<')) {
+            return false;
+        } else {
+            current.append(ch);
+            hasToken = true;
+        }
+    }
+    if (inSingle || inDouble) return false;
+    if (hasToken) args.append(current);
+    if (args.isEmpty() || args.first().isEmpty()) return false;
+    auto &program = args.first();
+    if (program.startsWith(QLatin1String("~/")))
+        program.replace(0, 1, QDir::homePath());
+    else if (program == QLatin1String("$HOME") || program.startsWith(QLatin1String("$HOME/")))
+        program.replace(0, 5, QDir::homePath());
+    if (out) *out = args;
+    return true;
+}
 void Settings::selectBackend(const QString &requested) {
     const auto id=requested=="commandcode"?QStringLiteral("commandcode-cli"):requested;
     if(id==backend)return;

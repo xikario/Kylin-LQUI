@@ -37,8 +37,8 @@ int main(int argc,char **argv)
     qputenv("UKUI_FENCES_GLASS_NO_GL","1");
     qputenv("UKUI_LIQUID_GLASS_NO_GL","1");
     auto bus=QDBusConnection::sessionBus();
-    const auto running=[&]{return bus.interface()->isServiceRegistered("org.ukui.AiSpace").value();};
-    const auto quit=[&]{bus.call(QDBusMessage::createMethodCall("org.ukui.AiSpace","/aiSpace","org.ukui.AiSpace","quit"));};
+    const auto running=[&]{return bus.interface()->isServiceRegistered("io.github.xikario.AiSpace").value();};
+    const auto quit=[&]{bus.call(QDBusMessage::createMethodCall("io.github.xikario.AiSpace","/aiSpace","io.github.xikario.AiSpace","quit"));};
     const auto check=[&](bool value,const char *label){
         std::fprintf(value?stdout:stderr,"%s: %s\n",value?"PASS":"FAIL",label);
         if(!value && running()) quit();

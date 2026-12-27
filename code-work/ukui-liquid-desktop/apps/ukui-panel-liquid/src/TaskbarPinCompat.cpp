@@ -1,4 +1,5 @@
 #include "TaskbarPinCompat.h"
+#include "TaskButtonAbi.h"
 #include "LiquidDialog.h"
 #include "DesktopLaunchCompat.h"
 #include <QAbstractButton>
@@ -274,11 +275,10 @@ bool TaskbarPinCompat::eventFilter(QObject *object,QEvent *event) {
 }
 void TaskbarPinCompat::routePinnedLaunch(QWidget *widget) {
     if(widget->property("liquidPinnedLaunchRouted").toBool())return;
-    auto window=native<QVariant (*)(QWidget *)>(widget,"_ZNK14UKUITaskButton8windowIdEv");
     auto *button=qobject_cast<QAbstractButton *>(widget);
     QWidget *group=ancestor(widget->parentWidget(),"UKUITaskGroup");
     bool numeric=false;
-    const qulonglong id=window?window(widget).toULongLong(&numeric):0;
+    const qulonglong id=LquiTaskButtonAbi::windowId(widget,&numeric);
     if(!button || !group || !numeric || id!=0 || buttonDesktop(widget).isEmpty())return;
     // This OEM's quick-launch clicked lambda dereferences a constructor-local
     // shared_ptr after it has expired (confirmed crash in execAction after a
@@ -329,8 +329,7 @@ void TaskbarPinCompat::toggle(QWidget *button) {
     const bool generated=TaskbarPin::desktopEntry(path).value("X-UKUI-Liquid-Pinned")=="true";
     const bool valid=TaskbarPin::validDesktop(path);
     if(!pinned && (generated || !valid)) {
-        auto window=native<QVariant (*)(QWidget *)>(button,"_ZNK14UKUITaskButton8windowIdEv");
-        identity=TaskbarPin::windowIdentity(window?window(button).toULongLong():0);
+        identity=TaskbarPin::windowIdentity(LquiTaskButtonAbi::windowId(button));
     }
     if(!pinned && (!valid || (generated && !matchesGeneratedLauncher(TaskbarPin::desktopEntry(path),identity)))) {
         path=TaskbarPin::findDesktop(identity,applicationDirectories());

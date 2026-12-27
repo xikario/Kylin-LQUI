@@ -117,16 +117,26 @@ class SessionLifetime:
         return None
 
 
+def normalize_display(value):
+    host, sep, rest = value.rpartition(':')
+    if sep and host in ('', 'unix'):
+        parts = rest.split('.')
+        if parts[0].isdigit() and (len(parts) == 1 or (len(parts) == 2 and parts[1] == '0')):
+            return ':' + parts[0]
+    return value
+
+
 def panel_running(exclude_pid=None):
-    display = ('DISPLAY=' + os.environ.get('DISPLAY', '')).encode()
+    target_display = normalize_display(os.environ.get('DISPLAY', ''))
     for proc in Path('/proc').iterdir():
         if not proc.name.isdigit() or int(proc.name) in (os.getpid(), exclude_pid):
             continue
         try:
             if proc.stat().st_uid != os.getuid() or os.readlink(proc / 'exe') != str(PANEL):
                 continue
-            if display in (proc / 'environ').read_bytes().split(b'\0'):
-                return True
+            for entry in (proc / 'environ').read_bytes().split(b'\0'):
+                if entry.startswith(b'DISPLAY=') and normalize_display(entry[8:].decode('utf-8', 'ignore')) == target_display:
+                    return True
         except OSError:
             continue
     return False

@@ -219,7 +219,7 @@ void NextKdeGlassView::startBackdropPreparation()
     const bool lightSurface=m_lightSurface;
     const auto revision=m_backdropRevision;
     struct Result { LiquidMaterial::Prepared material; QImage image; };
-    BackgroundTask::run(this,[source,fast,radius,lightSurface]{
+    if(!BackgroundTask::run(this,[source,fast,radius,lightSurface]{
         Result result;
         if(fast)result.image=fastBackdrop(source,radius,lightSurface);
         else result.material=LiquidMaterial::prepare(source);
@@ -247,7 +247,15 @@ void NextKdeGlassView::startBackdropPreparation()
         m_requestedBackdrop={};
         auto ready=std::move(m_backdropReady);
         if(ready)ready();
-    });
+    },[this,revision] {
+        m_backdropPending=false;
+        if(revision!=m_backdropRevision){startBackdropPreparation();return;}
+        m_requestedBackdrop={};
+        auto ready=std::move(m_backdropReady);
+        if(ready)ready();
+    })) {
+        m_backdropPending=false;
+    }
 }
 
 QImage NextKdeGlassView::controlImage(const QRectF &rect, qreal radius, bool pressed)

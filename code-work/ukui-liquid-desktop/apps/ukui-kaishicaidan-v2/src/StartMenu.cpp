@@ -1604,9 +1604,16 @@ StartMenu::StartMenu(QWidget *parent)
             m_lastBackdrop = {};
             if (m_nextKdeGlassView && !cached.isNull()) {
                 m_nextKdeGlassView->setLightSurface(light);
+                const quint64 pendingRequest = m_showPending ? m_showRequest : 0;
                 m_nextKdeGlassView->setBackdropAsync(cached,
                     qEnvironmentVariableIsSet("KAISHICAIDAN_GLASS_FAST"),
-                    [this, cached]{ m_lastBackdrop = cached; update(); });
+                    [this, cached, pendingRequest]{
+                        m_lastBackdrop = cached;
+                        if (pendingRequest && m_showPending && pendingRequest == m_showRequest)
+                            finishShowMenu();
+                        else
+                            update();
+                    });
             }
         }
         update();
@@ -1752,11 +1759,11 @@ void StartMenu::refreshPalette()
 {
     if (m_skin == Skin::Wallpaper && !m_palettePending && !m_paletteApplying) {
         m_palettePending = true;
-        BackgroundTask::run(this, [] { return accentColorFromWallpaper(loadSystemWallpaperImage()); },
+        if (!BackgroundTask::run(this, [] { return accentColorFromWallpaper(loadSystemWallpaperImage()); },
             [this](const QColor &accent) {
                 m_palettePending = false; m_wallpaperAccent = accent;
                 if (m_skin == Skin::Wallpaper) { m_paletteApplying=true; applySkin(m_skin); m_paletteApplying=false; update(); }
-            });
+            }, [this] { m_palettePending = false; })) m_palettePending = false;
     }
     m_palette = StartMenuTheme::paletteForSkin(
         m_skin, m_wallpaperAccent,
@@ -2164,7 +2171,7 @@ void StartMenu::rebuildAppList()
     if (m_appRebuildTimer) m_appRebuildTimer->stop();
     if (m_appScanBusy) { m_appScanPending = true; return; }
     m_appScanBusy = true; m_appScanPending = false;
-    BackgroundTask::run(this, [] {
+    if (!BackgroundTask::run(this, [] {
         return qMakePair(AppRegistry::pinnedApps(), AppRegistry::installedApps());
     }, [this](const QPair<QList<AppEntry>, QList<AppEntry>> &lists) {
         m_appScanBusy = false;
@@ -2196,7 +2203,10 @@ void StartMenu::rebuildAppList()
              << "recent will be fetched in setupRecentFiles";
     setupRecentFiles();
     refreshAppWatcher();
-    });
+    }, [this] {
+        m_appScanBusy = false;
+        if (m_appScanPending) rebuildAppList();
+    })) m_appScanBusy = false;
 }
 
 void StartMenu::reloadRailApps()
@@ -2445,6 +2455,9 @@ void StartMenu::refreshUsageMetadata()
             }
         }
         setupRecentFiles();
+    }, [this, revision] {
+        m_usageRefreshBusy = false;
+        if (revision != m_appDataRevision || m_usageRefreshPending) refreshUsageMetadata();
     })) m_usageRefreshBusy = false;
 }
 
@@ -2842,7 +2855,7 @@ void StartMenu::refreshUserAvatar()
         m_userAvatarSource = image;
         m_userAvatar = {};
         update(QRect(0, 24, StartMenuTheme::kRailWidth, 52));
-    })) m_avatarPending = false;
+    }, [this] { m_avatarPending = false; m_avatarRefreshTime.restart(); })) m_avatarPending = false;
 }
 
 bool StartMenu::openAccountSettings()
@@ -3713,6 +3726,14 @@ void StartMenu::finishShowMenu()
     });
 }
 
+static void closeChildPopups(QWidget *parent)
+{
+    // QMenu::exec() runs a nested loop and the menu is a separate popup window.
+    for (auto *child : parent->findChildren<QWidget *>()) {
+        if (child->windowType() == Qt::Popup && child->isVisible()) child->close();
+    }
+}
+
 void StartMenu::hideMenu()
 {
     m_showPending=false;
@@ -3721,6 +3742,7 @@ void StartMenu::hideMenu()
     m_visible = false;
     m_pointerHasEnteredMenu = false;
     m_showTime.invalidate();
+    closeChildPopups(this);
     if(isVisible())animatePopup(false);
 }
 
@@ -3986,7 +4008,7 @@ void StartMenu::removeApp(const AppEntry &app, const AppRemovalTarget &target)
 
     if (m_removalPending) return;
     m_removalPending = true;
-    BackgroundTask::run(this, [target] {
+    if (!BackgroundTask::run(this, [target] {
         QStringList removedPackages; QString error;
         if (!simulateDebRemoval(target.target, &removedPackages, &error))
             return qMakePair(QStringList(), QString("无法检查卸载影响：")+conciseProcessError(error));
@@ -3997,7 +4019,11 @@ void StartMenu::removeApp(const AppEntry &app, const AppRemovalTarget &target)
         m_removalPending = false;
         if (!result.second.isEmpty()) { hideMenu(); LiquidDialog::warning(this,"无法卸载",result.second); return; }
         confirmDebRemoval(app,target,result.first);
-    });
+    }, [this] {
+        m_removalPending = false;
+        hideMenu();
+        LiquidDialog::warning(this,"无法卸载","无法检查卸载影响，请重试。");
+    })) m_removalPending = false;
 }
 
 void StartMenu::confirmDebRemoval(const AppEntry &app, const AppRemovalTarget &target, const QStringList &removedPackages)
@@ -4080,9 +4106,7 @@ void StartMenu::queryAppRemovalTarget(const AppEntry &app, QAction *action,
         return;
     }
     m_removalQueryPending = true;
-    const bool accepted = BackgroundTask::run(this,
-        [app] { return detectAppRemovalTarget(app); },
-        [this, guard, target](const AppRemovalTarget &result) {
+    const auto complete = [this, guard, target](const AppRemovalTarget &result) {
             m_removalQueryPending = false;
             if (guard) {
                 *target = result;
@@ -4094,6 +4118,13 @@ void StartMenu::queryAppRemovalTarget(const AppEntry &app, QAction *action,
             auto next = std::move(m_nextRemovalQuery);
             m_nextRemovalQuery = {};
             if (next) next();
+        };
+    const bool accepted = BackgroundTask::run(this,
+        [app] { return detectAppRemovalTarget(app); }, complete, [complete] {
+            AppRemovalTarget error;
+            error.actionText = kRemoveUnknownText;
+            error.detail = QStringLiteral("安装来源检查失败，请重新打开菜单。");
+            complete(error);
         });
     if (!accepted) {
         m_removalQueryPending = false;
@@ -4102,7 +4133,7 @@ void StartMenu::queryAppRemovalTarget(const AppEntry &app, QAction *action,
     }
 }
 
-void StartMenu::showAppContextMenu(const AppEntry &app, const QPoint &globalPos)
+void StartMenu::showAppContextMenu(AppEntry app, const QPoint &globalPos)
 {
     if (app.desktopPath.isEmpty())
         return;
@@ -4394,6 +4425,7 @@ void StartMenu::hideEvent(QHideEvent *e)
     m_lastGlassControl.clear();
     QWidget::hideEvent(e);
     m_visible = false;
+    closeChildPopups(this);
     m_pointerHasEnteredMenu = false;
     m_showTime.invalidate();
     LiquidPopup::hideText();

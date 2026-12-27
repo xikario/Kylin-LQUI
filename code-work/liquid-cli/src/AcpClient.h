@@ -36,6 +36,7 @@ public:
     void stop() override;
 private:
     bool renewBeforeSend=false;
+    int m_nonJsonLines=0;
     using Reply=std::function<void(const QJsonObject &,const QJsonObject &)>;
     struct Permission{QJsonValue id;QJsonArray options;};
     enum Phase{Stopped,Launching,Initializing,Opening,Ready};

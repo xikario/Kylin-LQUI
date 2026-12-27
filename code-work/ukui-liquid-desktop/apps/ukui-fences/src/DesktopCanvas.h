@@ -396,7 +396,7 @@ private:
     QElapsedTimer m_startupElapsed;
     void traceStartup(const char *phase) const;
     void prepareFenceGlass();
-    void finishInitialWallpaper();
+    void finishInitialWallpaper(bool waitForGlass = true);
     bool m_wallpaperLoading = false;
     bool m_wallpaperReloadPending = false;
     QList<QProcess *>   m_wallpaperMonitors;

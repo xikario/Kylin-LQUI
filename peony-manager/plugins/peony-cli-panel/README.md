@@ -36,7 +36,7 @@ QTermWidget 0.14 不回复 OSC 10/11 默认前景/背景查询。运行时仅补
 
 ## 构建与安装
 
-从本目录运行 `bash build.sh`，默认使用主机已安装的 Qt 5 Core/Gui/Widgets/Network、Peony 开发头文件和 QTermWidget 开发/运行包。需要 C++ 编译器、`pkg-config` 与 Qt 的 `moc`。发行版包名可能不同；安装对应开发包、QTermWidget 运行包和 `qtermwidget5-data` 后再构建。脚本不会安装依赖，也不会调用授权 helper。
+从本目录运行 `bash build.sh`。如果当前工作区有已解包的 `peony-manager/vendor` SDK，默认使用它；否则查找主机已安装的 Qt 5 Core/Gui/Widgets/Network、Peony 开发头文件和 QTermWidget 开发/运行包。需要 C++17 编译器、Qt 的 `moc`，系统依赖模式还需要 `pkg-config`。发行版包名可能不同；安装对应开发包、QTermWidget 运行包和 `qtermwidget5-data` 后再构建。脚本不会安装依赖，也不会调用授权 helper。
 
 若使用单独解包的兼容 SDK，可显式指定包含 `extract/qt/usr`、`extract/libpeony-dev/usr` 与 `qtermwidget/extract/usr` 的 SDK 根目录：
 
@@ -45,7 +45,7 @@ bash build.sh --sdk-root /path/to/vendor
 bash build.sh --sdk-root /path/to/vendor --output-dir /tmp/peony-cli-panel-build
 ```
 
-不传 `--sdk-root` 时只查找系统开发包；仓库不包含该 SDK。SDK 模式使用 SDK 的 Qt/Peony/QTermWidget 头文件与 moc，并链接宿主已安装的 Qt 5 运行库，因此宿主 Qt 运行库 ABI 必须与 SDK 匹配。构建结果是 Peony 插件 `libpeony-cli-panel.so`、惰性加载的 `peony-cli-panel/libpeony-cli-terminal.so` 和原生 `peony-cli-panel/peony-cli-session` 三个目标。运行时目录还带有 QTermWidget、utf8proc 动态库、键盘布局、颜色方案及可用的许可证文本。终端运行库设置了 `$ORIGIN` RPATH，因此部署时必须把 `peony-cli-panel/` 目录作为插件 `.so` 旁边的整体保留；不要只复制两个原生 `.so`。
+可通过 `--sdk-root` 显式选择其他 SDK；源码仓库不包含该 SDK。SDK 模式使用 SDK 的 Qt/Peony/QTermWidget 头文件与 moc，并链接宿主已安装的 Qt 5 运行库，因此宿主 Qt 运行库 ABI 必须与 SDK 匹配。构建结果是 Peony 插件 `libpeony-cli-panel.so`、惰性加载的 `peony-cli-panel/libpeony-cli-terminal.so` 和原生 `peony-cli-panel/peony-cli-session` 三个目标。运行时目录还带有 QTermWidget、utf8proc 动态库、键盘布局、颜色方案及可用的许可证文本。终端运行库设置了 `$ORIGIN` RPATH，因此部署时必须把 `peony-cli-panel/` 目录作为插件 `.so` 旁边的整体保留；不要只复制两个原生 `.so`。
 
 QTermWidget 的键盘布局与颜色方案位于运行时目录的 `data/` 下，作为缺少系统 `/usr/share/qtermwidget5` 数据时的回退，并由颜色方案加载使用。构建脚本只写入默认的本目录 `build/` 或 `--output-dir` 指定的目录，不提供系统安装操作；部署/暂存由上层安装器或调用方在明确目标目录中完成，不会自动执行 `pkexec` 或安装 helper。
 

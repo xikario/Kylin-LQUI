@@ -373,7 +373,8 @@ void Drawer::Preferences() {
         updateQuickOptions(draft->quickReasoningEffort);
     };
     connect(refresh,&QPushButton::clicked,dialog,[=]{
-        if(command->text().trimmed().isEmpty()||!QDir(directory->text()).exists()){modelStatus->setText("请先填写有效的目录和 CLI 命令");return;}
+        if(!Settings::splitCommandArgs(command->text(),nullptr)){modelStatus->setText(Settings::invalidCommandMessage());return;}
+        if(!QDir(directory->text()).exists()){modelStatus->setText("请先填写存在的工作目录。");return;}
         if(*probe){(*probe)->disconnect(dialog);(*probe)->stop();(*probe)->deleteLater();}
         collectSelection();auto config=*draft;config.directory=directory->text();config.normalize();
         auto *current=createAgentClient(config,dialog);*probe=current;
@@ -407,11 +408,17 @@ void Drawer::Preferences() {
     auto loginCheck=std::make_shared<int>(0);
     const auto updateCapability=[=]{
         const QString id=draft->backend;
-        // First word of the command line, as the desktop session would resolve it.
-        QString program=command->text().trimmed();
-        if(program.startsWith('"')||program.startsWith('\''))program=program.mid(1).section(program.at(0),0,0);else program=program.section(QRegularExpression("\\s+"),0,0);
+        const int ticket=++*loginCheck;
+        QStringList commandArgs;
+        if(!Settings::splitCommandArgs(command->text(),&commandArgs)){
+            capability->setText(Settings::invalidCommandMessage());return;
+        }
+        const QString program=commandArgs.takeFirst();
         QStringList dirs=qEnvironmentVariable("PATH").split(':',QString::SkipEmptyParts);dirs.prepend(QDir::homePath()+"/.local/bin");
-        const QString found=program.contains('/')?(QFileInfo(program).isExecutable()?program:QString()):QStandardPaths::findExecutable(program,dirs);
+        const QFileInfo executable(QDir(directory->text()).absoluteFilePath(program));
+        const QString found=program.contains('/')
+            ? (executable.isFile()&&executable.isExecutable()?executable.absoluteFilePath():QString())
+            : QStandardPaths::findExecutable(program,dirs);
         const QString name=Settings::backendName(id);
         const QString install=id=="codex"?QString("npm i -g @openai/codex"):id=="claude"?QString("安装 Claude Code 和 @agentclientprotocol/claude-agent-acp"):id=="qwen"?QString("npm i -g @qwen-code/qwen-code"):id=="commandcode-cli"?QString("npm i -g command-code（需要 Node 22 以上）"):id=="workbuddy"?QString("npm i -g @tencent-ai/codebuddy-code"):QString("按 DeepSeek Harness 的说明安装 dsh");
         QString text="需要在本机安装 "+name+" 命令行。可读写本机文件、运行命令："+(id=="codex"?QString("受“执行权限”设置控制。"):QString("每次操作前在小站里请你确认。"));
@@ -430,7 +437,7 @@ void Drawer::Preferences() {
         capability->setText(text);
         if(id!="commandcode-cli"||found.isEmpty())return;
         // Login state is only known to the CLI itself; ask it without blocking.
-        const int ticket=++*loginCheck;auto *status=new QProcess(capability);
+        auto *status=new QProcess(capability);
         connect(status,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),capability,[=]{
             status->deleteLater();if(ticket!=*loginCheck||draft->backend!="commandcode-cli")return;
             const QString out=QString::fromUtf8(status->readAllStandardOutput()+status->readAllStandardError());
@@ -439,7 +446,8 @@ void Drawer::Preferences() {
         });
         QTimer::singleShot(6000,status,[status]{if(status->state()!=QProcess::NotRunning)status->kill();});
         auto env=QProcessEnvironment::systemEnvironment();env.insert("PATH",QDir::homePath()+"/.local/bin:"+env.value("PATH"));env.insert("NO_COLOR","1");
-        status->setProcessEnvironment(env);status->start(found,{"status"});
+        status->setProcessEnvironment(env);status->setWorkingDirectory(directory->text());
+        commandArgs << "status";status->start(found,commandArgs);
     };
     connect(command,&QLineEdit::editingFinished,dialog,[=]{updateCapability();});
     connect(backendChoice,QOverload<int>::of(&QComboBox::activated),dialog,[=]{
@@ -511,7 +519,8 @@ void Drawer::Preferences() {
     connect(directory,&QLineEdit::textChanged,dialog,updatePending);
     const auto applyError=[=](const QString &text){note->setText(text);dialog->setProperty("settingsIssue",text);};
     connect(buttons->button(QDialogButtonBox::Apply),&QPushButton::clicked,dialog,[=]{
-        if(!QDir(directory->text()).exists()||command->text().trimmed().isEmpty()){applyError("请填写存在的目录和有效的 CLI 命令。");return;}
+        if(!Settings::splitCommandArgs(command->text(),nullptr)){applyError(Settings::invalidCommandMessage());return;}
+        if(!QDir(directory->text()).exists()){applyError("请填写存在的工作目录。");return;}
         if(draft->backend!=settings.backend&&backend->busy()){applyError("请先停止当前回复再切换后台。");return;}
         collectSelection();auto next=*draft;next.width=width->value();next.height=height->value();next.residentOnLogin=resident->isChecked();next.hideDelay=delay->value();next.fontSize=font->value();
         next.translationLanguage=translation->currentText();next.directory=directory->text();next.command=command->text();next.permissions=permissions->currentData().toString();next.contextLimitK=limit->value();next.idleStopMinutes=idle->value();next.defaultReplyMode=replyDefault->currentData().toString();next.normalize();

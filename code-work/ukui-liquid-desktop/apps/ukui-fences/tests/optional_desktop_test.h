@@ -49,7 +49,10 @@ static int optionalDesktopTest()
     QObject dock, topbar;
     auto status=[&]{return QJsonDocument::fromJson(hub->Status().toUtf8()).object();};
     hub->demand(&dock, ResourceHub::Network);
-    QCoreApplication::processEvents();
+    QElapsedTimer waitRead;
+    waitRead.start();
+    while (status()["reads"].toObject()["network"].toInt() < 1 && waitRead.elapsed() < 500)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
     auto first=status()["reads"].toObject()["network"].toInt();
     hub->demand(&topbar,ResourceHub::Network);
     QCoreApplication::processEvents();

@@ -368,8 +368,10 @@ public:
         : QToolButton(window), anchor(anchor), fileTabs(fileTabs),
           originalMaximum(fileTabs ? fileTabs->maximumWidth() : QWIDGETSIZE_MAX) {
         anchor->installEventFilter(this);
-        anchor->parentWidget()->installEventFilter(this);
-        parentWidget()->installEventFilter(this);
+        if (auto *anchorParent = anchor->parentWidget())
+            anchorParent->installEventFilter(this);
+        if (parentWidget())
+            parentWidget()->installEventFilter(this);
         if (fileTabs) fileTabs->installEventFilter(this);
         hide();
     }
@@ -401,13 +403,14 @@ private:
         QTimer::singleShot(0, this, [this]() { pending = false; reposition(); });
     }
     void reposition() {
-        if (!anchor) return;
+        if (!anchor || !parentWidget()) return;
         if (!active) {
             if (fileTabs) fileTabs->setMaximumWidth(originalMaximum);
             return;
         }
-        QPoint position = anchor->mapTo(parentWidget(), QPoint());
-        const int rightInset = anchor == fileTabs ? 8 : anchor->parentWidget()->width() - anchor->x();
+        QPoint position = parentWidget()->mapFromGlobal(anchor->mapToGlobal(QPoint()));
+        const auto *anchorParent = anchor->parentWidget();
+        const int rightInset = (anchor == fileTabs || !anchorParent) ? 8 : anchorParent->width() - anchor->x();
         position.setX(parentWidget()->width() - rightInset);
         const QSize size = sizeHint().expandedTo(QSize(0, anchor->height()));
         const int left = qMax(0, position.x() - size.width() - 4);

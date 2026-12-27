@@ -169,8 +169,10 @@ int main(int argc, char **argv)
     const bool gpuPass = !app.arguments().contains("--cpu");
     if (!gpuPass) qputenv("UKUI_LIQUID_GLASS_NO_GL", "1");
 
-    const QSize wallpaperPixels(1920, 1080);
-    const qreal dpr = 1.0;
+    const int dprArg = app.arguments().indexOf("--dpr");
+    const qreal dpr = dprArg < 0 ? 1.0 : app.arguments().value(dprArg + 1).toDouble();
+    if (dpr <= 0) fail("invalid DPR");
+    const QSize wallpaperPixels = QSize(1920, 1080) * dpr;
     const QImage wallpaper = asymmetricProbe(wallpaperPixels, dpr);
     const QRect card(480, 270, 960, 540);
     const QPainterPath shape = jaggedOutline(QRectF(0, 0, card.width(), card.height()));
@@ -183,7 +185,8 @@ int main(int argc, char **argv)
     renderer.setWallpaper(wallpaper);
     QImage first = renderer.renderPanel(card, 22, shape);
     const qint64 firstMs = timer.elapsed();
-    if (first.isNull()) fail("first render produced no image");
+    if (first.size() != card.size() * dpr || first.devicePixelRatio() != dpr)
+        fail("first render has incorrect size or DPR");
     if (gpuPass && !renderer.usedGpu()) {
         qWarning() << "GPU unavailable, skip V6 GPU bench";
         return 77;
@@ -232,7 +235,7 @@ int main(int argc, char **argv)
         motion.insert("idleCpuMsPerSecond",1000.*(afterIdle-beforeIdle)/CLOCKS_PER_SEC);
     }
 
-    const QSize fieldPixels(card.width(), card.height());
+    const QSize fieldPixels = card.size() * dpr;
     timer.restart();
     const QImage brute = bruteShapeField(shape, fieldPixels, dpr, 128.0);
     const qint64 brute128Ms = timer.elapsed();
@@ -257,6 +260,7 @@ int main(int argc, char **argv)
     QJsonObject report{
         {"phase", gpuPass ? QStringLiteral("gpu") : QStringLiteral("cpu")},
         {"usedGpu", renderer.usedGpu()},
+        {"dpr", dpr},
         {"firstBakeMs", firstMs},
         {"repeatMeanMs", repeatMean},
         {"shapeFieldBrute128Ms", brute128Ms},

@@ -28,6 +28,7 @@ void prepend(Items &items, ClipboardHistoryItem item)
         }
     }
     if (item.isImage()) {
+        if (item.image.sizeInBytes() > ClipboardHistory::imageBudget) return;
         qint64 remaining = ClipboardHistory::imageBudget - item.image.sizeInBytes();
         for (auto it = items.begin(); it != items.end();) {
             if (it->isImage()) {
@@ -199,6 +200,9 @@ void ClipboardHistory::capture(bool newCopy)
 {
     const auto *mime = QApplication::clipboard()->mimeData();
     if (!mime) return;
+    if (mime->data(QStringLiteral("x-kde-passwordManagerHint")).trimmed().toLower() == "secret"
+        || mime->hasFormat(QStringLiteral("application/x-nspasteboard-concealed")))
+        return;
     ClipboardHistoryItem item;
     if (mime->hasImage()) {
         const QVariant data = mime->imageData();

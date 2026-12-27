@@ -29,6 +29,7 @@ set(DOCK_SOURCES
     src/EwmhWindowTracker.cpp
     src/TrayHostService.cpp
     src/PopupBridge.cpp
+    ../../shared/desktop-launch/DesktopLaunchCompat.cpp
     ../ukui-panel-liquid/src/WallpaperBackdrop.cpp
     ../ukui-panel-liquid/src/StartQilin.cpp
     ../ukui-panel-liquid/src/StartQilinScenes.cpp

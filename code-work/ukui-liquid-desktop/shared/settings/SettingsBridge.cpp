@@ -285,14 +285,15 @@ QString Bridge::Set(const QString &page,const QString &id,const QString &encoded
     if(auto *check=qobject_cast<QAbstractButton*>(widget.data())){if(!check->isCheckable()||!value.isBool())return error("无效的开关值");if(check->isChecked()!=value.toBool())check->click();}
     else if(auto *spin=qobject_cast<QSpinBox*>(widget.data())){if(!value.isDouble()||qFloor(value.toDouble())!=value.toDouble()||value.toDouble()<spin->minimum()||value.toDouble()>spin->maximum())return error("数值超出范围");spin->setValue(value.toInt());}
     else if(auto *spin=qobject_cast<QDoubleSpinBox*>(widget.data())){if(!value.isDouble()||value.toDouble()<spin->minimum()||value.toDouble()>spin->maximum())return error("数值超出范围");spin->setValue(value.toDouble());}
-    else if(auto *slider=qobject_cast<QSlider*>(widget.data())){if(!value.isDouble()||qFloor(value.toDouble())!=value.toDouble()||value.toDouble()<slider->minimum()||value.toDouble()>slider->maximum())return error("数值超出范围");slider->setValue(value.toInt());QMetaObject::invokeMethod(slider,"sliderReleased",Qt::DirectConnection);}
+    else if(auto *slider=qobject_cast<QSlider*>(widget.data())){if(!value.isDouble()||qFloor(value.toDouble())!=value.toDouble()||value.toDouble()<slider->minimum()||value.toDouble()>slider->maximum())return error("数值超出范围");slider->setValue(value.toInt());if(widget)QMetaObject::invokeMethod(slider,"sliderReleased",Qt::DirectConnection);}
     else if(auto *combo=qobject_cast<QComboBox*>(widget.data())){if(value.isString()&&combo->isEditable()){
+        if(!combo->lineEdit())return error("此设置项不可编辑");
         if(value.toString().size()>combo->lineEdit()->maxLength())return error("文本过长");
         combo->setEditText(value.toString());
-        if(widget && combo->objectName()=="settingTranslationLanguage")
+        if(widget && combo->lineEdit() && combo->objectName()=="settingTranslationLanguage")
             QMetaObject::invokeMethod(combo->lineEdit(),"editingFinished",Qt::DirectConnection);
-    }else {const int index=value.toInt(-1);if(index<0||index>=combo->count()||!(combo->model()->flags(combo->model()->index(index,combo->modelColumn(),combo->rootModelIndex()))&Qt::ItemIsEnabled))return error("选项已经变化或不可用，请刷新");combo->setCurrentIndex(index);QMetaObject::invokeMethod(combo,"activated",Qt::DirectConnection,Q_ARG(int,index));}}
-    else if(auto *edit=qobject_cast<QLineEdit*>(widget.data())){if(edit->isReadOnly()||!value.isString()||value.toString().size()>edit->maxLength())return error("无效的文本值");edit->setText(value.toString());QMetaObject::invokeMethod(edit,"editingFinished",Qt::DirectConnection);}
+    }else {const int index=value.toInt(-1);if(index<0||index>=combo->count()||!(combo->model()->flags(combo->model()->index(index,combo->modelColumn(),combo->rootModelIndex()))&Qt::ItemIsEnabled))return error("选项已经变化或不可用，请刷新");combo->setCurrentIndex(index);if(widget)QMetaObject::invokeMethod(combo,"activated",Qt::DirectConnection,Q_ARG(int,index));}}
+    else if(auto *edit=qobject_cast<QLineEdit*>(widget.data())){if(edit->isReadOnly()||!value.isString()||value.toString().size()>edit->maxLength())return error("无效的文本值");edit->setText(value.toString());if(widget)QMetaObject::invokeMethod(edit,"editingFinished",Qt::DirectConnection);}
     else if(auto *tabs=qobject_cast<QTabBar*>(widget.data())){const int index=value.toInt(-1);if(index<0||index>=tabs->count()||!tabs->isTabEnabled(index))return error("无效的分类");tabs->setCurrentIndex(index);}
     else if(auto *edit=qobject_cast<QPlainTextEdit*>(widget.data())){if(!value.isString()||edit->isReadOnly()||value.toString().size()>1048576)return error("无效的文本");edit->setPlainText(value.toString());}
     else if(auto *edit=qobject_cast<QTextEdit*>(widget.data())){if(!value.isString()||edit->isReadOnly()||value.toString().size()>1048576)return error("无效的文本");edit->setPlainText(value.toString());}
@@ -303,9 +304,11 @@ QString Bridge::Set(const QString &page,const QString &id,const QString &encoded
         else if(change.contains("selectedRows")){
             if(!change["selectedRows"].isArray())return error("无效的选择");const auto rows=change["selectedRows"].toArray();if(list->selectionMode()==QAbstractItemView::SingleSelection&&rows.size()>1)return error("此列表只能选择一项");
             QItemSelection selection;for(const auto &entry:rows){const int selected=entry.toInt(-1);if(selected<0||selected>=list->count()||!(list->item(selected)->flags()&Qt::ItemIsEnabled))return error("无效的列表项");const auto index=list->model()->index(selected,0);selection.select(index,index);}
-            list->setCurrentRow(row,QItemSelectionModel::NoUpdate);list->selectionModel()->select(selection,QItemSelectionModel::ClearAndSelect);
+            list->setCurrentRow(row,QItemSelectionModel::NoUpdate);
+            if(!widget)return json(snapshot(page));
+            if(list->selectionModel())list->selectionModel()->select(selection,QItemSelectionModel::ClearAndSelect);
         }
-        else {if(!change["selected"].isBool())return error("无效的选择");if(list->selectionMode()==QAbstractItemView::SingleSelection)list->clearSelection();list->setCurrentRow(row,QItemSelectionModel::NoUpdate);item->setSelected(change["selected"].toBool());}
+        else {if(!change["selected"].isBool())return error("无效的选择");if(list->selectionMode()==QAbstractItemView::SingleSelection)list->clearSelection();if(!widget)return json(snapshot(page));list->setCurrentRow(row,QItemSelectionModel::NoUpdate);if(!widget)return json(snapshot(page));if(auto *liveItem=list->item(row))liveItem->setSelected(change["selected"].toBool());}
     }
     else return error("此设置项不可修改");
     return json(snapshot(page));

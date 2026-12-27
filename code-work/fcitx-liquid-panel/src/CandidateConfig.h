@@ -64,3 +64,11 @@ const QVector<ConfigField> &candidateFields();
 QString candidateConfigPath();
 CandidateConfig loadCandidateConfig(const QString &path=candidateConfigPath());
 bool saveCandidateConfig(const CandidateConfig &,const QString &path=candidateConfigPath());
+
+// Engine preferences live in Rime, not in the panel's appearance INI.
+struct RimeOrdering {
+    QString sortMode = QStringLiteral("smart");
+    QString pinnedRules;
+};
+QString rimeSettingsHelper();
+bool loadRimeOrdering(RimeOrdering &ordering);

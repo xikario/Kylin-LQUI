@@ -9,6 +9,7 @@ StartLimitBurst=3
 
 [Service]
 Type=simple
+ExecCondition=/bin/sh -c '[ -n "${DISPLAY:-}" ] && { [ ! -x /usr/bin/xdpyinfo ] || /usr/bin/xdpyinfo >/dev/null 2>&1; }'
 ExecStart=%h/.local/bin/kylin-liquid-dock
 Restart=on-failure
 RestartSec=0.5

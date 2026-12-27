@@ -158,7 +158,7 @@ static int desktopSurfacePolishTest(const QString &root)
 int main(int argc, char **argv)
 {
     // Must run under a separate X server and session bus (CTest does this).
-    QTemporaryDir isolated("/tmp/fences-global-glass-test-XXXXXX");
+    QTemporaryDir isolated;
     if (!isolated.isValid()) return 2;
     // Qt caches the home directory as well as its standard-path candidates.
     // No filesystem fixture may resolve a default desktop in the user's home.

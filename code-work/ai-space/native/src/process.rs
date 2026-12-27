@@ -132,7 +132,12 @@ fn run() -> io::Result<Value> {
             unsafe {
                 libc::kill(child.id() as i32, libc::SIGSTOP);
             }
-            thread::sleep(Duration::from_micros(50000 * (100 - percent) / percent));
+            let mut rest_us = 50000u64 * (100 - percent) as u64 / percent as u64;
+            while rest_us > 0 && !CANCEL.load(Ordering::Relaxed) {
+                let slice = rest_us.min(50000);
+                thread::sleep(Duration::from_micros(slice));
+                rest_us -= slice;
+            }
             unsafe {
                 libc::kill(child.id() as i32, libc::SIGCONT);
             }

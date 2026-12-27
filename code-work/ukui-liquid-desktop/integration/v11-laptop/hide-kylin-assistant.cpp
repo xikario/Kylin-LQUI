@@ -4,9 +4,47 @@
 #include <QTimer>
 #include <QWidget>
 #include <QtGlobal>
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
 #include <dlfcn.h>
+#include <string>
 
 namespace {
+
+bool isUkuiPanelProcess()
+{
+    return program_invocation_short_name
+        && std::strcmp(program_invocation_short_name, "ukui-panel") == 0;
+}
+
+// The loader has already loaded this shim. Only strip inside ukui-panel itself
+// so intermediate launchers (like the Python supervisor) still pass LD_PRELOAD
+// through to ukui-panel, while programs exec'd by ukui-panel don't inherit it.
+__attribute__((constructor)) void isolatePreload()
+{
+    if (!isUkuiPanelProcess())
+        return;
+    const char *entry = std::getenv("LD_PRELOAD");
+    if (!entry)
+        return;
+    std::string remaining;
+    bool removed = false;
+    while (*(entry += std::strspn(entry, " :"))) {
+        const std::size_t length = std::strcspn(entry, " :");
+        const std::string token(entry, length);
+        if (token.substr(token.find_last_of('/') + 1) == "hide-kylin-assistant.so") {
+            removed = true;
+        } else {
+            if (!remaining.empty()) remaining += ':';
+            remaining += token;
+        }
+        entry += length;
+    }
+    if (!removed) return;
+    if (remaining.empty()) unsetenv("LD_PRELOAD");
+    else setenv("LD_PRELOAD", remaining.c_str(), 1);
+}
 
 bool isAssistant(const QWidget *widget)
 {
@@ -66,10 +104,14 @@ extern "C" void _ZN7QWidget10setVisibleEb(QWidget *self, bool visible)
     static Fn real = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "_ZN7QWidget10setVisibleEb"));
     if (!real)
         return;
-    if (isAssistant(self))
-        visible = false;
+    if (isUkuiPanelProcess()) {
+        if (isAssistant(self))
+            visible = false;
+        real(self, visible);
+        startHider();
+        return;
+    }
     real(self, visible);
-    startHider();
 }
 
 extern "C" void _ZN7QWidget4showEv(QWidget *self)
@@ -78,11 +120,15 @@ extern "C" void _ZN7QWidget4showEv(QWidget *self)
     static Fn real = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "_ZN7QWidget4showEv"));
     if (!real)
         return;
-    if (isAssistant(self)) {
-        self->hide();
+    if (isUkuiPanelProcess()) {
+        if (isAssistant(self)) {
+            self->hide();
+            startHider();
+            return;
+        }
+        real(self);
         startHider();
         return;
     }
     real(self);
-    startHider();
 }

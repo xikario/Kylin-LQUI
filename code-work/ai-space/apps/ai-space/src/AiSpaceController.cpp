@@ -87,13 +87,7 @@ void AiSpaceController::initialize(bool visible, bool settings)
     if (settings)
         m_pending.append(
             [](SmartSpaceWidget *w) { QTimer::singleShot(0, w, &SmartSpaceWidget::showSettings); });
-    BackgroundTask::run(
-        this,
-        [] {
-            return qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE") ? MigrationResult{}
-                                                                      : migrateLegacyData(false);
-        },
-        [this](const MigrationResult &result) {
+    const auto initialized = [this](const MigrationResult &result) {
             auto *widget = new SmartSpaceWidget;
             m_widget = widget;
             // Production never duplicates a multi-GB legacy library at login.
@@ -162,9 +156,7 @@ void AiSpaceController::initialize(bool visible, bool settings)
                 });
             notify();
             if (result.ok && m_migrationPending) {
-                BackgroundTask::run(
-                    this, [] { return migrateLegacyData(); },
-                    [this](const MigrationResult &migration) {
+                const auto migrated = [this](const MigrationResult &migration) {
                         m_migrationPending = false;
                         if (m_widget)
                             m_widget->setKnowledgeMigrationPending(false);
@@ -177,9 +169,21 @@ void AiSpaceController::initialize(bool visible, bool settings)
                                                           error);
                             });
                         }
-                    });
+                    };
+                const auto failed = [migrated] {
+                    migrated({false, false, 0, QStringLiteral("导入旧知识库失败。")});
+                };
+                if (!BackgroundTask::run(this, [] { return migrateLegacyData(); }, migrated, failed))
+                    failed();
             }
-        });
+        };
+    const auto failed = [initialized] {
+        initialized({false, false, 0, QStringLiteral("导入旧数据失败。")});
+    };
+    if (!BackgroundTask::run(this, [] {
+            return qEnvironmentVariableIsSet("LQUI_SETTINGS_SERVICE") ? MigrationResult{}
+                                                                      : migrateLegacyData(false);
+        }, initialized, failed)) failed();
 }
 void AiSpaceController::showKnowledgeStatus()
 {

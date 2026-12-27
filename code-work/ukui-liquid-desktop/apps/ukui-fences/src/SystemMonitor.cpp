@@ -146,7 +146,9 @@ SystemMonitor::SystemMonitor(QWidget *parent)
     setObjectName(QStringLiteral("ukui-fences-monitor"));
 
     m_cpuModel = readCpuModel();
-    m_prevCpu = readCpuTotals(ResourceHub::proc("stat"));
+    // Seed the first delta locally; the hub can wait for a remote producer.
+    QFile cpuStat(QStringLiteral("/proc/stat"));
+    if (cpuStat.open(QIODevice::ReadOnly)) m_prevCpu = readCpuTotals(cpuStat.readAll());
     m_lastProcTotal = m_prevCpu.total;
     m_coreCount = std::max(1, m_prevCpu.coreTotal.size());
     m_corePercents = QVector<double>(std::min(m_coreCount, CORE_LIMIT), 0.0);
@@ -207,10 +209,20 @@ SystemMonitor::~SystemMonitor()
     }
 }
 
+void SystemMonitor::cancelPointerInteraction()
+{
+    if (m_mouseGrabbed) {
+        releaseMouse();
+        m_mouseGrabbed = false;
+    }
+    m_dragging = false;
+    m_resizing = false;
+}
+
 void SystemMonitor::setEditMode(bool edit)
 {
     m_editMode = edit;
-    m_dragging = false;
+    if (!edit) cancelPointerInteraction();
     setCursor(edit ? Qt::SizeAllCursor : Qt::ArrowCursor);
     update();
 }
@@ -491,8 +503,9 @@ SystemMonitor::ProcessDetails SystemMonitor::readProcessDetails(int pid)
     QFile statusFile(procBase + QStringLiteral("status"));
     if (!statusFile.open(QIODevice::ReadOnly | QIODevice::Text))
         return details;
-    while (!statusFile.atEnd()) {
-        const QString line = QString::fromUtf8(statusFile.readLine()).trimmed();
+    // /proc pseudo-files report size 0, so QFile::atEnd() returns true before reading.
+    for (const QByteArray &raw : statusFile.readAll().split('\n')) {
+        const QString line = QString::fromUtf8(raw).trimmed();
         const int separator = line.indexOf(QLatin1Char(':'));
         if (separator <= 0)
             continue;
@@ -533,8 +546,8 @@ SystemMonitor::ProcessDetails SystemMonitor::readProcessDetails(int pid)
 
     QFile ioFile(procBase + QStringLiteral("io"));
     if (ioFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        while (!ioFile.atEnd()) {
-            const QString line = QString::fromUtf8(ioFile.readLine()).trimmed();
+        for (const QByteArray &raw : ioFile.readAll().split('\n')) {
+            const QString line = QString::fromUtf8(raw).trimmed();
             const int separator = line.indexOf(QLatin1Char(':'));
             if (separator <= 0)
                 continue;
@@ -563,13 +576,14 @@ SystemMonitor::DiskIoTotals SystemMonitor::readDiskIoTotals()
     static const QRegularExpression devicePattern(
         QStringLiteral("^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme\\d+n\\d+|"
                        "mmcblk\\d+)$"));
-    while (!file.atEnd()) {
-        const QList<QByteArray> fields = file.readLine().simplified().split(' ');
+    for (const QByteArray &raw : file.readAll().split('\n')) {
+        const QList<QByteArray> fields = raw.simplified().split(' ');
         if (fields.size() < 14)
             continue;
         const QString device = QString::fromLatin1(fields.value(2));
         if (!devicePattern.match(device).hasMatch())
             continue;
+        totals.devices.append(device);
         totals.readSectors += fields.value(5).toULongLong();
         totals.writeSectors += fields.value(9).toULongLong();
     }
@@ -615,12 +629,13 @@ void SystemMonitor::refreshStats()
     const auto total = m_lastProcTotal;
     const auto ticks = m_prevProcTicks;
     const bool framework=m_showFramework;
-    BackgroundTask::run(this, [=] { return collectSample(processes, 0, total, ticks, 0, heavy, framework); },
+    const auto failed = [this] { m_statsPending = false; };
+    if (!BackgroundTask::run(this, [=] { return collectSample(processes, 0, total, ticks, 0, heavy, framework); },
         [this, heavy](const Sample &sample) {
             m_statsPending = false;
             if ((m_tick > 0 && !isVisible())) return;
             applyStats(sample, heavy);
-        });
+        }, failed)) failed();
 }
 
 void SystemMonitor::applyStats(const Sample &sample, bool heavy)
@@ -678,11 +693,16 @@ void SystemMonitor::applyStats(const Sample &sample, bool heavy)
     }
     const qint64 elapsed=m_sampleClock.isValid()?m_sampleClock.restart():0;
     if(!m_sampleClock.isValid())m_sampleClock.start();
-    if(elapsed>0&&elapsed<=qMax(120000,statIntervalMs()*3)) {
+    if(elapsed>0&&elapsed<=qMax(120000,statIntervalMs()*3) &&
+       sample.io.devices==m_previousDiskIo.devices) {
         m_diskReadMb=sample.io.readSectors>=m_previousDiskIo.readSectors?(sample.io.readSectors-m_previousDiskIo.readSectors)*512./1048576.*1000./elapsed:0;
         m_diskWriteMb=sample.io.writeSectors>=m_previousDiskIo.writeSectors?(sample.io.writeSectors-m_previousDiskIo.writeSectors)*512./1048576.*1000./elapsed:0;
     } else m_diskReadMb=m_diskWriteMb=0;
+    m_diskReadPeakMb=qMax(m_diskReadPeakMb,m_diskReadMb);
+    m_diskWritePeakMb=qMax(m_diskWritePeakMb,m_diskWriteMb);
+    m_diskDevices=sample.io.devices;
     m_previousDiskIo=sample.io;m_loads=sample.loads;m_lastUpdated=QDateTime::currentDateTime();
+    m_swapTotalGb=sample.memory.swapTotalKiB/1048576.0;
     m_swapUsedGb=(sample.memory.swapTotalKiB-qMin(sample.memory.swapTotalKiB,sample.memory.swapFreeKiB))/1048576.;
     if (heavy) {
         if (sample.diskTotal > 0) {
@@ -694,6 +714,13 @@ void SystemMonitor::applyStats(const Sample &sample, bool heavy)
     appendHistory(m_cpuHistory, m_cpuPercent);
     appendHistory(m_memHistory, m_memPercent);
     appendHistory(m_diskHistory, m_diskPercent);
+    if (m_hovered && !m_compact) {
+        const QPoint globalPos = QCursor::pos();
+        const QPoint pos = logicalPosition(mapFromGlobal(globalPos));
+        if (m_footerRect.contains(pos))
+            LiquidPopup::showText(globalPos + QPoint(12, 18), tooltipAt(pos), this, {},
+                                  statIntervalMs() + 2000);
+    }
     update();
 }
 
@@ -880,15 +907,16 @@ void SystemMonitor::drawMetricCard(QPainter &p, const QRect &rect,
         grad.setColorAt(1, cEnd);
         p.setBrush(grad);
         p.setPen(QPen(colors.border, 1));
-        p.drawRoundedRect(rect, 12, 12);
+        p.drawPath(cardPath(rect, 12));
         
         // Glare highlight line
         p.setPen(QPen(QColor(255, 255, 255, 45), 1));
-        p.drawLine(rect.left() + 10, rect.top() + 1, rect.right() - 10, rect.top() + 1);
+        const int glare = cardGlareInset(rect);
+        p.drawLine(rect.left() + glare, rect.top() + 1, rect.right() - glare, rect.top() + 1);
     } else {
         p.setPen(QPen(colors.border, 1));
         p.setBrush(colors.card);
-        p.drawRoundedRect(rect, 10, 10);
+        p.drawPath(cardPath(rect, 10));
     }
 
     const bool liquid=m_skin==Skin::Liquid;
@@ -931,11 +959,48 @@ void SystemMonitor::drawButton(QPainter &p, const QRect &rect,
 {
     p.setPen(QPen(border, 1));
     p.setBrush(background);
-    p.drawRoundedRect(rect, 7, 7);
+    // Capsules keep clear of the 22 px glass corner; a 7-unit corner almost
+    // touches it at small scales.
+    const qreal radius = m_skin==Skin::Liquid ? rect.height()/2.0 : 7.0;
+    p.drawRoundedRect(rect, radius, radius);
     QFont buttonFont = uiFont(m_skin==Skin::Liquid ? 2 : 0, true);
     p.setFont(buttonFont);
     p.setPen(foreground);
-    p.drawText(rect, Qt::AlignCenter, text);
+    // Line metrics reserve more room above than below CJK glyphs, so centring
+    // the line box leaves the ink low. Centre the ink of a full-height glyph.
+    const QFontMetricsF metrics(buttonFont);
+    const QPointF centre = QRectF(rect).center();
+    p.drawText(QPointF(centre.x() - metrics.horizontalAdvance(text) / 2,
+                       centre.y() - metrics.tightBoundingRect(QStringLiteral("国")).center().y()),
+               text);
+}
+
+void SystemMonitor::drawSettingsButton(QPainter &p, const Palette &colors)
+{
+    drawButton(p, m_settingsRect, QString(), colors.cpu,
+               QColor(colors.cpu.red(), colors.cpu.green(), colors.cpu.blue(), 25),
+               QColor(colors.cpu.red(), colors.cpu.green(), colors.cpu.blue(), 70));
+    // A drawn gear is centred exactly; the font glyph sat at a height that
+    // depended on whichever fallback font supplied it.
+    constexpr int teeth = 8;
+    constexpr qreal outer = 6.8, root = 5.0, hole = 2.3;
+    QPainterPath gear;
+    gear.setFillRule(Qt::OddEvenFill);
+    QPolygonF outline;
+    for (int i = 0; i < teeth; ++i) {
+        const qreal axis = 2 * M_PI * i / teeth;
+        for (const auto &corner : {qMakePair(-.25, root), qMakePair(-.15, outer),
+                                   qMakePair(.15, outer), qMakePair(.25, root)}) {
+            const qreal angle = axis + corner.first * 2 * M_PI / teeth;
+            outline << QPointF(std::sin(angle), -std::cos(angle)) * corner.second;
+        }
+    }
+    gear.addPolygon(outline);
+    gear.closeSubpath();
+    gear.addEllipse(QPointF(), hole, hole);
+    p.setPen(Qt::NoPen);
+    p.setBrush(colors.cpu);
+    p.drawPath(gear.translated(QRectF(m_settingsRect).center()));
 }
 
 QSize SystemMonitor::baseSize() const
@@ -973,11 +1038,42 @@ QPoint SystemMonitor::logicalPosition(const QPoint &position) const
                   qRound(position.y() / m_scale));
 }
 
+qreal SystemMonitor::cardRadius() const
+{
+    // The glass edge has a fixed pixel radius and inset while cards scale.
+    // Subtract the gap between them so both corners stay concentric.
+    return qBound(10.0,
+        (CohesiveGlass::CardRadius + CohesiveGlass::DesktopInset) / m_scale - MARGIN, 24.0);
+}
+
+int SystemMonitor::cardGlareInset(const QRect &rect) const
+{
+    // Keep the highlight on the straight part of the top edge.
+    return m_skin == Skin::Liquid
+        ? qCeil(GlassCorners::span(rect.size(), cardRadius(), 3.0)) : 10;
+}
+
+QPainterPath SystemMonitor::cardPath(const QRect &rect, qreal plainRadius) const
+{
+    if (m_skin == Skin::Liquid)
+        return GlassFinish::squirclePath(QRectF(rect), cardRadius());
+    QPainterPath path;
+    path.addRoundedRect(QRectF(rect), plainRadius, plainRadius);
+    return path;
+}
+
+int SystemMonitor::headerCenter() const
+{
+    // Liquid: the round settings button keeps the same gap to the top and
+    // right glass edges, in line with the cards below.
+    return m_skin == Skin::Liquid ? MARGIN + 15 : HEADER_H / 2;
+}
+
 void SystemMonitor::updateHitRects()
 {
-    const int y = 12;
     const int h = 30;
-    m_settingsRect = QRect(logicalWidth() - 46, y, 30, h);
+    const int y = headerCenter() - h / 2;
+    m_settingsRect = QRect(logicalWidth() - MARGIN - 30, y, 30, h);
     m_skinRect = QRect();
     m_toggleRect = QRect(m_settingsRect.left() - 92, y, 84, h);
     m_optimizeRect = QRect(m_toggleRect.left() - 98, y, 90, h);
@@ -1004,13 +1100,13 @@ void SystemMonitor::drawHeader(QPainter &p, const Palette &colors)
 
     p.setPen(Qt::NoPen);
     p.setBrush(m_skin==Skin::Liquid ? QColor("#84e8d7") : QColor(16,185,129));
-    p.drawEllipse(QPointF(MARGIN+6,HEADER_H/2),4,4);
+    p.drawEllipse(QPointF(MARGIN+6,headerCenter()),4,4);
 
     QFont titleFont = uiFont(m_skin==Skin::Liquid ? 5 : 3, true);
     p.setFont(titleFont);
     p.setPen(colors.text);
-    p.drawText(QRect(MARGIN + 22, 0, m_optimizeRect.left() - MARGIN - 30,
-                     HEADER_H),
+    p.drawText(QRect(MARGIN + 22, headerCenter() - HEADER_H / 2,
+                     m_optimizeRect.left() - MARGIN - 30, HEADER_H),
                Qt::AlignVCenter | Qt::AlignLeft,
                QFontMetrics(titleFont).elidedText(
                    m_widgetTitle, Qt::ElideRight,
@@ -1025,11 +1121,7 @@ void SystemMonitor::drawHeader(QPainter &p, const Palette &colors)
                m_compact ? QStringLiteral("展开视图")
                          : QStringLiteral("紧凑模式"),
                colors.text, colors.card, colors.border);
-    drawButton(p, m_settingsRect, QStringLiteral("⚙"),
-               colors.cpu, QColor(colors.cpu.red(), colors.cpu.green(),
-                                  colors.cpu.blue(), 25),
-               QColor(colors.cpu.red(), colors.cpu.green(),
-                      colors.cpu.blue(), 70));
+    drawSettingsButton(p, colors);
 
     if (m_editMode) {
         p.setPen(QPen(colors.cpu, 1, Qt::DashLine));
@@ -1053,15 +1145,16 @@ void SystemMonitor::drawProcessPanel(QPainter &p, const QRect &rect,
         grad.setColorAt(1, cEnd);
         p.setBrush(grad);
         p.setPen(QPen(colors.border, 1));
-        p.drawRoundedRect(rect, 12, 12);
+        p.drawPath(cardPath(rect, 12));
         
         // Glare highlight line
         p.setPen(QPen(QColor(255, 255, 255, 45), 1));
-        p.drawLine(rect.left() + 10, rect.top() + 1, rect.right() - 10, rect.top() + 1);
+        const int glare = cardGlareInset(rect);
+        p.drawLine(rect.left() + glare, rect.top() + 1, rect.right() - glare, rect.top() + 1);
     } else {
         p.setPen(QPen(colors.border, 1));
         p.setBrush(colors.card);
-        p.drawRoundedRect(rect, 10, 10);
+        p.drawPath(cardPath(rect, 10));
     }
 
     QFont heading = uiFont(2, true);
@@ -1116,6 +1209,7 @@ void SystemMonitor::drawProcessPanel(QPainter &p, const QRect &rect,
         y += 28;
     }
     const int footerY=rect.bottom()-43;
+    m_footerRect=QRect(rect.left()+8,footerY-2,rect.width()-16,40);
     p.setFont(uiFont());p.setPen(colors.muted);
     p.drawText(QRect(rect.left()+12,footerY,rect.width()-24,18),Qt::AlignLeft|Qt::AlignVCenter,
         QString("负载 %1 / %2 核   ·   交换 %3 GB").arg(m_loads.value(0),0,'f',2).arg(m_coreCount).arg(m_swapUsedGb,0,'f',2));
@@ -1125,7 +1219,7 @@ void SystemMonitor::drawProcessPanel(QPainter &p, const QRect &rect,
 
 void SystemMonitor::drawOverviewPanel(QPainter &p,const QRect &rect,const Palette &colors)
 {
-    p.setPen(QPen(colors.border,1));p.setBrush(colors.card);p.drawRoundedRect(rect,10,10);
+    p.setPen(QPen(colors.border,1));p.setBrush(colors.card);p.drawPath(cardPath(rect,10));
     p.setFont(uiFont(2,true));p.setPen(colors.text);
     p.drawText(rect.adjusted(14,11,-14,0),Qt::AlignLeft|Qt::AlignTop,
         m_showFramework?QStringLiteral("Kylin-LQUI"):QStringLiteral("资源概况"));
@@ -1210,9 +1304,16 @@ void SystemMonitor::paintEvent(QPaintEvent *event)
         }
         colors = paletteForSkin();
         if (!m_liquidGlassImage.isNull()) {
-            painter.setRenderHint(QPainter::SmoothPixmapTransform);
-            painter.drawImage(QRectF(0, 0, logicalWidth(), logicalHeight()),
-                              m_liquidGlassImage);
+            // The image already has device resolution. Stretching it to the
+            // scaled layout, or starting on half a device pixel at fractional
+            // DPR, would resample and soften the rim.
+            const qreal dpr = m_liquidGlassImage.devicePixelRatioF();
+            const QPointF origin = QPointF(mapTo(window(), QPoint())) * dpr;
+            const QPointF aligned(qRound(origin.x()), qRound(origin.y()));
+            painter.save();
+            painter.resetTransform();
+            painter.drawImage((aligned - origin) / dpr, m_liquidGlassImage);
+            painter.restore();
         } else {
             painter.setPen(Qt::NoPen);
             painter.setBrush(colors.panel);
@@ -1354,7 +1455,10 @@ void SystemMonitor::paintEvent(QPaintEvent *event)
                   logicalWidth() - MARGIN * 2 - leftWidth - panelGap,
                   panelHeight),
             colors);
-    } else if (m_hovered && m_editMode) {
+    }
+    if (m_compact)
+        m_footerRect = QRect();
+    if (m_compact && m_hovered && m_editMode) {
         QFont foot = uiFont(-1);
         painter.setFont(foot);
         painter.setPen(colors.muted);
@@ -1381,6 +1485,8 @@ void SystemMonitor::setCompact(bool compact)
     if (m_compact == compact)
         return;
     m_compact = compact;
+    if (m_compact)
+        m_footerRect = QRect();
     resize(baseSize() * m_scale);
     if (!compact) {
         m_tick = 0;
@@ -1416,12 +1522,18 @@ void SystemMonitor::resetVisualDefaults(QWidget *settingsPage)
     if (settingsPage) {
         if (auto *skinCombo = settingsPage->findChild<QComboBox*>("monitorSkin"))
             skinCombo->setCurrentIndex(int(Skin::Liquid));
-        settingsPage->findChild<QLineEdit*>("monitorTitle")->setText(defaultWidgetTitle());
-        settingsPage->findChild<QComboBox*>("monitorFont")->setCurrentIndex(0);
-        settingsPage->findChild<QSpinBox*>("monitorFontSize")->setValue(9);
-        settingsPage->findChild<QSlider*>("monitorOpacity")->setValue(100);
-        settingsPage->findChild<QCheckBox*>("monitorCardGlow")->setChecked(false);
-        settingsPage->findChild<QCheckBox*>("monitorCompact")->setChecked(false);
+        if (auto *titleEdit = settingsPage->findChild<QLineEdit*>("monitorTitle"))
+            titleEdit->setText(defaultWidgetTitle());
+        if (auto *fontCombo = settingsPage->findChild<QComboBox*>("monitorFont"))
+            fontCombo->setCurrentIndex(0);
+        if (auto *fontSize = settingsPage->findChild<QSpinBox*>("monitorFontSize"))
+            fontSize->setValue(9);
+        if (auto *opacity = settingsPage->findChild<QSlider*>("monitorOpacity"))
+            opacity->setValue(100);
+        if (auto *glow = settingsPage->findChild<QCheckBox*>("monitorCardGlow"))
+            glow->setChecked(false);
+        if (auto *compact = settingsPage->findChild<QCheckBox*>("monitorCompact"))
+            compact->setChecked(false);
         settingsPage->setProperty("resetVisualScale",true);
         settingsPage->setProperty("settingsDirty",true);
         return;
@@ -1617,6 +1729,39 @@ void SystemMonitor::openResourceSnapshot()
 
 QString SystemMonitor::tooltipAt(const QPoint &position) const
 {
+    if (!m_compact && m_footerRect.contains(position)) {
+        const double loadPerCore = m_loads.value(0) / qMax(1, m_coreCount);
+        const QString loadState = loadPerCore < .5 ? QStringLiteral("轻载")
+            : loadPerCore < .8 ? QStringLiteral("适中")
+            : loadPerCore <= 1.0 ? QStringLiteral("较高") : QStringLiteral("过载");
+        const QString loads = m_loads.size() < 3 ? QStringLiteral("采样中")
+            : QStringLiteral("%1 / %2 / %3").arg(m_loads[0],0,'f',2)
+                .arg(m_loads[1],0,'f',2).arg(m_loads[2],0,'f',2);
+        const QString swap = m_swapTotalGb > 0
+            ? QStringLiteral("%1 / %2 GB").arg(m_swapUsedGb,0,'f',2).arg(m_swapTotalGb,0,'f',2)
+            : QStringLiteral("未启用交换分区");
+        const double diskRate = qMax(m_diskReadMb, m_diskWriteMb);
+        const QString diskState = diskRate == 0 ? QStringLiteral("当前空闲")
+            : diskRate < 1.0 ? QStringLiteral("轻度读写") : QStringLiteral("活跃读写");
+        const QString devices = m_diskDevices.isEmpty() ? QStringLiteral("未检测到匹配的整盘设备")
+            : m_diskDevices.join(QStringLiteral("、"));
+        const QString updated = m_lastUpdated.isValid()
+            ? QStringLiteral("最近更新 %1").arg(m_lastUpdated.toString(QStringLiteral("HH:mm:ss")))
+            : QStringLiteral("采样中");
+        return QStringLiteral("系统负载（1 / 5 / 15 分钟）：%1 · %2 核 · %3\n"
+                              "负载超过核心数表示存在排队任务。\n"
+                              "交换内存（Swap）：%4。用于将部分内存页换出。\n"
+                              "整盘实时读写（%5）：%6\n"
+                              "读 %7 MB/s · 写 %8 MB/s\n"
+                              "本次运行峰值：读 %9 MB/s · 写 %10 MB/s\n"
+                              "按 /proc/diskstats 相邻两次采样差值计算，\n"
+                              "空闲或低于 0.05 MB/s 时主栏四舍五入显示 0.0。\n"
+                              "采样状态：每 %11 秒刷新 · %12")
+            .arg(loads).arg(m_coreCount).arg(loadState,swap,devices,diskState)
+            .arg(m_diskReadMb,0,'f',2).arg(m_diskWriteMb,0,'f',2)
+            .arg(m_diskReadPeakMb,0,'f',2).arg(m_diskWritePeakMb,0,'f',2)
+            .arg(statIntervalMs() / 1000).arg(updated);
+    }
     if(!m_compact&&m_showFramework)for(int i=0;i<m_frameworkRowRects.size()&&i<m_framework.size();++i) {
         if(!m_frameworkRowRects[i].contains(position))continue;
         const auto &item=m_framework[i];QStringList pids;for(int pid:item.pids)pids<<QString::number(pid);
@@ -1930,7 +2075,8 @@ void SystemMonitor::mouseMoveEvent(QMouseEvent *event)
         LiquidPopup::hideText();
     else
         LiquidPopup::showText(event->globalPos() + QPoint(12, 18),
-                           tooltip, this);
+                           tooltip, this, {},
+                           !m_compact && m_footerRect.contains(logicalPos) ? statIntervalMs() + 2000 : -1);
     QWidget::mouseMoveEvent(event);
 }
 
@@ -2066,11 +2212,19 @@ void SystemMonitor::showEvent(QShowEvent *event)
 void SystemMonitor::hideEvent(QHideEvent *event)
 {
     m_timer.stop();
-    if (m_mouseGrabbed) {
-        releaseMouse();
-        m_mouseGrabbed = false;
-    }
-    m_dragging = false;
-    m_resizing = false;
+    cancelPointerInteraction();
     QWidget::hideEvent(event);
+}
+
+void SystemMonitor::focusOutEvent(QFocusEvent *event)
+{
+    cancelPointerInteraction();
+    QWidget::focusOutEvent(event);
+}
+
+bool SystemMonitor::event(QEvent *event)
+{
+    if (event && event->type() == QEvent::UngrabMouse)
+        cancelPointerInteraction();
+    return QWidget::event(event);
 }

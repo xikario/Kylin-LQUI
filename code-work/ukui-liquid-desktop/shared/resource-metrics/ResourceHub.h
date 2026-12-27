@@ -47,6 +47,7 @@ private slots:
     void screenUnlocked(){lockChanged(false); }
 private:
     explicit ResourceHub(QObject *parent);
+    void start();
     void followOwner(const QString &name);
     void elect();
     void announce();

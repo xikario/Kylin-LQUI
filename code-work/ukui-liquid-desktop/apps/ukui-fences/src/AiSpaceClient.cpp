@@ -13,7 +13,7 @@
 #include <QTimer>
 
 namespace {
-const QString service=QStringLiteral("org.ukui.AiSpace");
+const QString service=QStringLiteral("io.github.xikario.AiSpace");
 QDBusMessage message(const QString &method,const QVariantList &arguments={}) {
     auto m=QDBusMessage::createMethodCall(service,"/aiSpace",service,method);m.setArguments(arguments);return m;
 }

@@ -160,7 +160,9 @@ void TrayHostService::addItem(const QString &registered)
     item.service = address.service;
     item.path = address.path;
     items_.append(item);
+    if (auto prev = watchers_.take(registered)) prev->deleteLater();
     auto *life = new QDBusServiceWatcher(address.service, bus_, QDBusServiceWatcher::WatchForUnregistration, this);
+    watchers_.insert(registered, life);
     connect(life, &QDBusServiceWatcher::serviceUnregistered, this, [this, registered] { removeItem(registered); });
     queryItem(address);
     emit StatusNotifierItemRegistered(registered);
@@ -170,6 +172,7 @@ void TrayHostService::addItem(const QString &registered)
 void TrayHostService::removeItem(const QString &registered)
 {
     registered_.removeAll(registered);
+    if (auto watcher = watchers_.take(registered)) watcher->deleteLater();
     for (int i = items_.size() - 1; i >= 0; --i) {
         if (items_[i].id == registered)
             items_.removeAt(i);

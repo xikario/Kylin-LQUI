@@ -45,7 +45,38 @@ static int stopUnit(const char *unit) {
     }
     kill(child, SIGKILL); waitpid(child, &status, 0); return 1;
 }
+#include <vector>
+
+static int stopUnit(const char *unit);
 int main(int argc, char **argv) {
+    if (argc >= 5 && std::strcmp(argv[1], "--run-argv") == 0) {
+        const std::string unit(argv[2]), cwd = unhex(argv[3]);
+        if (!validUnit(unit) || cwd.empty()) return 2;
+        std::vector<std::string> decoded;
+        decoded.reserve(static_cast<size_t>(argc - 4));
+        for (int i = 4; i < argc; ++i) {
+            std::string arg = unhex(argv[i]);
+            if (arg.empty() && std::strlen(argv[i]) != 0) return 2;
+            decoded.push_back(std::move(arg));
+        }
+        if (decoded.empty() || decoded[0].empty()) return 2;
+        if (chdir(cwd.c_str()) != 0) { perror("无法进入工作目录"); return 1; }
+        std::vector<char *> execArgs;
+        execArgs.push_back(const_cast<char *>("systemd-run"));
+        execArgs.push_back(const_cast<char *>("--user"));
+        execArgs.push_back(const_cast<char *>("--scope"));
+        execArgs.push_back(const_cast<char *>("--quiet"));
+        execArgs.push_back(const_cast<char *>("--collect"));
+        execArgs.push_back(const_cast<char *>("--property=TimeoutStopSec=2s"));
+        execArgs.push_back(const_cast<char *>("--property=KillMode=control-group"));
+        execArgs.push_back(const_cast<char *>("--unit"));
+        execArgs.push_back(argv[2]);
+        execArgs.push_back(const_cast<char *>("--"));
+        for (std::string &arg : decoded) execArgs.push_back(arg.data());
+        execArgs.push_back(nullptr);
+        execv("/usr/bin/systemd-run", execArgs.data());
+        perror("无法启动终端会话"); return 1;
+    }
     if (argc != 5) return 2;
     if (std::strcmp(argv[1], "--run") == 0) {
         const std::string unit(argv[2]), cwd = unhex(argv[3]), command = unhex(argv[4]);

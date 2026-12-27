@@ -1,5 +1,6 @@
 #pragma once
 #include <QString>
+#include <QStringList>
 #include <QJsonObject>
 
 struct Settings {
@@ -22,6 +23,8 @@ struct Settings {
     QJsonObject backendProfiles; // Each backend keeps its command and model selection.
     static QString backendName(const QString &id);
     static QString defaultCommand(const QString &id);
+    static QString invalidCommandMessage();
+    static bool splitCommandArgs(const QString &command, QStringList *out);
     void selectBackend(const QString &id);
     QString file;
     static Settings load(const QString &file={});

@@ -168,7 +168,7 @@ private:
     int m_lastPopupLight = -1;
     bool effectiveLightSurface() const;
     QColor m_wallpaperAccent;
-    void showAppContextMenu(const AppEntry &app, const QPoint &globalPos);
+    void showAppContextMenu(AppEntry app, const QPoint &globalPos);
     void movePinnedApp(int fromIndex, int toIndex);
     void showPinnedView();
     void showAllAppsView();

@@ -7,6 +7,18 @@
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
+    if (app.arguments().value(1) == "exception") {
+        BackgroundTask::ApplicationScope scope;
+        bool done = false, failed = false;
+        QEventLoop loop;
+        if (!BackgroundTask::run(&app, []() -> int { throw 1; },
+                [&](int) { done = true; loop.quit(); },
+                [&] { failed = QThread::currentThread() == app.thread(); loop.quit(); }))
+            return 1;
+        QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+        loop.exec();
+        return failed && !done ? 0 : 1;
+    }
     std::atomic_bool completed{false}, interrupted{false};
     int callbacks = 0, staleCallbacks = 0, heartbeats = 0;
     bool rejected = false;

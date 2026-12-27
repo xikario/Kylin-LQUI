@@ -254,6 +254,7 @@ impl Slides<'_> {
                 0xfa0 | 0xfa8 if parent.kind == 0xf00d => {
                     let text = self.text(r)?;
                     if !text.is_empty() {
+                        *budget = budget.checked_sub(text.len() + 1).ok_or("outline budget")?;
                         parts.push(text)
                     }
                 }
@@ -308,6 +309,7 @@ impl Slides<'_> {
             let mut at = list.begin;
             let mut current = None;
             let mut num = 0;
+            let mut seen_slides = HashSet::new();
             let mut outline: Vec<Vec<String>> = vec![];
             while at < list.end {
                 let r = self.record(at, list.end)?;
@@ -318,7 +320,9 @@ impl Slides<'_> {
                             return Err("slide reference".into());
                         }
                         if let Some(id) = current {
-                            found |= self.emit(num, id, &outline, out)?
+                            if seen_slides.insert(id) {
+                                found |= self.emit(num, id, &outline, out)?
+                            }
                         }
                         current = Some(u32at(self.data, r.begin)?);
                         num += 1;
@@ -336,7 +340,9 @@ impl Slides<'_> {
                 }
             }
             if let Some(id) = current {
-                found |= self.emit(num, id, &outline, out)?
+                if seen_slides.insert(id) {
+                    found |= self.emit(num, id, &outline, out)?
+                }
             }
         }
         if !found {

@@ -2,6 +2,19 @@
 
 统一仓库中的组件独立维护版本；历史桌面组件记录见 [桌面更新日志](code-work/ukui-liquid-desktop/CHANGELOG.md)，AI 空间记录见 [AI 空间更新日志](code-work/ai-space/CHANGELOG.md)。
 
+## 主分支更新 · 2026-12-27 · 全量质检收口、监控读写修复与输入法候选排序
+
+- **全量质检 Round 1 / Round 2 与 Opus 复检收口**：
+  - **数据安全与崩溃防护**：修复 `FileClipboard::movePath` 跨盘移动时源目录删除中途失败误删目标副本的风险并补充 `cross_filesystem_move_test`；修复 `StartMenu::showAppContextMenu` 悬空引用、`DesktopIcon::finishInlineRename` `QPointer` 保护、`PanelController` DPR 变化重绘循环及 `StartMenu::hideMenu` 子菜单残留。
+  - **安全与权限边界**：`calendar_snapshot.py` 校验 `work_todo.py` 及祖先目录属主与写权限（兼容 `umask 0002` 用户私有组与 sticky 父目录，拒绝全局可写/共享组可写）；`cloud_ocr_alibaba.py` 绑定环境变量密钥与 URL 同源并严格限定 `https://` 与本机回环 `http://`；`system_backend.py` 新建 Wi-Fi 配置限定 `connection.permissions` 为当前用户；`hide-kylin-assistant.cpp` 仅在 `ukui-panel` 进程内剥离 `LD_PRELOAD` 防子进程继承。
+  - **可靠性与异步框架**：同步 `ukui-liquid-desktop` 与 `ai-space` 双仓 `BackgroundTask.h`，新增异常失败回调并打通调用方忙碌状态复位；`liquid-cli` 改用 `--run-argv` 并保留非法自定义命令、明确报错且支持 `~/` 与 `$HOME` 展开；`ukui-panel-liquid/scripts/install.py` ABI 清单补充 `libKF5WindowSystem.so.5`、`libkysdk-waylandhelper.so.*` 与 `libQt5DBus.so.5`；`check_workspace.py` 支持部分检出结构化报错；`peony-cli-panel/build.sh` 支持 multiarch 与 `pkg-config` 回退。
+  - **渲染与光学优化**：`ShapeField.h` 改为 2D tile 空间桶剪枝（与暴力实现 0 像素偏差，提速约 5×～9.6×）；`LiquidOpticsRenderer.cpp` 校验全部 shader 补丁锚点、引入 4 槽有界 Kawase FBO LRU 缓存并保护纹理上限与亮度采样边界；修正 `snells-glass.glsl` 高 DPR 重复除以 `viewportScale`；`EffectsPolicy.h` 缩短 `tryLock` 至 `50 ms`；`ResourceHub` 延迟构造期同步 D-Bus。
+- **实机问题修复与体验改进**：
+  - **系统监控 `/proc` 读取修复与底栏气泡**：修复 `SystemMonitor.cpp` 在 Qt 5.12 上对 `/proc/diskstats`、`/proc/<pid>/status`、`/proc/<pid>/io` 使用 `atEnd()` 导致恒为 `0.0 MB/s` 的问题；扩展监控底栏悬停液态气泡，实时显示 1/5/15 分钟负载说明、Swap 已用/总量、物理盘精确读写速率与会话峰值。
+  - **开始按钮右键失焦关闭**：`StartButton` 等待松开按键再弹出右键菜单，打开期间通过轻量跨进程监听在点击任务栏空白处、桌面或其他窗口或按 `Esc` 时立即关闭（附 `start_button_context_test.cpp`）。
+  - **Rime 候选排序规则与置顶词**：`fcitx-liquid-panel` 设置（及统一设置中心）新增「候选排序」页，支持 `智能调频` / `高频稳定` / `固定词典顺序` 三档原生 `librime 1.5.3` 模式，并通过独立托管的 `liquid_pinned.txt` 支持自定义置顶词顺序（不覆盖用户 `custom_phrase.txt`）。
+  - **测试卫生与覆盖补充**：`fence_glass_{cpu,gpu}` 与 `appdb_stall_oem.py` 改为输出到构建/临时目录；新增 `test_rtf_text.py`、`test_scanner_operations.py`、`test_check_workspace.py`、`command-settings-test.cpp`。
+
 ## 主分支更新 · 2026-12-22 · 默认模糊兼容安装、AI 宠物提示与 V11 兼容性修复
 
 - **系统应用模糊兼容改为默认安装**：`code-work/ukui-liquid-desktop/integration/systemd/install.sh` 完整模式现默认调用 `integration/peony/install-user.py`，安装并启用 `ukui-peony-blur-compat.service` 及尊重 `is-enabled` 的 UKUI 登录桥，避免 KWin 开启魔壶动画（`magiclampEnabled=true`）时文件管理器、软件商店、系统设置、麒麟管家普通窗口最小化残留暗色模糊矩形。安装器新增 `ExecCondition` X11 检查与 `--enable-only`/无 `DISPLAY` 离线支持，同步更新全部安装说明与指南。

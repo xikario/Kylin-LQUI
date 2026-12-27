@@ -58,7 +58,11 @@ bool VideoWallpaperTrial::start(const QString &path) {
     stop();enabled=true;state="preparing";reason.clear();loops=0;playback={};source=file.canonicalFilePath();
     if(changed)changed();
     const auto stamp=++revision;const auto video=source;
-    BackgroundTask::run(this,[ffmpeg,video]{
+    const auto failed = [this,stamp] {
+        if(!enabled || stamp!=revision)return;
+        reason="cannot decode first frame";stop();state="error";if(changed)changed();
+    };
+    if (!BackgroundTask::run(this,[ffmpeg,video]{
         const QImage cached=VideoWallpaperCache::poster(video);
         if(!cached.isNull())return cached;
         QProcess decode;decode.start(ffmpeg,{"-hide_banner","-loglevel","error","-nostdin","-threads","2",
@@ -68,9 +72,9 @@ bool VideoWallpaperTrial::start(const QString &path) {
         const QImage image=QImage::fromData(decode.readAllStandardOutput(),"PNG");
         VideoWallpaperCache::saveImage(VideoWallpaperCache::directory(video), "poster.png", image);
         return image;
-    },[this,stamp,python,helper](const QImage &image){
+    },[this,stamp,python,helper,failed](const QImage &image){
         if(!enabled || stamp!=revision)return;
-        if(image.isNull()){reason="cannot decode first frame";stop();state="error";if(changed)changed();return;}
+        if(image.isNull()){failed();return;}
         poster(image);state="starting";
         if(changed)changed();
         auto launch=[this,stamp,python,helper]{
@@ -81,8 +85,7 @@ bool VideoWallpaperTrial::start(const QString &path) {
         if(retiring && retiring->state()!=QProcess::NotRunning)
             connect(retiring,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[launch]{launch();});
         else launch();
-
-    });
+    },failed)) { failed(); return false; }
     return true;
 }
 void VideoWallpaperTrial::stop() {

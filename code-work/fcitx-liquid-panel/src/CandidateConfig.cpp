@@ -1,4 +1,8 @@
 #include "CandidateConfig.h"
+#include <QCoreApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
 #include <QSettings>
 #include <QDir>
 #include <type_traits>
@@ -92,4 +96,23 @@ bool saveCandidateConfig(const CandidateConfig &c,const QString &path) {
         settings.setValue(f.key,v);
     }
     settings.sync(); return settings.status()==QSettings::NoError;
+}
+
+QString rimeSettingsHelper()
+{
+    return QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../manage.py");
+}
+
+bool loadRimeOrdering(RimeOrdering &ordering)
+{
+    QProcess process;
+    process.start("/usr/bin/python3", {rimeSettingsHelper(), "rime-ordering"}, QIODevice::ReadOnly);
+    // Read before exposing the form so the bridge exports the real initial values.
+    if (!process.waitForFinished(750) || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
+        return false;
+    const auto result = QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+    if (!result.value("sortMode").isString() || !result.value("pinnedRules").isString())
+        return false;
+    ordering = {result.value("sortMode").toString(), result.value("pinnedRules").toString()};
+    return true;
 }

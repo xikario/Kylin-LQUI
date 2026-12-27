@@ -158,7 +158,7 @@ template<typename Edit> bool editHealth(Edit edit){
     QDir().mkpath(QFileInfo(healthPath()).absolutePath());
     static std::mutex local; std::lock_guard<std::mutex> threads(local);
     QLockFile lock(healthPath()+QStringLiteral(".lock"));lock.setStaleLockTime(5000);
-    if(!lock.tryLock(2000))return false;
+    if(!lock.tryLock(50))return false;
     QJsonObject health=readHealth();
     const QJsonObject before=health;
     edit(health);

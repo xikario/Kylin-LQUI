@@ -453,9 +453,14 @@ def optimize_fts(db, path, changed, write=None):
             raise
         # SQLITE_FULL or a storage limit: only the current step rolls back.
         if write:
-            write("rollback")
+            try:
+                write("rollback")
+            except sqlite3.Error:
+                with contextlib.suppress(sqlite3.Error):
+                    db.rollback()
         else:
-            db.rollback()
+            with contextlib.suppress(sqlite3.Error):
+                db.rollback()
         return dict(status="skipped", steps=steps, reason=str(error)[:300])
     return dict(
         status="optimized", steps=steps, elapsedMs=round((time.monotonic() - started) * 1000)

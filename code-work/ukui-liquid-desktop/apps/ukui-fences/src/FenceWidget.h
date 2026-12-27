@@ -133,9 +133,13 @@ protected:
     void keyPressEvent(QKeyEvent *)           override;
     void resizeEvent(QResizeEvent *)          override;
     void wheelEvent(QWheelEvent *)            override;
+    void hideEvent(QHideEvent *)              override;
+    void focusOutEvent(QFocusEvent *)         override;
+    bool event(QEvent *event)                 override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    void cancelPointerInteraction();
     void prepareGlassCache();
 
 

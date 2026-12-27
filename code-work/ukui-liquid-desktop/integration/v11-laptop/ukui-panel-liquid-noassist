@@ -1,3 +1,5 @@
 #!/bin/bash
-export LD_PRELOAD="$HOME/.local/lib/kylin-lqui/hide-kylin-assistant.so${LD_PRELOAD:+:$LD_PRELOAD}"
+if [ -f "$HOME/.local/lib/kylin-lqui/hide-kylin-assistant.so" ]; then
+    export LD_PRELOAD="$HOME/.local/lib/kylin-lqui/hide-kylin-assistant.so${LD_PRELOAD:+:$LD_PRELOAD}"
+fi
 exec "$HOME/.local/bin/ukui-panel-liquid" "$@"

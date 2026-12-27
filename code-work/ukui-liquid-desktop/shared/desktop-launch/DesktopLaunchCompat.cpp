@@ -1,6 +1,7 @@
 #include "DesktopLaunchCompat.h"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QLibrary>
 #include <QUrl>
 
@@ -59,7 +60,8 @@ bool launchDesktopFileCompat(const QString &path, QString *errorMessage,
     QList<QByteArray> uris;
     for (const QString &file : files) {
         const QUrl url(file);
-        uris.append((url.scheme().isEmpty() ? QUrl::fromLocalFile(file) : url).toEncoded());
+        const bool isLocal = url.scheme().isEmpty() || QFileInfo::exists(file);
+        uris.append((isLocal ? QUrl::fromLocalFile(file) : url).toEncoded());
     }
     void *list = nullptr;
     for (QByteArray &uri : uris)

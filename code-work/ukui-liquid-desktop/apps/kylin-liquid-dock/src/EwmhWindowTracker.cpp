@@ -1,8 +1,9 @@
 #include "EwmhWindowTracker.h"
 #include "EwmhProperty.h"
-#include <QGuiApplication>
 #include <QIcon>
 #include <QImage>
+#include <QSocketNotifier>
+#include <QTimer>
 #include "XcbSession.h"
 #include <xcb/xcb.h>
 #include <cstring>
@@ -61,14 +62,40 @@ EwmhWindowTracker::EwmhWindowTracker(QObject *parent)
     mask |= XCB_EVENT_MASK_PROPERTY_CHANGE;
     xcb_change_window_attributes(conn, root_, XCB_CW_EVENT_MASK, &mask);
     xcb_flush(conn);
-    qApp->installNativeEventFilter(this);
+    // This connection already receives root property changes; listening on
+    // Qt's connection as well would process those same changes twice.
+    notifier_ = new QSocketNotifier(xcb_get_file_descriptor(conn), QSocketNotifier::Read, this);
+    connect(notifier_, &QSocketNotifier::activated, this, &EwmhWindowTracker::drainEvents);
     refresh();
+}
+
+void EwmhWindowTracker::drainEvents()
+{
+    auto *conn = static_cast<xcb_connection_t *>(connection_);
+    if (!conn || xcb_connection_has_error(conn)) {
+        if (notifier_) notifier_->setEnabled(false);
+        return;
+    }
+    bool dirty = false;
+    while (auto *event = xcb_poll_for_event(conn)) {
+        if ((event->response_type & 0x7f) == XCB_PROPERTY_NOTIFY) {
+            const auto *property = reinterpret_cast<const xcb_property_notify_event_t *>(event);
+            if (property->window == root_ && (property->atom == atoms_.netClientList || property->atom == atoms_.netActive))
+                dirty = true;
+        }
+        std::free(event);
+    }
+    if (dirty && !refreshPending_) {
+        refreshPending_ = true;
+        QTimer::singleShot(0, this, [this] {
+            if (refreshPending_) refresh();
+        });
+    }
 }
 
 EwmhWindowTracker::~EwmhWindowTracker()
 {
-    if (qApp)
-        qApp->removeNativeEventFilter(this);
+    if (notifier_) notifier_->setEnabled(false);
     if (connection_)
         xcb_disconnect(static_cast<xcb_connection_t *>(connection_));
 }
@@ -212,7 +239,8 @@ void EwmhWindowTracker::sendClient(quint32 destination, quint32 type, quint32 a,
 
 void EwmhWindowTracker::refresh()
 {
-    if (!connection_)
+    refreshPending_ = false;
+    if (!connection_ || !root_)
         return;
     const auto clients = windowsOf(root_, atoms_.netClientList, 4096);
     const auto activeList = windowsOf(root_, atoms_.netActive, 1);
@@ -251,6 +279,9 @@ void EwmhWindowTracker::refresh()
     windows_ = next;
     groups_ = ewmhGroupWindows(windows_);
     icons_ = icons;
+    // Synchronous property replies can leave events in XCB's queue without
+    // another readable socket notification. Schedule any follow-up here.
+    drainEvents();
     emit changed();
 }
 
@@ -261,15 +292,9 @@ void EwmhWindowTracker::activate(quint32 window)
 
 void EwmhWindowTracker::minimize(quint32 window)
 {
-    auto *conn = static_cast<xcb_connection_t *>(connection_);
-    xcb_client_message_event_t event{};
-    event.response_type = XCB_CLIENT_MESSAGE;
-    event.format = 32;
-    event.window = window;
-    event.type = atoms_.wmChangeState;
-    event.data.data32[0] = kIconicState;
-    xcb_send_event(conn, 0, window, XCB_EVENT_MASK_STRUCTURE_NOTIFY, reinterpret_cast<const char *>(&event));
-    xcb_flush(conn);
+    // ICCCM §4.1.4: WM_CHANGE_STATE must be sent to the root window with
+    // SubstructureRedirect | SubstructureNotify so KWin/ukwm handles it.
+    sendClient(window, atoms_.wmChangeState, kIconicState, 0, 0);
 }
 
 void EwmhWindowTracker::closeWindow(quint32 window)
@@ -287,23 +312,4 @@ void EwmhWindowTracker::toggleGroup(const EwmhTaskGroup &group)
         return;
     }
     activate(group.windows.last());
-}
-
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-bool EwmhWindowTracker::nativeEventFilter(const QByteArray &eventType, void *message, long *)
-#else
-bool EwmhWindowTracker::nativeEventFilter(const QByteArray &eventType, void *message, qintptr *)
-#endif
-{
-    if (eventType != QByteArrayLiteral("xcb_generic_event_t") || !message)
-        return false;
-    auto *event = static_cast<xcb_generic_event_t *>(message);
-    if ((event->response_type & 0x7f) != XCB_PROPERTY_NOTIFY)
-        return false;
-    auto *notify = reinterpret_cast<xcb_property_notify_event_t *>(event);
-    if (notify->window != root_)
-        return false;
-    if (notify->atom == atoms_.netClientList || notify->atom == atoms_.netActive)
-        refresh();
-    return false;
 }

@@ -53,7 +53,9 @@ int main(int argc,char **argv) {
         if(LquiSettings::open("input:general"))return 0;
         QDBusInterface remote("org.kde.impanel","/org/ukui/FcitxLiquid","org.ukui.FcitxLiquid");
         if(remote.isValid()) {auto reply=remote.call("ShowSettings");return reply.type()==QDBusMessage::ErrorMessage?1:0;}
-        CandidateWindow previewHost; SettingsDialog dialog(previewHost);dialog.exec();return 0;
+        CandidateWindow previewHost;
+        PanelAgent reloadAgent(previewHost); // Send Rime deploy without claiming the panel service.
+        SettingsDialog dialog(previewHost);dialog.exec();return 0;
     }
     if (parser.isSet("render-check")) {
         QImage input(680,120,QImage::Format_RGB32);

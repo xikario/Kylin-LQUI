@@ -19,8 +19,13 @@
 #include <QStorageInfo>
 #include <QCryptographicHash>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/inotify.h>
+#include <fcntl.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <linux/fs.h>
+#endif
 #include <cerrno>
 #include <cstring>
 #include <QSet>
@@ -241,6 +246,20 @@ bool safeTarget(const QString &source, const QString &target)
     return !origin.isEmpty() && !parent.isEmpty() && parent!=origin && !parent.startsWith(origin+"/");
 }
 
+bool renameNoReplace(const QString &source, const QString &target)
+{
+    const QByteArray src = QFile::encodeName(source);
+    const QByteArray dst = QFile::encodeName(target);
+#if defined(SYS_renameat2) && defined(RENAME_NOREPLACE)
+    if (::syscall(SYS_renameat2, AT_FDCWD, src.constData(), AT_FDCWD, dst.constData(), RENAME_NOREPLACE) == 0)
+        return true;
+    if (errno != ENOSYS && errno != EINVAL)
+        return false;
+#endif
+    if (pathExists(target)) return false;
+    return QDir().rename(source, target);
+}
+
 bool copyPath(const QString &srcPath, const QString &targetPath)
 {
     if (!QDir().mkpath(QFileInfo(targetPath).absolutePath()) || !safeTarget(srcPath,targetPath)) return false;
@@ -252,8 +271,7 @@ bool copyPath(const QString &srcPath, const QString &targetPath)
     const int status=FileClipboard::runFileCommand("cp", {"-aT", "--", srcPath, ready});
     if(status==-2)staging.setAutoRemove(false); // retain an interrupted private staging area
     if(status!=0)return false;
-    if (pathExists(targetPath)) return false;
-    return QDir().rename(ready,targetPath);
+    return renameNoReplace(ready,targetPath);
 }
 
 bool movePath(const QString &srcPath, const QString &targetPath)
@@ -264,10 +282,13 @@ bool movePath(const QString &srcPath, const QString &targetPath)
     if(status==-2)return false;
     // A failed backend may have created a destination; never overwrite it.
     if (pathExists(targetPath)) return false;
-    if (QDir().rename(srcPath,targetPath)) return true;
+    if (renameNoReplace(srcPath,targetPath)) return true;
     if (!copyPath(srcPath,targetPath)) return false;
     const QFileInfo src(srcPath);
-    return src.isDir() && !src.isSymLink() ? QDir(srcPath).removeRecursively() : QFile::remove(srcPath);
+    const bool removed = src.isDir() && !src.isSymLink() ? QDir(srcPath).removeRecursively() : QFile::remove(srcPath);
+    // Recursive removal can delete some source files before failing. Once
+    // cleanup has started, the published destination may be the only full copy.
+    return removed;
 }
 
 void clearClipboard()
@@ -505,15 +526,25 @@ bool submit(QWidget *owner, Work work, Completion completed, bool cancellable = 
     // Copy is staged; the original is retained until the destination commits.
     const auto shutdown = QObject::connect(qApp, &QCoreApplication::aboutToQuit,
         qApp, [cancel] { cancel->store(true); });
-    BackgroundTask::run(qApp, [work, cancel] { return work(cancel); },
-        [=](const PasteResult &result) {
-            QObject::disconnect(shutdown);
-            jobActive = false;
-            if (progressGuard) { progressGuard->close(); progressGuard->deleteLater(); }
+    const auto cleanup = [shutdown, progressGuard] {
+        QObject::disconnect(shutdown);
+        jobActive = false;
+        if (progressGuard) { progressGuard->close(); progressGuard->deleteLater(); }
+    };
+    const bool submitted = BackgroundTask::run(qApp, [work, cancel] { return work(cancel); },
+        [cleanup, completed](const PasteResult &result) {
+            cleanup();
             // Clipboard maintenance must survive deletion of the initiating icon.
             completed(result);
+        }, [cleanup, ownerGuard = QPointer<QWidget>(owner), completed] {
+            cleanup();
+            PasteResult result;
+            result.cancelled = true;
+            completed(result);
+            if (ownerGuard) LiquidDialog::warning(ownerGuard, "文件操作", "文件操作未完成，请检查目标位置。");
         });
-    return true;
+    if (!submitted) cleanup();
+    return submitted;
 }
 }
 

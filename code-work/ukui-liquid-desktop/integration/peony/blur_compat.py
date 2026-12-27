@@ -30,7 +30,7 @@ def matches(name, window_types, normal_type):
     return name in AFFECTED_APPLICATIONS and (not window_types or normal_type in window_types)
 
 def run():
-    x=C.CDLL(ctypes.util.find_library('X11'))
+    x=C.CDLL(ctypes.util.find_library('X11') or 'libX11.so.6')
     def bind(name,args,result):
         fn=getattr(x,name);fn.argtypes=args;fn.restype=result;return fn
     ptr=C.c_void_p;ul=C.c_ulong;integer=C.c_int

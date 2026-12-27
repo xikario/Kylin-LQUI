@@ -19,7 +19,7 @@ public:
 
     ~WeatherTransfer() override { stopProcess(); }
 
-    void start(const QNetworkRequest &request, int seconds, int limit, Completion done) {
+    void start(const QNetworkRequest &request, int seconds, int limit, Completion done, bool allowHttp = false) {
         completion = std::move(done);
         maxBytes = limit;
         QTimer::singleShot(seconds * 1000, this, [this] { finish(false); });
@@ -47,8 +47,9 @@ public:
                     append(process->readAllStandardOutput());
                     finish(status == QProcess::NormalExit && code == 0);
                 });
+        const QString proto = allowHttp ? QStringLiteral("=https,http") : QStringLiteral("=https");
         QStringList args{"--disable", "--silent", "--fail", "--globoff", "--location",
-                         "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "3",
+                         "--proto", proto, "--proto-redir", proto, "--max-redirs", "3",
                          "--max-time", QString::number(seconds), "--max-filesize", QString::number(limit)};
         for (const auto &header : request.rawHeaderList())
             args << "--header" << QString::fromLatin1(header + ": " + request.rawHeader(header));

@@ -1,5 +1,7 @@
 #include "PanelBehavior.h"
 #include "TaskbarPinCompat.h"
+#include "ControlCenterLauncher.h"
+#include "TrayDragThreshold.h"
 #include "LiquidPopup.h"
 #include <QApplication>
 #include <QAbstractButton>
@@ -407,6 +409,20 @@ protected:
         if(m_openPending.isActive() && event->type()==QEvent::MouseButtonPress && object!=m_arrow)cancelOpen();
         if(m_openPending.isActive() && event->type()==QEvent::KeyPress
             && static_cast<QKeyEvent *>(event)->key()==Qt::Key_Escape)cancelOpen();
+        if(m_pressed){
+            const auto evType=event->type();
+            if((object==m_pressed&&(evType==QEvent::Hide||evType==QEvent::UngrabMouse||(evType==QEvent::EnabledChange&&!m_pressed->isEnabled())))
+                ||(object==m_pressed->window()&&(evType==QEvent::WindowDeactivate||evType==QEvent::Hide))){
+                m_pressed.clear();m_suppressRelease=false;
+            }
+        }
+        if(m_barPressed){
+            const auto evType=event->type();
+            if((object==m_barPressed&&(evType==QEvent::Hide||evType==QEvent::UngrabMouse||(evType==QEvent::EnabledChange&&!m_barPressed->isEnabled())))
+                ||(object==m_barPressed->window()&&(evType==QEvent::WindowDeactivate||evType==QEvent::Hide))){
+                m_barPressed.clear();m_barDragHandedOff=false;
+            }
+        }
         auto *button=qobject_cast<QWidget *>(object);
         if(button && button->inherits("StatusNotifierButton")) {
             if(event->type()==QEvent::Paint && m_buttons.contains(button)) {
@@ -441,25 +457,60 @@ protected:
                 if(m_hoverButton!=button)clearHoverTip();
                 m_hoverButton=button;
             } else if(m_hoverButton==button && (event->type()==QEvent::Leave || event->type()==QEvent::Hide || event->type()==QEvent::MouseButtonPress))clearHoverTip();
-            if(event->type()==QEvent::MouseButtonPress) {
+            if(event->type()==QEvent::MouseButtonPress || event->type()==QEvent::MouseButtonDblClick) {
                 auto *mouse=static_cast<QMouseEvent *>(event);
-                m_pressed.clear();m_suppressRelease=false;
-                if(mouse->button()==Qt::RightButton && (m_buttons.contains(button) || button->parentWidget()==m_home)) {
-                    m_menuButton=button;m_menuAnchor=QRect(button->mapToGlobal(QPoint()),button->size());
-                    m_menuPressPosition=mouse->globalPos();m_menuPressTimestamp=mouse->timestamp();
-                    m_menuRequest.start();m_rootMenu.clear();
+                if(event->type()==QEvent::MouseButtonPress) {
+                    m_pressed.clear();m_suppressRelease=false;
+                    if(mouse->button()==Qt::RightButton && (m_buttons.contains(button) || button->parentWidget()==m_home)) {
+                        m_menuButton=button;m_menuAnchor=QRect(button->mapToGlobal(QPoint()),button->size());
+                        m_menuPressPosition=mouse->globalPos();m_menuPressTimestamp=mouse->timestamp();
+                        m_menuRequest.start();m_rootMenu.clear();
+                    }
                 }
                 if(mouse->button()==Qt::LeftButton && m_buttons.contains(button)) {
-                    m_pressed=button;m_pressPosition=mouse->pos();m_suppressRelease=false;
+                    m_pressed=button;m_pressPosition=mouse->pos();
+                    m_pressGlobal=TrayDrag::globalMousePoint(button,mouse);
+                    m_suppressRelease=false;
+                } else if(mouse->button()==Qt::LeftButton && isOwnBarButton(button)) {
+                    m_barPressed=button;
+                    m_barPressGlobal=TrayDrag::globalMousePoint(button,mouse);
+                    m_barDragHandedOff=false;
                 }
             } else if(event->type()==QEvent::MouseMove && m_pressed==button) {
                 auto *mouse=static_cast<QMouseEvent *>(event);
-                if((mouse->buttons()&Qt::LeftButton) && (mouse->pos()-m_pressPosition).manhattanLength()>=QApplication::startDragDistance()) {
-                    startDrag(button);return true;
+                if(mouse->buttons()&Qt::LeftButton) {
+                    if(TrayDrag::exceeds(m_pressGlobal,TrayDrag::globalMousePoint(button,mouse),button->size())) {
+                        startDrag(button);return true;
+                    }
+                    // Consume sub-threshold moves inside the popup so system
+                    // icons never leak MouseMove into OEM's stale drag origin.
+                    event->accept();return true;
                 }
-            } else if(event->type()==QEvent::MouseButtonRelease && m_pressed==button
+                m_pressed.clear();
+            } else if(event->type()==QEvent::MouseMove && m_barPressed==button) {
+                auto *mouse=static_cast<QMouseEvent *>(event);
+                if(mouse->buttons()&Qt::LeftButton) {
+                    if(!m_barDragHandedOff) {
+                        if(!TrayDrag::exceeds(m_barPressGlobal,TrayDrag::globalMousePoint(button,mouse),button->size())) {
+                            event->accept();return true;
+                        }
+                        m_barDragHandedOff=true;
+                    }
+                } else {
+                    m_barPressed.clear();m_barDragHandedOff=false;
+                }
+            } else if(event->type()==QEvent::MouseButtonRelease
                 && static_cast<QMouseEvent *>(event)->button()==Qt::LeftButton) {
-                m_pressed.clear();if(m_suppressRelease){m_suppressRelease=false;return true;}
+                if(m_pressed==button) {
+                    m_pressed.clear();
+                    if(m_suppressRelease) {
+                        m_suppressRelease=false;
+                        if(auto *ab=qobject_cast<QAbstractButton *>(button))ab->setDown(false);
+                        return true;
+                    }
+                } else if(m_barPressed==button) {
+                    m_barPressed.clear();m_barDragHandedOff=false;
+                }
             }
             if(event->type()==QEvent::DragEnter || event->type()==QEvent::DragMove || event->type()==QEvent::Drop) {
                 auto *drop=static_cast<QDropEvent *>(event);
@@ -564,6 +615,13 @@ private:
     static constexpr int tipSettleMs=50;
     static QString configFile(){return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)+"/ukui/liquid-panel.ini";}
     static const char *dragMime(){return "application/x-ukui-liquid-tray-button";}
+    bool isOwnBarButton(QWidget *button) const {
+        if(!m_home || !button || m_buttons.contains(button))return false;
+        QWidget *panelWin=m_home->window();
+        if(!panelWin || button->window()!=panelWin || !panelWin->inherits("UKUIPanel"))return false;
+        if(LquiControl::enabled() && (!button->property("liquidSystemPage").toString().isEmpty() || !TrayDrag::systemRole(button).isEmpty()))return false;
+        return true;
+    }
     void clearHoverTip(){if(m_hoverTip)m_hoverTip->hide();m_hoverTip.clear();m_hoverButton.clear();}
     void cancelOpen(){m_openPending.stop();syncArrow(false);}
     void open(){
@@ -670,10 +728,12 @@ private:
     QTimer m_openPending;
     QTimer m_menuSettle;
     QStringList m_savedOrder;
-    QPointer<QWidget> m_pressed,m_dragSource,m_menuButton;
+    QPointer<QWidget> m_pressed,m_barPressed,m_dragSource,m_menuButton;
     QPointer<QWidget> m_hoverButton,m_hoverTip;
     QPoint m_pressPosition;
+    QPointF m_pressGlobal,m_barPressGlobal;
     bool m_suppressRelease=false;
+    bool m_barDragHandedOff=false;
     bool m_pendingFromMouse=false;
     QPointer<QMenu> m_rootMenu;
     QRect m_menuAnchor;

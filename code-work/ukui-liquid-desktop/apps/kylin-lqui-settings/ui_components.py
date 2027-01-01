@@ -399,11 +399,12 @@ class SettingsGroup(QtWidgets.QWidget):
         visible=[r for r in self.rows if not r.isHidden()]
         # Default 1040px window stays single-column. Wider canvases may use
         # two columns only when captions still fit at the actual font size.
-        width=min(self.width(),available) if available is not None else self.width()
+        width=(available if available is not None and available>0 and (self.width()<200 or not self.isVisible())
+               else min(self.width(),available) if available is not None else self.width())
         columns=2 if allow_columns and self.requested_columns==2 and width>=(615 if self.property("compactColumns") else 820) else 1
         if columns==2:
-            available=self.width()//2-90
-            if any(getattr(r,'title',None) and r.title.fontMetrics().horizontalAdvance(r.title.text())>available*1.6 for r in visible):columns=1
+            col_available=width//2-90
+            if any(getattr(r,'title',None) and r.title.fontMetrics().horizontalAdvance(r.title.text())>col_available*1.6 for r in visible):columns=1
         signature=(columns,tuple(visible))
         if signature==self._layout_signature:return
         self._layout_signature=signature;self.columns=columns

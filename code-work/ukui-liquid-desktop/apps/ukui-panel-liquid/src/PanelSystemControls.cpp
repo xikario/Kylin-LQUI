@@ -1,5 +1,6 @@
 #include "PanelSystemControls.h"
 #include "ControlCenterLauncher.h"
+#include "TrayDragThreshold.h"
 #include "../../../shared/effects/EffectsPolicy.h"
 #include <QAbstractButton>
 #include <QDynamicPropertyChangeEvent>
@@ -35,13 +36,7 @@ QPixmap readableIcon(QAbstractButton *button,int pixels){
     pixmap=QPixmap::fromImage(image);QPixmapCache::insert(key,pixmap);return pixmap;
 }
 QString role(QWidget *widget){
-    const QString identity=widget->accessibleName();
-    if(identity.endsWith("_ukui-sidebar"))return "notifications";
-    if(identity.endsWith("_kylin-nm"))return "wifi";
-    if(identity.endsWith("_ukui-volume-control-applet-qt"))return "sound";
-    if(identity.endsWith("_ukui-power-manager-tray"))return "power";
-    if(identity.endsWith("_ukui-bluetooth"))return "bluetooth";
-    return {};
+    return TrayDrag::systemRole(widget);
 }
 class Capsule:public QWidget {
 public:Capsule(QWidget *parent):QWidget(parent){setObjectName("liquidSystemCapsule");setAttribute(Qt::WA_TransparentForMouseEvents);setAttribute(Qt::WA_TranslucentBackground);}
@@ -59,8 +54,14 @@ protected:void paintEvent(QPaintEvent*)override{
 PanelSystemControls::PanelSystemControls(QObject *parent):QObject(parent){setObjectName("liquidSystemControls");pending.setSingleShot(true);connect(&pending,&QTimer::timeout,this,&PanelSystemControls::sync);qApp->installEventFilter(this);schedule();}
 PanelSystemControls::~PanelSystemControls(){if(qApp)qApp->removeEventFilter(this);restore();}
 void PanelSystemControls::schedule(){if(!applying&&!pending.isActive())pending.start(0);}
+void PanelSystemControls::clearPressed(bool resetDown){
+    if(pressedButton&&resetDown)pressedButton->setDown(false);
+    pressedButton.clear();
+    pressCancelled=false;
+}
 void PanelSystemControls::restore(){
     ++activationRevision;
+    clearPressed(true);
     applying=true;if(capsule)delete capsule;
     if(cluster){cluster->setProperty("liquidUnifiedStatus",false);cluster->update();cluster.clear();}
     for(const auto &saved:originals)if(saved.widget){saved.widget->setMinimumSize(saved.minimum);saved.widget->setMaximumSize(saved.maximum);saved.widget->setIconSize(saved.icon);saved.widget->setProperty("liquidSystemPage",QVariant());}
@@ -151,6 +152,13 @@ bool PanelSystemControls::eventFilter(QObject *object,QEvent *event){
     }
     if(applying)return false;
     if(object==qApp&&event->type()==QEvent::DynamicPropertyChange){const auto name=static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName();if(name=="liquidSystemControlsEnabled"||name=="liquidDockTemperature"||name=="liquidDockBandwidth"||name=="liquidDockClaudeQuota")schedule();return false;}
+    if(pressedButton){
+        const auto evType=event->type();
+        if((object==pressedButton&&(evType==QEvent::Hide||evType==QEvent::UngrabMouse||(evType==QEvent::EnabledChange&&!pressedButton->isEnabled())))
+            ||(object==pressedButton->window()&&(evType==QEvent::WindowDeactivate||evType==QEvent::Hide))){
+            clearPressed(true);
+        }
+    }
     auto *widget=qobject_cast<QWidget*>(object);if(!widget)return false;
     QString page=widget->property("liquidSystemPage").toString();
     // Overflow items keep their OEM geometry and are not in the main-window
@@ -158,7 +166,8 @@ bool PanelSystemControls::eventFilter(QObject *object,QEvent *event){
     if(page.isEmpty()&&widget->inherits("StatusNotifierButton"))page=role(widget);
     const auto type=event->type();
     const bool input=type==QEvent::Enter||type==QEvent::FocusIn||type==QEvent::MouseButtonPress||
-        type==QEvent::MouseButtonDblClick||type==QEvent::MouseButtonRelease||type==QEvent::KeyPress||type==QEvent::KeyRelease;
+        type==QEvent::MouseButtonDblClick||type==QEvent::MouseMove||type==QEvent::MouseButtonRelease||
+        type==QEvent::KeyPress||type==QEvent::KeyRelease;
     if(input && !page.isEmpty() && LquiControl::enabled()){
         auto *button=qobject_cast<QAbstractButton*>(widget);
         if(!button)return false;
@@ -190,19 +199,54 @@ bool PanelSystemControls::eventFilter(QObject *object,QEvent *event){
             }
             return LquiControl::open(page,area);
         };
-        if(event->type()==QEvent::MouseButtonPress||event->type()==QEvent::MouseButtonDblClick||event->type()==QEvent::MouseButtonRelease){
+        if(type==QEvent::MouseButtonPress||type==QEvent::MouseButtonDblClick){
             auto *mouse=static_cast<QMouseEvent*>(event);
             if(mouse->button()==Qt::LeftButton){
                 // Qt delivers the second fast press as MouseButtonDblClick.
-                // Consume it like a normal press so it cannot leak to OEM UI.
-                if(event->type()!=QEvent::MouseButtonRelease)button->setDown(true);
-                else {const bool click=button->isDown()&&button->rect().contains(mouse->pos());button->setDown(false);if(click)activate();}
+                // Restart press tracking and consume it so it cannot leak to OEM UI.
+                if(pressedButton&&pressedButton!=button)clearPressed(true);
+                pressedButton=button;
+                pressGlobalPos=TrayDrag::globalMousePoint(button,mouse);
+                pressCancelled=false;
+                button->setDown(true);
                 event->accept();return true;
             }
         }
-        if(event->type()==QEvent::KeyPress||event->type()==QEvent::KeyRelease){
+        if(type==QEvent::MouseMove){
+            auto *mouse=static_cast<QMouseEvent*>(event);
+            if(mouse->buttons()&Qt::LeftButton){
+                if(overflow&&pressedButton==button&&!button->isDown()){
+                    clearPressed(false);
+                }else if(pressedButton==button&&!pressCancelled){
+                    if(TrayDrag::exceeds(pressGlobalPos,TrayDrag::globalMousePoint(button,mouse),button->size())){
+                        // Option A: suppress drag on fused system controls and cancel click.
+                        pressCancelled=true;
+                        button->setDown(false);
+                    }
+                }
+                // Always consume left-held moves (below and above threshold) so
+                // OEM never runs mouseMoveEvent against its stale drag origin.
+                event->accept();return true;
+            }
+            if(pressedButton==button){
+                clearPressed(true);
+            }
+        }
+        if(type==QEvent::MouseButtonRelease){
+            auto *mouse=static_cast<QMouseEvent*>(event);
+            if(mouse->button()==Qt::LeftButton){
+                const bool wasTracked=(pressedButton==button);
+                const bool withinThreshold=wasTracked&&!pressCancelled
+                    &&!TrayDrag::exceeds(pressGlobalPos,TrayDrag::globalMousePoint(button,mouse),button->size());
+                const bool click=button->isDown()&&(wasTracked?withinThreshold:button->rect().contains(mouse->pos()));
+                clearPressed(true);
+                if(click)activate();
+                event->accept();return true;
+            }
+        }
+        if(type==QEvent::KeyPress||type==QEvent::KeyRelease){
             auto *key=static_cast<QKeyEvent*>(event);
-            if(key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter||key->key()==Qt::Key_Space){if(event->type()==QEvent::KeyRelease&&!key->isAutoRepeat())activate();event->accept();return true;}
+            if(key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter||key->key()==Qt::Key_Space){if(type==QEvent::KeyRelease&&!key->isAutoRepeat())activate();event->accept();return true;}
         }
     }
     const bool related=widget==home||widget==cluster||widget->objectName()=="aiStationOrb"||widget->objectName()=="ukui-panel_plugin_QFrame_calendar"||widget->inherits("StatusNotifierButton")||widget->inherits("UKUIPanel")||widget->objectName().startsWith("StatusNotifier_");

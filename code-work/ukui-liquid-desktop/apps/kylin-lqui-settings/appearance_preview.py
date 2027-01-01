@@ -218,8 +218,21 @@ class AppearancePreview(W.QFrame):
                 if self.windowHandle() is None:self.winId()
                 if self.windowHandle().screen()!=target_screen:self.windowHandle().setScreen(target_screen)
         else:
-            geom=preview_area(screen.availableGeometry(),owner.frameGeometry(),anchor,
-                              C.QSize(340,200 if page in SAMPLES else 245))
+            preferred=C.QSize(340,200 if page in SAMPLES else 245)
+            screen_area=screen.availableGeometry()
+            owner_frame=owner.frameGeometry()
+            geom=preview_area(screen_area,owner_frame,anchor,preferred)
+            min_side=min(300,preferred.width()*.74)+18
+            outside_space=max(screen_area.right()-owner_frame.right(),owner_frame.left()-screen_area.left())
+            if outside_space<min_side and hasattr(owner,'content_column_global_rect') and hasattr(owner,'scroll'):
+                vp=owner.scroll.viewport()
+                vp_rect=C.QRect(vp.mapToGlobal(C.QPoint()),vp.size()).intersected(screen_area)
+                col_rect=owner.content_column_global_rect()
+                right_gap=vp_rect.right()-col_rect.right()-18
+                left_gap=col_rect.left()-vp_rect.left()-18
+                if right_gap>=220 or left_gap>=220:
+                    gutter_geom=preview_area(vp_rect,col_rect,anchor,preferred)
+                    if not gutter_geom.isEmpty():geom=gutter_geom
         if geom.isEmpty():self.stop();return
         new=not self.isVisible() or self.canvas.page!=page
         self.canvas.page=page;self.canvas.image=image;self.canvas.values=values

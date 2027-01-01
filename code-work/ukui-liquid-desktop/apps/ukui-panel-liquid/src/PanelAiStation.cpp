@@ -920,22 +920,7 @@ public:
         rem7d = q.rem7d >= 0 ? qBound(0, q.rem7d, 100) : (q.used7d >= 0 ? qBound(0, 100 - q.used7d, 100) : -1);
         quotaText5h = (q.valid && rem5h >= 0) ? QString::number(rem5h) : QStringLiteral("—");
         quotaText7d = (q.valid && rem7d >= 0) ? QString::number(rem7d) : QStringLiteral("—");
-        if (q.valid && (rem5h >= 0 || rem7d >= 0)) {
-            QStringList parts;
-            if (rem5h >= 0) {
-                QString p5 = QStringLiteral("5h 剩 %1%").arg(rem5h);
-                if (!q.reset5h.isEmpty()) p5 += QStringLiteral(" (%1)").arg(q.reset5h);
-                parts << p5;
-            }
-            if (rem7d >= 0) {
-                QString p7 = QStringLiteral("7d 剩 %1%").arg(rem7d);
-                if (!q.reset7d.isEmpty()) p7 += QStringLiteral(" (%1)").arg(q.reset7d);
-                parts << p7;
-            }
-            quotaDetail = parts.join(QStringLiteral(" · "));
-        } else {
-            quotaDetail = QStringLiteral("Claude 用量：暂无数据");
-        }
+        quotaDetail = q.formatAccessible(rem5h, rem7d);
         setAccessibleDescription(quotaDetail);
         refreshToolTip();
         update();
@@ -944,10 +929,13 @@ protected:
     void contextMenuEvent(QContextMenuEvent *e) override {
         auto *m = new QMenu(this);
         m->setAttribute(Qt::WA_DeleteOnClose);
-        if (showQuota && !quotaDetail.isEmpty()) {
-            auto *info = m->addAction(quotaDetail);
-            info->setEnabled(false);
-            m->addSeparator();
+        if (showQuota) {
+            const QString header = quota.formatMenuHeader(rem5h, rem7d, QDateTime::currentDateTimeUtc());
+            if (!header.isEmpty()) {
+                auto *info = m->addAction(header);
+                info->setEnabled(false);
+                m->addSeparator();
+            }
         }
         auto *temp = m->addAction(QStringLiteral("显示温度与近 5 分钟峰值"));
         temp->setObjectName(QStringLiteral("liquidDockTemperatureAction"));

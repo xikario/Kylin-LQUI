@@ -29,8 +29,8 @@ def overview(window, result):
     window.message.setText('')
     ids = [item['id'] for item in components]
     if window.signature != str(ids):
-        widget = W.QWidget(); widget.setMaximumWidth(900)
-        layout = W.QVBoxLayout(widget); layout.setContentsMargins(0,0,6,12); layout.setSpacing(17)
+        widget = W.QWidget()
+        layout = W.QVBoxLayout(widget); layout.setContentsMargins(0,0,0,12); layout.setSpacing(17)
         summary = window.card(layout)
         header = W.QHBoxLayout()
         window.summary_title = label(); window.summary_title.setProperty('section', True)
@@ -46,8 +46,10 @@ def overview(window, result):
             button.clicked.connect(lambda checked=False, k=key: window.open_page(k))
             shortcuts.add_action(button)
         summary.addWidget(shortcuts)
-        window.effects_card = GlobalEffectsCard(); layout.addWidget(window.effects_card)
-        group = SettingsGroup('模块与启动'); layout.addWidget(group)
+        mid_grid = W.QGridLayout(); mid_grid.setContentsMargins(0,0,0,0); mid_grid.setHorizontalSpacing(16); mid_grid.setVerticalSpacing(17)
+        window.effects_card = GlobalEffectsCard()
+        group = SettingsGroup('模块与启动')
+        layout.addLayout(mid_grid)
         window.overview_rows = {}
         details = W.QWidget(); lines = W.QVBoxLayout(details); lines.setContentsMargins(0,0,0,0)
         for item in components:
@@ -62,6 +64,27 @@ def overview(window, result):
             diag = label('', True); lines.addWidget(diag)
             window.overview_rows[key] = (state, startup, diag)
         group.refresh_rows()
+        last_mode = [None]
+        def reflow_overview(available):
+            wide = available >= 920
+            if last_mode[0] == wide:
+                return
+            last_mode[0] = wide
+            while mid_grid.count():
+                mid_grid.takeAt(0)
+            if wide:
+                mid_grid.addWidget(window.effects_card, 0, 0, C.Qt.AlignTop)
+                mid_grid.addWidget(group, 0, 1, C.Qt.AlignTop)
+                mid_grid.setColumnStretch(0, 1)
+                mid_grid.setColumnStretch(1, 1)
+            else:
+                mid_grid.addWidget(window.effects_card, 0, 0)
+                mid_grid.addWidget(group, 1, 0)
+                mid_grid.setColumnStretch(0, 1)
+                mid_grid.setColumnStretch(1, 0)
+        widget._page_reflow = reflow_overview
+        widget._overview_grid = mid_grid
+        widget._overview_modules_group = group
         window.diagnostics = DisclosureRow('诊断详情 · 进程与内存', details)
         window.card(layout).addWidget(window.diagnostics)
         layout.addStretch(); window.set_content(widget); window.signature = str(ids)

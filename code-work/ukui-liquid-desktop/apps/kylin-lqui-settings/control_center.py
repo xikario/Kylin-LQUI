@@ -12,7 +12,7 @@ from volume_feedback import VolumeFeedback
 from fusion_view import FusionView,FUSION_STYLE
 from low_cost_effects import attach_button
 import effects_policy,popup_style
-from glass_widgets import GlassCard,GlassStatusLabel,ReadableTooltips,PageTransition,glyph
+from glass_widgets import GlassCard,GlassStatusLabel,ReadableTooltips,PageTransition,glyph,surface_ink
 
 class Signals(QtCore.QObject):finished=QtCore.pyqtSignal(object)
 class Job(QtCore.QRunnable):
@@ -673,22 +673,31 @@ class ControlCenter(FusionView,QtWidgets.QWidget):
                     button=self.network_buttons.pop(ident);self.network_list.removeWidget(button);button.hide();button.deleteLater()
             self.network_empty.setText('未检测到无线网卡' if not wifi.get('available') else 'Wi-Fi 已关闭' if not wifi.get('enabled') else '正在查找网络…')
             self.network_empty.setVisible(not networks)
+            ink=surface_ink(self)
             # Preserve widgets/focus, but update their positions on every scan.
             # Otherwise a newly found strong hotspot stays appended at the end.
             for rank,network in enumerate(networks,1):
                 ident=network['id'];button=self.network_buttons.get(ident)
                 if button is None:
-                    button=QtWidgets.QPushButton();attach_button(button,self.reduced_motion);self.network_buttons[ident]=button;self.network_list.addWidget(button)
+                    button=QtWidgets.QPushButton();button.setIconSize(QtCore.QSize(16,16));attach_button(button,self.reduced_motion);self.network_buttons[ident]=button;self.network_list.addWidget(button)
                     button.clicked.connect(lambda checked=False,b=button:self.connect_network(dict(b.network)))
                     button.show() # include dynamic rows in the transition snapshot
                 if self.network_list.indexOf(button)!=rank:self.network_list.insertWidget(rank,button)
                 button.network=dict(network)
+                security=network.get('security','open')
+                secured=security!='open'
+                glyph_name='lock' if secured else ''
+                if button.property('glyphName')!=glyph_name or (secured and button.property('glyphInk')!=ink):
+                    button.setProperty('glyphName',glyph_name)
+                    button.setProperty('glyphInk',ink if secured else '')
+                    button.setIcon(glyph('lock',ink) if secured else QtGui.QIcon())
                 band=network.get('band') or SystemBackend.wifi_band(network.get('frequency',0))
                 button.setText(network['ssid'].replace('&','&&')+'  ·  '+band+'  ·  '+('已连接' if network['connected'] else '连接中…' if network.get('connecting') or self.pending_network and self.pending_network[0]==ident else str(network['strength'])+'%'))
                 if button.property('accent')!=network['connected']:
                     button.setProperty('accent',network['connected']);button.style().unpolish(button);button.style().polish(button)
                 button.setEnabled(not (network['connected'] or network.get('connecting') or self.is_busy('wifi') or self.pending_network))
-                button.setToolTip(network['ssid']+'\n'+band+(' · '+str(network['frequency'])+' MHz' if network.get('frequency') else ''))
+                security_label={'open':'开放网络','psk':'加密网络','sae':'WPA3 加密网络','enterprise':'企业加密网络'}.get(security,'加密网络')
+                button.setToolTip(network['ssid']+'\n'+band+(' · '+str(network['frequency'])+' MHz' if network.get('frequency') else '')+' · '+security_label)
         if self.power_text:
             text=self.power_summary(power)
             seconds=power.get('timeToEmpty') if power.get('onBattery') else power.get('timeToFull')

@@ -141,6 +141,8 @@ class FusionView:
                 button.setIcon(glyph(name,power))
             else:
                 button.setIcon(glyph(name,ink))
+                if button.property('glyphInk') is not None:
+                    button.setProperty('glyphInk',ink)
         for label in self.findChildren(QtWidgets.QLabel):
             if sip.isdeleted(label):continue
             name=label.property('glyphName')

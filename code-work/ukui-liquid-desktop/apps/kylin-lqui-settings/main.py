@@ -126,6 +126,12 @@ class SettingsWindow(QtWidgets.QMainWindow):
         system=ActionButton('UKUI 系统设置');system.clicked.connect(self.open_system);left.addWidget(system)
         split.addWidget(self.sidebar)
         right=QtWidgets.QWidget();self.right_layout=QtWidgets.QVBoxLayout(right);self.right_layout.setContentsMargins(20,16,20,12);self.right_layout.setSpacing(8);split.addWidget(right,1)
+        self.header_wrap=QtWidgets.QHBoxLayout();self.header_wrap.setContentsMargins(0,0,0,0);self.header_wrap.setSpacing(0)
+        self.header_column=QtWidgets.QWidget();self.header_column.setObjectName('headerColumn')
+        self.header_column.setSizePolicy(QtWidgets.QSizePolicy.Expanding,QtWidgets.QSizePolicy.Maximum)
+        self.header_layout=QtWidgets.QVBoxLayout(self.header_column);self.header_layout.setContentsMargins(0,0,0,0);self.header_layout.setSpacing(8)
+        self.header_wrap.addWidget(self.header_column)
+        self.right_layout.addLayout(self.header_wrap)
         head=QtWidgets.QHBoxLayout();self.title=QtWidgets.QLabel();self.title.setObjectName('title');self.title.setWordWrap(True);head.addWidget(self.title,1)
         self.station_placement=station_placement or StationPlacement(self)
         self.peek=AppearancePreview(self);self.peek.dismissed.connect(self.close_appearance_preview)
@@ -144,16 +150,17 @@ class SettingsWindow(QtWidgets.QMainWindow):
         self._discarding=False
         self.header_actions_layout=QtWidgets.QHBoxLayout();self.header_actions_layout.setContentsMargins(0,0,0,0);self.header_actions_layout.setSpacing(6);head.addLayout(self.header_actions_layout)
         self.open_space=ActionButton('打开 AI 空间');self.open_space.clicked.connect(lambda:self.start_module(show_main=True));self.open_space.hide();head.addWidget(self.open_space)
-        refresh=ActionButton('刷新');refresh.clicked.connect(self.reload_page);head.addWidget(refresh);self.right_layout.addLayout(head)
-        self.description=label('',True);self.description.setObjectName('subtitle');self.right_layout.addWidget(self.description)
+        refresh=ActionButton('刷新');refresh.clicked.connect(self.reload_page);head.addWidget(refresh);self.header_layout.addLayout(head)
+        self.description=label('',True);self.description.setObjectName('subtitle');self.header_layout.addWidget(self.description)
         self.policy_link = ActionButton('前往全局特效')
         self.policy_link.clicked.connect(lambda: self.jump(guide.Target('overview','全局特效','effects')))
-        self.policy_link.hide(); self.right_layout.addWidget(self.policy_link,0,QtCore.Qt.AlignLeft)
-        self.page_actions=QtWidgets.QWidget();self.page_actions.setObjectName('pageActions');self.page_actions.setMaximumWidth(900)
+        self.policy_link.hide(); self.header_layout.addWidget(self.policy_link,0,QtCore.Qt.AlignLeft)
+        self.page_actions=QtWidgets.QWidget();self.page_actions.setObjectName('pageActions')
         self.page_actions_layout=QtWidgets.QVBoxLayout(self.page_actions);self.page_actions_layout.setContentsMargins(0,0,0,0);self.page_actions_layout.setSpacing(0)
-        self.right_layout.addWidget(self.page_actions);self.page_actions.hide()
-        self.scroll=QtWidgets.QScrollArea();self.scroll.setWidgetResizable(True);self.scroll.setAlignment(QtCore.Qt.AlignLeft|QtCore.Qt.AlignTop);self.scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff);self.right_layout.addWidget(self.scroll,1)
-        self.message=StatusLabel();self.message.setWordWrap(True);self.message.setTextFormat(QtCore.Qt.PlainText);self.message.setProperty('warning',True);self.message.setText('');self.right_layout.insertWidget(self.right_layout.indexOf(self.scroll),self.message)
+        self.header_layout.addWidget(self.page_actions);self.page_actions.hide()
+        self.scroll=QtWidgets.QScrollArea();self.scroll.setWidgetResizable(True);self.scroll.setAlignment(QtCore.Qt.AlignHCenter|QtCore.Qt.AlignTop);self.scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff);self.right_layout.addWidget(self.scroll,1)
+        self.message=StatusLabel();self.message.setWordWrap(True);self.message.setTextFormat(QtCore.Qt.PlainText);self.message.setProperty('warning',True);self.message.setText('');self.header_layout.addWidget(self.message)
+        self.scroll.viewport().installEventFilter(self)
         self.grip=QtWidgets.QSizeGrip(self);self.grip.setFixedSize(16,16)
         self.navigation.currentItemChanged.connect(self.selection_changed);self.navigation.itemClicked.connect(self.toggle_group)
         self.search.textChanged.connect(self.filter_search)
@@ -219,21 +226,90 @@ class SettingsWindow(QtWidgets.QMainWindow):
         self.ui_scale=application_scale(QtWidgets.QApplication.font(),self.ui_scale*point/self._last_app_point if self._explicit_font_scale is not None else None)
         self._last_app_point=point;self.apply_ui_style();self.reflow();self.restore_view_state(state)
 
+    def is_wide_page(self):
+        if isinstance(self.signature, tuple) and self.signature and self.signature[0] == 'unavailable':
+            return False
+        if self.current in ('overview', 'integration', 'peony:general', 'ai:general'):
+            return True
+        if self._page_data.get('commitControl'):
+            return True
+        return any(not sip.isdeleted(g) and g.requested_columns == 2 for g in self.groups)
+
+    def content_cap(self):
+        s = max(1.0, min(1.5, float(self.ui_scale)))
+        return round((1240 if self.is_wide_page() else 960) * s)
+
+    def content_width(self):
+        vw = self.scroll.viewport().width()
+        if vw <= 0:
+            margin = 12 if self.width() < 900 else 20
+            vw = max(1, self.width() - self.sidebar.width() - margin * 2)
+        return min(self.content_cap(), vw)
+
+    def content_column_global_rect(self):
+        vp = self.scroll.viewport()
+        available = self.content_width()
+        vw = vp.width()
+        left = max(0, (vw - available) // 2) if vw > available else 0
+        top_left = vp.mapToGlobal(QtCore.QPoint(left, 0))
+        return QtCore.QRect(top_left, QtCore.QSize(available, max(1, vp.height())))
+
+    def _align_header_column(self, available):
+        vw = self.scroll.viewport().width()
+        sw = self.scroll.width()
+        if vw > 0 and sw >= vw:
+            vp_left = self.scroll.viewport().geometry().x()
+            left_inset = max(0, vp_left + (vw - available) // 2)
+            right_inset = max(0, sw - left_inset - available)
+        else:
+            left_inset = 0
+            right_inset = 0
+        changed = False
+        target_margins = (left_inset, 0, right_inset, 0)
+        if self.header_wrap.getContentsMargins() != target_margins:
+            self.header_wrap.setContentsMargins(*target_margins)
+            changed = True
+        if self.header_column.minimumWidth() != available or self.header_column.maximumWidth() != available:
+            self.header_column.setFixedWidth(available)
+            changed = True
+        if changed:
+            self.header_layout.invalidate()
+            self.header_layout.activate()
+            self.header_wrap.invalidate()
+            self.right_layout.invalidate()
+            self.right_layout.activate()
+
     def reflow(self):
-        previous=self.sidebar.width();self.sidebar.setFixedWidth(sidebar_width(self.width(),self.navigation.fontMetrics()))
-        if self.sidebar.width()!=previous:self.navigation.doItemsLayout()
-        margin=12 if self.width()<900 else 20;self.right_layout.setContentsMargins(margin,16,margin,12)
-        available=min(900,self.scroll.viewport().width())
-        scene=getattr(self.scroll.widget(),'fence_scene',None)
-        if scene is not None:
-            scene.reflow()
-            self.reflow_fence_help()
+        previous=self.sidebar.width()
+        target_sidebar=sidebar_width(self.width(),self.navigation.fontMetrics())
+        if previous!=target_sidebar:
+            self.sidebar.setFixedWidth(target_sidebar)
+            self.navigation.doItemsLayout()
+        margin=12 if self.width()<900 else 20
+        target_margins=(margin,16,margin,12)
+        if self.right_layout.getContentsMargins()!=target_margins:
+            self.right_layout.setContentsMargins(*target_margins)
+        cap=self.content_cap()
+        available=self.content_width()
+        canvas=self.scroll.widget()
+        if canvas is not None and not sip.isdeleted(canvas):
+            if canvas.maximumWidth()!=cap:canvas.setMaximumWidth(cap)
+            scene=getattr(canvas,'fence_scene',None)
+            if scene is not None:
+                scene.reflow()
+                self.reflow_fence_help()
+            if hasattr(canvas,'_page_reflow'):
+                canvas._page_reflow(available)
+        self._align_header_column(available)
+        for group in self.groups:
+            if sip.isdeleted(group):continue
+            allow_cols=(self.current=='peony:general' or bool(self._page_data.get('commitControl')) or group.requested_columns==2)
+            group.refresh_rows(allow_cols,available)
         for record in self._rendered_rows:
             row=record['widget']
-            if record.get('header_action') or record['group'] is None:continue
-            split=record.get('profile_column') or (record['group'].property('compactColumns') and record['group'].requested_columns==2 and available>=615)
+            if record.get('header_action') or record['group'] is None or sip.isdeleted(row):continue
+            split=record.get('profile_column') or (not sip.isdeleted(record['group']) and record['group'].columns==2)
             if hasattr(row,'reflow'):row.reflow((available-16)//2-2 if split else available-2)
-        for group in self.groups:group.refresh_rows(self.current=='peony:general' or bool(self._page_data.get('commitControl')),available)
         for pair in self.scroll.findChildren(ProfileColumns):pair.schedule()
         for entry in self.fields.values():
             if 'readout' in entry:
@@ -548,8 +624,11 @@ class SettingsWindow(QtWidgets.QMainWindow):
     def set_content(self,widget):
         old=self.scroll.takeWidget()
         if old:old.deleteLater()
+        cap=self.content_cap()
+        if widget.maximumWidth()!=cap:widget.setMaximumWidth(cap)
         self.scroll.setWidget(widget);widget.setAutoFillBackground(False);self.scroll.viewport().setAutoFillBackground(False)
         low_cost_effects.install_effects(widget, effects_policy.reduced_motion)
+        if not self._rebuilding:self.reflow()
 
     def refresh(self,force=False):
         if QtWidgets.QApplication.activeModalWidget() and not force:return
@@ -1073,7 +1152,8 @@ class SettingsWindow(QtWidgets.QMainWindow):
         module,page=self.current.split(':',1) if ':' in self.current else ('','')
         raw=page_data if page_data is not None else {'fields':fields}
         self._normalized=normalize_page(raw,module,page,self._render_serial)
-        widget=QtWidgets.QWidget(self.scroll.viewport());widget.setObjectName('pageCanvas');widget.setMaximumWidth(900);widget.setMinimumWidth(0);widget.resize(min(900,self.scroll.viewport().width()),self.scroll.viewport().height())
+        initial_cap=self.content_cap()
+        widget=QtWidgets.QWidget(self.scroll.viewport());widget.setObjectName('pageCanvas');widget.setMaximumWidth(initial_cap);widget.setMinimumWidth(0);widget.resize(min(initial_cap,max(1,self.scroll.viewport().width())),self.scroll.viewport().height())
         layout=QtWidgets.QVBoxLayout(widget);layout.setContentsMargins(0,0,0,0);layout.setSpacing(15 if raw.get('commitControl') else 18)
         self.fields={};self.groups=[];self._rendered_rows=[]
         self.clear_page_actions()
@@ -1629,7 +1709,11 @@ class SettingsWindow(QtWidgets.QMainWindow):
         if self._page_data.get('commitControl'):
             for row in self.scroll.findChildren(WallpaperFileRow):
                 row.compact_height()
-        for group,visible in shown.items():group.setVisible(visible);group.refresh_rows(self.current=='peony:general' or bool(self._page_data.get('commitControl')),min(900,self.scroll.viewport().width()))
+        available=self.content_width()
+        for group,visible in shown.items():
+            group.setVisible(visible)
+            allow_cols=(self.current=='peony:general' or bool(self._page_data.get('commitControl')) or group.requested_columns==2)
+            group.refresh_rows(allow_cols,available)
         for pair in self.scroll.findChildren(ProfileColumns):pair.schedule()
         self.page_actions.setVisible(any(record.get('pinned') and not record.get('header_action') and not record['widget'].isHidden() for record in self._rendered_rows))
         if hasattr(self,'no_results'):self.no_results.setVisible(bool(query) and not any(not record.get('pinned') and not record['widget'].isHidden() for record in self._rendered_rows))
@@ -1642,7 +1726,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
         self.description.show()
         if not self.fields and not getattr(self.scroll.widget(),'_recovery',False):
             widget=QtWidgets.QWidget();widget._recovery=True
-            layout=QtWidgets.QVBoxLayout(widget);layout.setContentsMargins(0,0,6,0)
+            layout=QtWidgets.QVBoxLayout(widget);layout.setContentsMargins(0,0,0,0)
             box=self.card(layout)
             heading=QtWidgets.QLabel('当前会话');heading.setProperty('section',True);box.addWidget(heading)
             self.recovery_status=QtWidgets.QLabel();self.recovery_status.setWordWrap(True);box.addWidget(self.recovery_status)
@@ -1660,7 +1744,7 @@ class SettingsWindow(QtWidgets.QMainWindow):
         self.recovery_status.setText(f'桌面文件　{desktop}\n\n任务栏　　 {panel}\n\n开始菜单　{menu}' if result.get('ok') else '无法读取会话状态，请打开恢复中心重新检测。')
 
     def render_integration(self,result):
-        widget=QtWidgets.QWidget();layout=QtWidgets.QVBoxLayout(widget);layout.setContentsMargins(0,0,6,0)
+        widget=QtWidgets.QWidget();layout=QtWidgets.QVBoxLayout(widget);layout.setContentsMargins(0,0,0,0);layout.setSpacing(15)
         self.description.setText('按问题选择入口。修复操作只在你确认后执行。');self.description.show()
         sections=[('桌面、任务栏或开始菜单不见了？','按 Ctrl + Alt + Shift + P 打开独立恢复中心，或先检查缺失的组件。','查看桌面与恢复',lambda:self.open_page('fences:session')),
                   ('开了追光或点击反馈却没有效果？','“均衡”会暂停逐帧特效。切到“完整”后，再检查任务栏的自适应排列与动画设置。','前往全局特效',lambda:self.jump(guide.Target('overview','全局特效','effects'))),
@@ -1669,9 +1753,27 @@ class SettingsWindow(QtWidgets.QMainWindow):
                   ('输入法没有候选词？','先在 Fcitx 中启用并选中 Rime。外观调整只影响预览，点“应用”才会保存。','查看输入法设置',lambda:self.open_page('input:general')),
                   ('AI 小站和 AI 空间有什么不同？','AI 小站管理对话模型和终端联动。AI 空间用于本地搜索和知识库，不必随登录启动。','设置 AI 小站',lambda:self.open_page('ai:general')),
                   ('找不到系统设置？','网络、声音、显示器和电源由 UKUI 系统设置管理。','打开系统设置',self.open_system)]
+        grid=QtWidgets.QGridLayout();grid.setContentsMargins(0,0,0,0);grid.setHorizontalSpacing(16);grid.setVerticalSpacing(15)
+        cards=[]
         for title,text,action,callback in sections:
-            box=self.card(layout);heading=QtWidgets.QLabel(title);heading.setProperty('section',True);box.addWidget(heading);label=QtWidgets.QLabel(text);label.setWordWrap(True);box.addWidget(label)
+            frame=QtWidgets.QFrame();frame.setProperty('card',True)
+            box=QtWidgets.QVBoxLayout(frame);box.setContentsMargins(12,10,12,10);box.setSpacing(8)
+            heading=QtWidgets.QLabel(title);heading.setProperty('section',True);box.addWidget(heading)
+            body=QtWidgets.QLabel(text);body.setWordWrap(True);box.addWidget(body,1)
             button=ActionButton(action);button.clicked.connect(callback);box.addWidget(button,0,QtCore.Qt.AlignLeft)
+            cards.append(frame)
+        last_cols=[None]
+        def reflow_help(available):
+            cols=2 if available>=860 else 1
+            if last_cols[0]==cols:return
+            last_cols[0]=cols
+            while grid.count():grid.takeAt(0)
+            for idx,card in enumerate(cards):
+                grid.addWidget(card,idx//cols,idx%cols)
+            grid.setColumnStretch(0,1);grid.setColumnStretch(1,1 if cols==2 else 0)
+        widget._page_reflow=reflow_help
+        widget._help_grid=grid
+        layout.addLayout(grid)
         layout.addStretch();self.set_content(widget)
 
     def render_unavailable(self, result):

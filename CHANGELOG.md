@@ -2,6 +2,15 @@
 
 统一仓库中的组件独立维护版本；历史桌面组件记录见 [桌面更新日志](code-work/ukui-liquid-desktop/CHANGELOG.md)，AI 空间记录见 [AI 空间更新日志](code-work/ai-space/CHANGELOG.md)。
 
+## V2.2 · 2027-01-01 · Wi-Fi 加密锁图标、托盘防误触、Claude 配额倒计时与设置响应式布局
+
+汇聚自 V2.1 以来的桌面体验更新、V11 适配与全量质检收口，并新增以下能力与改进：
+
+- **控制中心加密 Wi-Fi 锁图标**：Wi-Fi 列表为所有非开放网络（`psk` / `sae` / `enterprise` / `unsupported`，含已连接与已保存网络）显示 16×16 矢量锁图标，开放网络不显示锁图标；浅色与深色液态玻璃切换时自动同步锁图标配色，Tooltip 补充安全类型说明，并新增 `test_wifi_lock_icon.py` 单元测试。
+- **任务栏托盘防误触与 Claude 配额倒计时**：引入 `TrayDragThreshold.h` 加固托盘图标拖拽阈值避免点击误触拖拽；任务栏 AI 配额读数扩展剩余额度与重置倒计时展示（附 `tray_quota_test.cpp`）。
+- **统一设置居中响应式布局**：优化 `kylin-lqui-settings` 主界面与总览页在不同窗口宽度下的居中与响应式排版（附 `test_responsive_layout.py`）。
+- **同步合入 V2.1 之后的主分支更新**：包含 2026-12-27 全量质检 Round 1/2 与 Opus 复检收口、系统监控 `/proc` 读取修复与底栏气泡、开始按钮右键失焦关闭、Rime 候选排序规则与置顶词，以及 2026-12-22 的默认 `ukui-peony-blur-compat` 安装、AI 宠物缺失素材提示与 V11 笔记本适配。
+
 ## 主分支更新 · 2026-12-27 · 全量质检收口、监控读写修复与输入法候选排序
 
 - **全量质检 Round 1 / Round 2 与 Opus 复检收口**：
